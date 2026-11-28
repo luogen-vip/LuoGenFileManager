@@ -40,6 +40,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,7 +85,9 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
     val file = remember(path) { File(path) }
     val scope = rememberCoroutineScope()
 
-    val blocks = remember(path) { ArrayList<String>() }
+    // 必须是 SnapshotStateList：普通 ArrayList 改了界面不一定会重组，
+    // 会出现“清空后还显示旧内容、输入的字存不进去、保存成 0 B”的问题
+    val blocks = remember(path) { mutableStateListOf<String>() }
     val origin = remember(path) { HashMap<Int, String>() }
     var loaded by remember(path) { mutableStateOf(false) }
     var loadError by remember(path) { mutableStateOf<String?>(null) }
@@ -113,66 +116,25 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
         loadError = null
         blocks.clear()
         structure++
-        withContext(Dispatchers.IO) {
+        val pair = withContext(Dispatchers.IO) {
             try {
-                binary = !sampleLooksText(file)
-                if (file.length() > maxBytes) {
-                    truncated = true
-                    // 超过上限：只读前 32 MB，避免把内存吃光
-                    var remain = maxBytes
-                    BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8), 64 * 1024).use { r ->
-                        val sb = StringBuilder(8192)
-                        val buf = CharArray(16384)
-                        while (remain > 0) {
-                            val n = r.read(buf)
-                            if (n <= 0) break
-                            var start = 0
-                            var i = 0
-                            while (i < n) {
-                                if (buf[i] == '\n') {
-                                    sb.append(buf, start, i - start + 1)
-                                    start = i + 1
-                                    if (sb.length >= blockChars) { blocks.add(sb.toString()); sb.setLength(0) }
-                                }
-                                i++
-                            }
-                            if (start < n) sb.append(buf, start, n - start)
-                            if (sb.length >= blockChars) { blocks.add(sb.toString()); sb.setLength(0) }
-                            remain -= n
-                        }
-                        if (sb.isNotEmpty()) blocks.add(sb.toString())
-                    }
-                    if (blocks.isEmpty()) blocks.add("")
-                    loaded = true
-                    return@withContext
-                }
-                BufferedReader(InputStreamReader(FileInputStream(file), Charsets.UTF_8), 64 * 1024).use { r ->
-                    val sb = StringBuilder(8192)
-                    val buf = CharArray(16384)
-                    while (true) {
-                        val n = r.read(buf)
-                        if (n <= 0) break
-                        var start = 0
-                        var i = 0
-                        while (i < n) {
-                            if (buf[i] == '\n') {
-                                sb.append(buf, start, i - start + 1)
-                                start = i + 1
-                                if (sb.length >= blockChars) { blocks.add(sb.toString()); sb.setLength(0) }
-                            }
-                            i++
-                        }
-                        if (start < n) sb.append(buf, start, n - start)
-                        if (sb.length >= blockChars) { blocks.add(sb.toString()); sb.setLength(0) }
-                    }
-                    if (sb.isNotEmpty()) blocks.add(sb.toString())
-                }
-                if (blocks.isEmpty()) blocks.add("")
-                loaded = true
+                Pair(readBlocks(file, blockChars, maxBytes), null as String?)
             } catch (t: Throwable) {
-                loadError = t.message ?: t.javaClass.simpleName
+                Pair(null as ReadOut?, t.message ?: t.javaClass.simpleName)
             }
         }
+        val data = pair.first
+        val err = pair.second
+        if (data == null) {
+            loadError = err ?: "读取失败"
+            return@LaunchedEffect
+        }
+        binary = data.binary
+        truncated = data.truncated
+        blocks.clear()
+        blocks.addAll(data.blocks)
+        structure++
+        loaded = true
     }
 
     fun discard() {
@@ -455,6 +417,42 @@ private fun TextBlock(
             cursorBrush = SolidColor(BrandBlue)
         )
     }
+}
+
+private class ReadOut(val blocks: List<String>, val binary: Boolean, val truncated: Boolean)
+
+/** 只读一次：按 
+ 切块，单块最多 blockChars 个字符；超过 maxBytes 只读前面部分 */
+private fun readBlocks(f: File, blockChars: Int, maxBytes: Long): ReadOut {
+    val out = ArrayList<String>()
+    val isBinary = !sampleLooksText(f)
+    val limit = f.length().coerceAtMost(maxBytes)
+    val isTruncated = f.length() > maxBytes
+    BufferedReader(InputStreamReader(FileInputStream(f), Charsets.UTF_8), 64 * 1024).use { r ->
+        val sb = StringBuilder(8192)
+        val buf = CharArray(16384)
+        var readTotal = 0L
+        while (readTotal < limit) {
+            val n = r.read(buf)
+            if (n <= 0) break
+            readTotal += n
+            var start = 0
+            var i = 0
+            while (i < n) {
+                if (buf[i] == '\n') {
+                    sb.append(buf, start, i - start + 1)
+                    start = i + 1
+                    if (sb.length >= blockChars) { out.add(sb.toString()); sb.setLength(0) }
+                }
+                i++
+            }
+            if (start < n) sb.append(buf, start, n - start)
+            if (sb.length >= blockChars) { out.add(sb.toString()); sb.setLength(0) }
+        }
+        if (sb.isNotEmpty()) out.add(sb.toString())
+    }
+    if (out.isEmpty()) out.add("")
+    return ReadOut(out, isBinary, isTruncated)
 }
 
 private fun sampleLooksText(f: File): Boolean {
