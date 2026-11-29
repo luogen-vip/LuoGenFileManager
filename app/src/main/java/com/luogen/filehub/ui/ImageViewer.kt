@@ -483,12 +483,29 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         }
     }
     // 输入的是真实路径：文件就列这一个文件，文件夹就把它里面的内容全列出来
+    // 搜索词变化时的勾选规则，和分类页保持完全一致：
+    // 进搜索先暂存并隐藏勾选，退出搜索（清空搜索词）再把原来的勾选原样恢复
     var lastQuery by remember { mutableStateOf(query) }
+    var stashSel by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var stashMode by remember { mutableStateOf(false) }
     LaunchedEffect(query) {
         if (query != lastQuery) {
+            val leaving = lastQuery.isNotBlank() && query.isBlank()
+            val entering = lastQuery.isBlank() && query.isNotBlank()
+            if (entering) {
+                stashSel = selected
+                stashMode = selMode
+                selected = emptySet()
+                selMode = false
+            } else if (leaving) {
+                // 搜索页清空搜索词后本来就是空白页，勾选先留着不显示，避免空页上出现“已选 N 项”
+                selected = emptySet()
+                selMode = false
+            } else {
+                selected = emptySet()
+                selMode = false
+            }
             lastQuery = query
-            selected = emptySet()
-            selMode = false
         }
     }
     val isPathQuery = PathJump.looksLikePath(query)
