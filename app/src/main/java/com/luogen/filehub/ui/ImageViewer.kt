@@ -397,6 +397,8 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 勾选态单独记：取消全选只是取消勾选，仍然停在勾选状态，只有返回/左上角箭头才退出
+    var selMode by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableStateOf(0) }
     var showRename by remember { mutableStateOf<FileItem?>(null) }
     var showBatch by remember { mutableStateOf<List<FileItem>?>(null) }
@@ -415,8 +417,11 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     }
 
     // 搜索页返回：勾选态先退回普通态 → 再清空搜索词 → 最后才退出这一页，绝不一步跳回首页
-    BackHandler(enabled = selected.isNotEmpty() || query.isNotBlank()) {
-        if (selected.isNotEmpty()) selected = emptySet() else clearSearch()
+    BackHandler(enabled = selMode || query.isNotBlank()) {
+        if (selMode) {
+            selMode = false
+            selected = emptySet()
+        } else clearSearch()
     }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -497,6 +502,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             prog = null
             toast = msg
             selected = emptySet()
+            selMode = false
             refreshResults()
         }
     }
@@ -539,19 +545,23 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 ) {
                     IconButton(onClick = {
                         when {
-                            selected.isNotEmpty() -> selected = emptySet()
+                            selMode -> {
+                                selMode = false
+                                selected = emptySet()
+                            }
                             query.isNotBlank() -> clearSearch()
                             else -> nav.pop()
                         }
                     }) { Icon(Icons.Filled.ArrowBack, null, tint = TextMain) }
-                    if (selected.isNotEmpty()) {
+                    if (selMode) {
                         Text(
                             "已选 ${selected.size} 项", color = TextMain,
                             fontSize = 16.sp, fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = {
-                            selected = if (selected.size == shown.size) emptySet() else shown.map { it.key }.toSet()
+                            selected = if (shown.isNotEmpty() && selected.size == shown.size) emptySet()
+                            else shown.map { it.key }.toSet()
                         }) { Icon(Icons.Filled.Checklist, null, tint = TextMain) }
                     } else {
                         Row(
@@ -584,11 +594,11 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                         }
                     }
                 }
-                if (selected.isEmpty() && query.isNotBlank()) PathJumpBar(nav, query, Cat.FILE)
+                if (!selMode && query.isNotBlank()) PathJumpBar(nav, query, Cat.FILE)
                 Text(
                     when {
                         loading -> "正在搜索…"
-                        selected.isNotEmpty() -> "长按勾选，或点右上角全选"
+                        selMode -> if (selected.isEmpty()) "点任意一项勾选，或点右上角全选" else "点右上角可全选 / 取消全选"
                         searched -> "找到 ${shown.size} 个结果"
                         else -> "输入文件名或任意关键词"
                     },
@@ -597,7 +607,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             }
         },
         bottomBar = {
-            if (selected.isNotEmpty()) {
+            if (selMode && selected.isNotEmpty()) {
                 ActionPanel(
                     listOf(
                         ActionSpec("加入列表", Icons.Filled.PlaylistAdd) {
@@ -622,6 +632,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                             AppState.countsDirty = true
                             toast = "收藏状态已更新"
                             selected = emptySet()
+                            selMode = false
                         },
                         ActionSpec("详情", Icons.Filled.Info) {
                             if (selItems.size == 1) showInfo = selItems[0] else toast = "只能看单个文件详情"
@@ -651,14 +662,14 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                         FileRow(
                             item = item,
                             selected = selected.contains(item.key),
-                            selectionMode = selected.isNotEmpty(),
+                            selectionMode = selMode,
                             onClick = {
-                                if (selected.isNotEmpty()) toggleSel(selected, item.key) { selected = it }
+                                if (selMode) toggleSel(selected, item.key) { selected = it }
                                 else openItem(ctx, nav, item, shown)
                             },
                             onLongClick = {
-                                if (selected.isEmpty()) selected = setOf(item.key)
-                                else toggleSel(selected, item.key) { selected = it }
+                                selMode = true
+                                selected = selected + item.key
                             },
                             trailing = { Text(itemCat(item).title, color = TextDim, fontSize = 11.sp) }
                         )
@@ -675,6 +686,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             val err = FileOps.rename(item, nn)
             toast = err ?: "已重命名"
             selected = emptySet()
+            selMode = false
             refreshResults()
         })
     }
@@ -689,6 +701,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 pairs.forEach { (item, newName) -> if (FileOps.rename(item, newName) == null) ok++ }
                 toast = "批量重命名完成：$ok/${pairs.size}"
                 selected = emptySet()
+                selMode = false
                 refreshResults()
             }
         )
