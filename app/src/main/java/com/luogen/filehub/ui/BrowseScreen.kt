@@ -71,11 +71,22 @@ fun BrowseScreen(
     var sortMode by remember { mutableStateOf(Prefs.sortMode()) }
     var asc by remember { mutableStateOf(Prefs.sortAsc()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 同一套规则：搜索时勾选暂存、退出搜索恢复，搜索内容不会带乱原来的勾选
     var lastQuery by remember { mutableStateOf(query) }
+    var stashSel by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(query) {
         if (query != lastQuery) {
+            val leaving = lastQuery.isNotBlank() && query.isBlank()
+            val entering = lastQuery.isBlank() && query.isNotBlank()
+            if (entering) {
+                stashSel = selected
+                selected = emptySet()
+            } else if (leaving) {
+                selected = stashSel
+            } else {
+                selected = emptySet()
+            }
             lastQuery = query
-            selected = emptySet()
         }
     }
     var refresh by remember { mutableStateOf(0) }
@@ -132,6 +143,9 @@ fun BrowseScreen(
     // 切目录：先把当前目录的搜索词存起来，再把目标目录上次的搜索词恢复出来
     fun goTo(dir: File) {
         saveQuery()
+        // 换文件夹是全新的一屏，勾选全部清掉，不继承上一目录的勾选
+        selected = emptySet()
+        stashSel = emptySet()
         val q = AppState.browseQuery(stateKey, dir.absolutePath)
         query = q
         current = dir

@@ -75,13 +75,24 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var sortMode by remember { mutableStateOf(Prefs.sortMode()) }
     var asc by remember { mutableStateOf(Prefs.sortAsc()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
-    // 搜索词一改（比如贴了新路径），上一次的勾选必须清掉，不能带到新结果上；
-    // 只是点进去看文件再返回、搜索词没变时，勾选照旧保留
+    // 搜索时的勾选和分类列表的勾选互不干扰：
+    // 进搜索（包括贴路径）先把原来的勾选存起来、界面上不显示；
+    // 清掉搜索词或返回退出搜索，再把之前的勾选原样恢复。
     var lastQuery by remember { mutableStateOf(query) }
+    var stashSel by remember { mutableStateOf<Set<String>>(emptySet()) }
     LaunchedEffect(query) {
         if (query != lastQuery) {
+            val leaving = lastQuery.isNotBlank() && query.isBlank()
+            val entering = lastQuery.isBlank() && query.isNotBlank()
+            if (entering) {
+                stashSel = selected
+                selected = emptySet()
+            } else if (leaving) {
+                selected = stashSel
+            } else {
+                selected = emptySet()
+            }
             lastQuery = query
-            selected = emptySet()
         }
     }
     var force by remember { mutableStateOf(0) }
