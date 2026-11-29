@@ -492,7 +492,15 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         pathItems = hit?.items ?: emptyList()
         pathNote = pr?.note ?: ""
     }
-    val shown = if (pathItems.isNotEmpty()) pathItems else filteredShown
+    // 路径结果也跟随上面的类型筛选
+    val pathShown = remember(pathItems, filt, excluded) {
+        if (filt == null && excluded.isEmpty()) pathItems
+        else pathItems.filter {
+            val c = TypeDetect.catOf(it.name, it.mime)
+            (filt == null || c == filt) && c !in excluded
+        }
+    }
+    val shown = if (pathItems.isNotEmpty()) pathShown else filteredShown
     val selItems = remember(selected, shown) { shown.filter { selected.contains(it.key) } }
     val rootPath = android.os.Environment.getExternalStorageDirectory().absolutePath
 
@@ -661,6 +669,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             when {
                 query.isBlank() -> EmptyView("输入文件名或关键词开始搜索")
                 isPathQuery && pathItems.isEmpty() -> EmptyView(pathNote.ifEmpty { "这个文件夹是空的，里面没有文件" })
+                pathItems.isNotEmpty() && pathShown.isEmpty() -> EmptyView("这个分类下没有文件，换成「全部」看看")
                 shown.isEmpty() && searched -> EmptyView("没有匹配的文件")
                 else -> {
                     val searchKey = if (pathItems.isNotEmpty()) "gsearch:path:${query.trim()}" else "gsearch"
