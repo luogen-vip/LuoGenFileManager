@@ -12,8 +12,8 @@ android {
         applicationId = "com.luogen.filehub"
         minSdk = 24
         targetSdk = 34
-        versionCode = 78
-        versionName = "2.0.0"
+        versionCode = 79
+        versionName = "2.0.1"
     }
 
     buildTypes {

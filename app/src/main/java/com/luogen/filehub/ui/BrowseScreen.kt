@@ -210,12 +210,31 @@ fun BrowseScreen(
         }
     }
 
-    val display = remember(items, query, sortMode, asc) {
-        val f = if (query.isBlank()) items else items.filter { it.name.contains(query, true) }
-        Sorter.sort(f, sortMode, asc, dirsFirst = true)
+    // 搜索框里贴的是一条真实路径：文件就显示这个文件，文件夹就把它里面的内容全列出来
+    var pathItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    LaunchedEffect(query, refresh, AppState.dataVersion) {
+        val target = if (PathJump.looksLikePath(query)) PathJump.resolve(ctx, query) else null
+        pathItems = if (target == null) emptyList() else withContext(Dispatchers.IO) {
+            try {
+                if (target.isFile) listOf(PathJump.itemOf(target))
+                else target.listFiles()
+                    ?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+                    ?.map { PathJump.itemOf(it) } ?: emptyList()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
     }
 
-    val selItems = remember(selected, items) { items.filter { selected.contains(it.key) } }
+    val display = remember(items, query, sortMode, asc, pathItems) {
+        if (pathItems.isNotEmpty()) pathItems
+        else {
+            val f = if (query.isBlank()) items else items.filter { it.name.contains(query, true) }
+            Sorter.sort(f, sortMode, asc, dirsFirst = true)
+        }
+    }
+
+    val selItems = remember(selected, display) { display.filter { selected.contains(it.key) } }
 
     fun runOp(title: String, block: suspend (p: (Float, String) -> Unit) -> String) {
         scope.launch {
