@@ -650,7 +650,13 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                     snapshotFlow { vaultList.firstVisibleItemIndex to vaultList.firstVisibleItemScrollOffset }
                         .collect { (i, off) -> AppState.keepScroll("vault:list", i, off) }
                 }
-                LazyColumn(Modifier.fillMaxSize(), state = vaultList) {
+                // 文件少的时候底部不留多余空白；文件多到需要滚动时，才给悬浮按钮留出一点空间
+                val bottomPad = if (entries.size >= 10) 86.dp else 8.dp
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    state = vaultList,
+                    contentPadding = PaddingValues(bottom = bottomPad)
+                ) {
                     items(count = entries.size, key = { entries[it].id }) { idx ->
                         val e = entries[idx]
                         var menu by remember { mutableStateOf(false) }
@@ -714,7 +720,6 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                             }
                         }
                     }
-                    item { Spacer(Modifier.height(90.dp)) }
                 }
             }
         }
