@@ -154,7 +154,8 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
         reloadKey++
     }
 
-    fun doSave() {
+    /** stay = true：保存后继续留在编辑页；false：保存完回到预览页 */
+    fun doSave(stay: Boolean = false) {
         if (saving) return
         saving = true
         scope.launch {
@@ -185,7 +186,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                 origin.clear()
                 dirty = false
                 justSaved = true
-                editMode = false
+                if (!stay) editMode = false
                 val back = r.getOrNull()
                 toast = when (back) {
                     true -> "已保存并写回原文件（${file.length().toSizeText()}）"
@@ -237,11 +238,14 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                         }
                     } else if (!truncated) {
                         if (editMode) {
-                            IconButton(onClick = { doSave() }, enabled = dirty) {
+                            IconButton(onClick = { doSave(stay = true) }, enabled = dirty && !saving) {
                                 Icon(Icons.Filled.Save, null, tint = if (dirty) GoodGreen else TextDim)
                             }
                         }
-                        IconButton(onClick = { editMode = !editMode }) {
+                        IconButton(onClick = {
+                            // 编辑中按绿勾 = 完成并保存（有改动才写盘），不再只退出编辑却不保存
+                            if (editMode && dirty) doSave(stay = false) else editMode = !editMode
+                        }) {
                             Icon(
                                 if (editMode) Icons.Filled.Check else Icons.Filled.Edit, null,
                                 tint = if (editMode) GoodGreen else BrandBlue
@@ -362,7 +366,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
             onDismissRequest = { askExit = false },
             title = { Text("还没保存") },
             text = { Text("你修改了内容但没有保存。两个选择都会回到预览页。") },
-            confirmButton = { TextButton(onClick = { askExit = false; doSave() }) { Text("保存") } },
+            confirmButton = { TextButton(onClick = { askExit = false; doSave(stay = false) }) { Text("保存") } },
             dismissButton = {
                 Row {
                     TextButton(onClick = { askExit = false; discard() }) { Text("不保存") }
