@@ -75,8 +75,6 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var sortMode by remember { mutableStateOf(Prefs.sortMode()) }
     var asc by remember { mutableStateOf(Prefs.sortAsc()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
-    // 勾选态单独记：取消全选只是把勾去掉，还留在勾选态，只有返回/左上角箭头才退出
-    var selMode by remember { mutableStateOf(false) }
     var force by remember { mutableStateOf(0) }
     var gridMode by remember(cat) { mutableStateOf(AppState.catGrid(cat)) }
     var sortExpanded by remember { mutableStateOf(false) }
@@ -98,8 +96,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     val root = android.os.Environment.getExternalStorageDirectory().absolutePath
 
     // 返回键：勾选 → 清搜索词回到分类内容 → 再按才退出
-    BackHandler(enabled = selMode || query.isNotBlank()) {
-        if (selMode) { selMode = false; selected = emptySet() }
+    BackHandler(enabled = selected.isNotEmpty() || query.isNotBlank()) {
+        if (selected.isNotEmpty()) selected = emptySet()
         else {
             query = ""
             AppState.setCatQuery(cat, "")
@@ -168,7 +166,6 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             AppState.countsDirty = true
             force++
             selected = emptySet()
-            selMode = false
         }
     }
 
@@ -200,7 +197,6 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             toast = msg
             AppState.markDataChanged()
             selected = emptySet()
-            selMode = false
         }
     }
 
@@ -312,7 +308,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     title = {
                         Column {
                             Text(
-                                if (!selMode) catTitle(cat, appTab) else "已选 ${selected.size} 项",
+                                if (selected.isEmpty()) catTitle(cat, appTab) else "已选 ${selected.size} 项",
                                 fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain
                             )
                             Text(
@@ -324,7 +320,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (selMode) { selMode = false; selected = emptySet() }
+                            if (selected.isNotEmpty()) selected = emptySet()
                             else if (query.isNotBlank()) {
                                 query = ""
                                 AppState.setCatQuery(cat, "")
@@ -333,9 +329,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     },
                     actions = {
                         IconButton(onClick = {
-                            selected = if (display.isNotEmpty() && selected.size == display.size) emptySet()
-                            else display.map { it.key }.toSet()
-                            selMode = true
+                            selected = if (selected.size == display.size) emptySet() else display.map { it.key }.toSet()
                         }) { Icon(Icons.Filled.Checklist, null, tint = TextMain) }
                         IconButton(onClick = {
                             gridMode = !gridMode
@@ -443,7 +437,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             }
         },
         bottomBar = {
-            if (selMode && selected.isNotEmpty()) {
+            if (selected.isNotEmpty()) {
                 val actions: List<ActionSpec> = when {
                     cat == Cat.TRASH -> listOf(
                         ActionSpec("还原", Icons.Filled.RestoreFromTrash) { showRestoreConfirm = true },
@@ -488,7 +482,6 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             toast = if (cat == Cat.FAV) "已取消收藏" else "收藏状态已更新"
                             force++
                             selected = emptySet()
-                            selMode = false
                         },
                         ActionSpec(if (cat == Cat.ARCHIVE) "解压" else "压缩", Icons.Filled.FolderZip) {
                             if (cat == Cat.ARCHIVE && selItems.size == 1) nav.push(Screen.ArchiveView(selItems[0].path))
@@ -532,13 +525,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         item = it0,
                                         badge = if (it0.key == newestKey) newestBadge else null,
                                         selected = selected.contains(it0.key),
-                                        selectionMode = selMode,
+                                        selectionMode = selected.isNotEmpty(),
                                         onOpen = { openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
-                                        onToggle = {
-                                            toggleSel(selected, it0.key) { selected = it }
-                                            if (selected.isEmpty()) selMode = false
-                                        },
-                                        onLongPress = { selMode = true; selected = selected + it0.key }
+                                        onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                        onLongPress = { toggleSel(selected, it0.key) { selected = it } }
                                     )
                                 }
                             }
@@ -549,13 +539,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     item = it0,
                                     badge = if (it0.key == newestKey) newestBadge else null,
                                     selected = selected.contains(it0.key),
-                                    selectionMode = selMode,
+                                    selectionMode = selected.isNotEmpty(),
                                     onOpen = { openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
-                                    onToggle = {
-                                            toggleSel(selected, it0.key) { selected = it }
-                                            if (selected.isEmpty()) selMode = false
-                                        },
-                                    onLongPress = { selMode = true; selected = selected + it0.key }
+                                    onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                    onLongPress = { toggleSel(selected, it0.key) { selected = it } }
                                 )
                             }
                         }
@@ -572,12 +559,9 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         ctx = ctx, nav = nav, item = it0, siblings = display, cat = cat, appTab = appTab,
                                         badge = if (it0.key == newestKey) newestBadge else null,
                                         selected = selected.contains(it0.key),
-                                        selectionMode = selMode,
-                                        onToggle = {
-                                            toggleSel(selected, it0.key) { selected = it }
-                                            if (selected.isEmpty()) selMode = false
-                                        },
-                                        onLongPress = { selMode = true; selected = selected + it0.key },
+                                        selectionMode = selected.isNotEmpty(),
+                                        onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                        onLongPress = { toggleSel(selected, it0.key) { selected = it } },
                                         onInfo = { showInfo = it },
                                         onRename = { showRename = it },
                                         onMsg = { toast = it },
@@ -593,12 +577,9 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     ctx = ctx, nav = nav, item = it0, siblings = display, cat = cat, appTab = appTab,
                                     badge = if (it0.key == newestKey) newestBadge else null,
                                     selected = selected.contains(it0.key),
-                                    selectionMode = selMode,
-                                    onToggle = {
-                                            toggleSel(selected, it0.key) { selected = it }
-                                            if (selected.isEmpty()) selMode = false
-                                        },
-                                    onLongPress = { selMode = true; selected = selected + it0.key },
+                                    selectionMode = selected.isNotEmpty(),
+                                    onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                    onLongPress = { toggleSel(selected, it0.key) { selected = it } },
                                     onInfo = { showInfo = it },
                                     onRename = { showRename = it },
                                     onMsg = { toast = it },
