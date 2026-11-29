@@ -868,6 +868,7 @@ private fun GridCell(
     onToggle: () -> Unit,
     onLongPress: () -> Unit
 ) {
+    FastLongPress {
     Box(
         Modifier
             .aspectRatio(1f)
@@ -913,6 +914,7 @@ private fun GridCell(
         ) {
             Text(item.name, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White)
         }
+    }
     }
 }
 

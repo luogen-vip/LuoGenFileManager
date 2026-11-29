@@ -432,6 +432,7 @@ fun FileRow(
     badge: String? = null,
     trailing: @Composable (() -> Unit)? = null
 ) {
+    FastLongPress {
     Row(
         Modifier
             .fillMaxWidth()
@@ -503,6 +504,7 @@ fun FileRow(
         }
         if (trailing != null) trailing()
     }
+    }
 }
 
 @Composable
@@ -529,6 +531,25 @@ fun DayHeader(title: String, count: Int) {
         Spacer(Modifier.width(8.dp))
         Text("$count 项", color = TextDim, fontSize = 12.sp)
     }
+}
+
+
+/**
+ * 长按判定缩短到 260ms（系统默认约 400ms，按下去要等一小会才有反应）。
+ * 只作用在里面的可点区域上，滑动、点按、滚动手感都不变。
+ */
+@Composable
+fun FastLongPress(content: @Composable () -> Unit) {
+    val base = androidx.compose.ui.platform.LocalViewConfiguration.current
+    val cfg = remember(base) {
+        object : androidx.compose.ui.platform.ViewConfiguration by base {
+            override val longPressTimeoutMillis: Long get() = 260L
+        }
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalViewConfiguration provides cfg,
+        content = content
+    )
 }
 
 fun apkLabelOf(ctx: Context, path: String): String {
