@@ -485,18 +485,12 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     // 输入的是真实路径：文件就列这一个文件，文件夹就把它里面的内容全列出来
     val isPathQuery = PathJump.looksLikePath(query)
     var pathItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var pathNote by remember { mutableStateOf("") }
     LaunchedEffect(query, refreshTick, AppState.dataVersion) {
-        val target = if (isPathQuery) PathJump.resolve(ctx, query) else null
-        pathItems = if (target == null) emptyList() else withContext(Dispatchers.IO) {
-            try {
-                if (target.isFile) listOf(PathJump.itemOf(target))
-                else target.listFiles()
-                    ?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
-                    ?.map { PathJump.itemOf(it) } ?: emptyList()
-            } catch (_: Throwable) {
-                emptyList()
-            }
-        }
+        val pr = if (isPathQuery) withContext(Dispatchers.IO) { PathProbe.probe(query) } else null
+        val hit = pr?.takeIf { it.kind == PathProbe.FILE || it.kind == PathProbe.DIR }
+        pathItems = hit?.items ?: emptyList()
+        pathNote = pr?.note ?: ""
     }
     val shown = if (pathItems.isNotEmpty()) pathItems else filteredShown
     val selItems = remember(selected, shown) { shown.filter { selected.contains(it.key) } }
@@ -613,12 +607,13 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                     }
                 }
                 if (!selMode && query.isNotBlank()) PathJumpBar(nav, query, Cat.FILE)
+                if (query.isNotBlank() && pathNote.isNotEmpty() && pathItems.isEmpty()) PathHintBar(pathNote)
                 Text(
                     when {
                         loading -> "正在搜索…"
                         selMode -> if (selected.isEmpty()) "点任意一项勾选，或点右上角全选" else "点右上角可全选 / 取消全选"
                         pathItems.isNotEmpty() -> "路径下共 ${pathItems.size} 项 · 可长按勾选"
-                        isPathQuery && searched -> "这个路径没有内容，或路径不存在"
+                        isPathQuery && searched -> pathNote.ifEmpty { "这个文件夹是空的" }
                         searched -> "找到 ${shown.size} 个结果"
                         else -> "输入文件名或任意关键词"
                     },
@@ -665,16 +660,19 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
                 query.isBlank() -> EmptyView("输入文件名或关键词开始搜索")
-                isPathQuery && pathItems.isEmpty() -> EmptyView("这个路径没有内容，或路径不存在")
+                isPathQuery && pathItems.isEmpty() -> EmptyView(pathNote.ifEmpty { "这个文件夹是空的，里面没有文件" })
                 shown.isEmpty() && searched -> EmptyView("没有匹配的文件")
                 else -> {
-                    val searchList = rememberLazyListState(
-                        initialFirstVisibleItemIndex = AppState.scrollOf("gsearch"),
-                        initialFirstVisibleItemScrollOffset = AppState.scrollOffsetOf("gsearch")
-                    )
-                    LaunchedEffect(searchList) {
+                    val searchKey = if (pathItems.isNotEmpty()) "gsearch:path:${query.trim()}" else "gsearch"
+                    val searchList = remember(searchKey) {
+                        androidx.compose.foundation.lazy.LazyListState(
+                            AppState.scrollOf(searchKey),
+                            AppState.scrollOffsetOf(searchKey)
+                        )
+                    }
+                    LaunchedEffect(searchList, searchKey) {
                         snapshotFlow { searchList.firstVisibleItemIndex to searchList.firstVisibleItemScrollOffset }.collect {
-                            AppState.keepScroll("gsearch", it.first, it.second)
+                            AppState.keepScroll(searchKey, it.first, it.second)
                         }
                     }
                     LazyColumn(Modifier.fillMaxSize(), state = searchList) {

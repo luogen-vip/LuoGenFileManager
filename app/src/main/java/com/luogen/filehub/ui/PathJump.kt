@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,30 +37,34 @@ object PathJump {
             s.startsWith("Download/", true) || s.startsWith("下载/")
     }
 
-    fun resolve(ctx: Context, raw: String): File? {
+    /** 把一条路径展开成候选 File（/sdcard 与 /storage/emulated/0 互认） */
+    fun candidates(raw: String): List<File> {
         var s = raw.trim()
-        if (!looksLikePath(s)) return null
+        if (!looksLikePath(s)) return emptyList()
         try {
             if (s.startsWith("file://", true)) s = Uri.parse(s).path ?: s
             else if (s.startsWith("content://", true)) {
                 // 内容 URI 尝试通过显示名落回常用目录；拿不到就交给系统
-                return null
+                return emptyList()
             } else s = URLDecoder.decode(s, "UTF-8")
         } catch (_: Throwable) {}
         s = s.trim().trimEnd('/')
-        if (s.isEmpty()) return null
+        if (s.isEmpty()) return emptyList()
         val ext = Environment.getExternalStorageDirectory()
-        val candidates = ArrayList<File>()
+        val list = ArrayList<File>()
         if (s.startsWith("/")) {
-            candidates.add(File(s))
-            if (s.startsWith("/sdcard/", true)) candidates.add(File(ext, s.removePrefix("/sdcard/")))
+            list.add(File(s))
+            if (s.startsWith("/sdcard/", true)) list.add(File(ext, s.removePrefix("/sdcard/")))
         } else {
-            candidates.add(File(ext, s))
-            candidates.add(File("/storage/emulated/0", s))
-            candidates.add(File("/sdcard", s))
+            list.add(File(ext, s))
+            list.add(File("/storage/emulated/0", s))
+            list.add(File("/sdcard", s))
         }
-        return candidates.firstOrNull { it.exists() }
+        return list
     }
+
+    fun resolve(ctx: Context, raw: String): File? =
+        candidates(raw).firstOrNull { it.exists() }
 
     fun itemOf(f: File): FileItem = FileItem(
         path = f.absolutePath,
@@ -69,6 +74,78 @@ object PathJump {
         isDir = f.isDirectory,
         mime = if (f.isDirectory) "" else TypeDetect.mimeOf(f.name)
     )
+}
+
+/**
+ * 路径探测：区分“不是路径 / 路径不存在 / 存在但没权限 / 是文件 / 是文件夹”，
+ * 这样搜索页能按真实情况提示，而不是一律说“没有结果”。
+ */
+object PathProbe {
+    const val NONE = 0
+    const val MISSING = 1
+    const val LOCKED = 2
+    const val FILE = 3
+    const val DIR = 4
+
+    class Result(
+        val kind: Int,
+        val file: File? = null,
+        val items: List<FileItem> = emptyList(),
+        val note: String = ""
+    )
+
+    fun probe(raw: String): Result {
+        if (!PathJump.looksLikePath(raw)) return Result(NONE)
+        val cands = PathJump.candidates(raw)
+        if (cands.isEmpty()) return Result(NONE)
+        val head = cands.first()
+        val target = cands.firstOrNull { it.exists() }
+        if (target == null) {
+            val p = head.absolutePath.lowercase()
+            val priv = p.contains("/android/data") || p.contains("/android/obb") ||
+                p.startsWith("/data/") || p.startsWith("/root")
+            return if (priv) Result(
+                LOCKED, head, emptyList(),
+                "这个路径在其他应用的私有目录里，系统不允许本应用读取，所以看不到里面的内容"
+            ) else Result(
+                MISSING, head, emptyList(),
+                "这个路径在手机里不存在，可能被移动、改名或删除了"
+            )
+        }
+        if (target.isDirectory) {
+            val kids = try {
+                target.listFiles()
+            } catch (_: Throwable) {
+                null
+            } ?: return Result(LOCKED, target, emptyList(), "这个文件夹确实存在，但系统没给本应用读取权限")
+            val list = kids.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+                .map { PathJump.itemOf(it) }
+            return Result(DIR, target, list, if (list.isEmpty()) "这个文件夹是空的，里面没有文件" else "")
+        }
+        if (!target.canRead()) return Result(LOCKED, target, emptyList(), "这个文件确实存在，但没有读取权限")
+        return Result(FILE, target, listOf(PathJump.itemOf(target)), "")
+    }
+}
+
+/** 路径不存在 / 没权限时的提示条，避免让人误以为是“没有匹配的文件” */
+@Composable
+fun PathHintBar(text: String, modifier: Modifier = Modifier) {
+    Surface(
+        color = WarnAmber.copy(alpha = 0.14f),
+        shape = RoundedCornerShape(14),
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    ) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(Icons.Filled.Info, null, tint = WarnAmber, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(text, fontSize = 12.sp, color = TextMain)
+        }
+    }
 }
 
 /**
