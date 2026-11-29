@@ -139,8 +139,13 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         list
     }
 
-    val display = remember(filtered, sortMode, asc, pathHit) {
-        if (pathHit != null) pathHit.items else Sorter.sort(filtered, sortMode, asc)
+    // 路径是文件夹时，列表照样跟着上面的分类标签走：选“全部”是全显示，选图片/视频/文档… 只显示那一类
+    val pathAll = pathHit?.items ?: emptyList()
+    val display = remember(filtered, sortMode, asc, pathHit, favFilter) {
+        if (pathHit != null) {
+            val l = if (favFilter == null) pathAll else pathAll.filter { itemCat(it) == favFilter }
+            Sorter.sort(l, sortMode, asc)
+        } else Sorter.sort(filtered, sortMode, asc)
     }
 
     // 只有在“按时间 + 倒序”时，列表第一条才是最新的，这时才给最新那条打标记，避免换排序后标记位置让人误会。
@@ -519,7 +524,11 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 }
                 display.isEmpty() -> EmptyView(
                     when {
-                        pathHit != null -> pathHit.note.ifEmpty { "这个文件夹是空的" }
+                        pathHit != null -> when {
+                            pathAll.isNotEmpty() -> "这个分类下没有文件，换成「全部」看看"
+                            pathHit.note.isNotEmpty() -> pathHit.note
+                            else -> "这个文件夹是空的"
+                        }
                         pathRes != null && pathRes!!.note.isNotEmpty() -> pathRes!!.note
                         query.isNotEmpty() -> "没有找到匹配的文件"
                         else -> emptyText(cat)
