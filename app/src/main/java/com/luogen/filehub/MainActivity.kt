@@ -76,7 +76,10 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             AppTheme {
-                AppRoot()
+                // 全局长按判定统一缩短：列表、网格、保险箱、搜索结果的勾选框都能更早弹出来
+                com.luogen.filehub.ui.FastLongPress {
+                    AppRoot()
+                }
             }
         }
     }
