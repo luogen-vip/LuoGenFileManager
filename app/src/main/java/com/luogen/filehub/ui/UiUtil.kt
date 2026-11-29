@@ -421,6 +421,25 @@ fun NewestPill(text: String) {
     }
 }
 
+/** 列表里标记“这一首就是当前在放的那首” */
+@Composable
+fun PlayingPill(text: String, active: Boolean) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(BrandBlue.copy(alpha = if (active) 0.16f else 0.10f))
+            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            if (active) Icons.Filled.GraphicEq else Icons.Filled.Pause,
+            null, tint = BrandBlue, modifier = Modifier.size(11.dp)
+        )
+        Spacer(Modifier.width(3.dp))
+        Text(text, color = BrandBlue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FileRow(
@@ -430,6 +449,8 @@ fun FileRow(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     badge: String? = null,
+    /** 音频列表用：1=正在播放 2=暂停在这一首 0=无关 */
+    audioState: Int = 0,
     trailing: @Composable (() -> Unit)? = null
 ) {
     FastLongPress {
@@ -466,7 +487,7 @@ fun FileRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     item.label.ifEmpty { item.name },
-                    color = MaterialTheme.colorScheme.onBackground,
+                    color = if (audioState > 0) BrandBlue else MaterialTheme.colorScheme.onBackground,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
@@ -476,6 +497,10 @@ fun FileRow(
                 if (!badge.isNullOrBlank()) {
                     Spacer(Modifier.width(6.dp))
                     NewestPill(badge)
+                }
+                if (audioState > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    PlayingPill(if (audioState == 1) "正在播放" else "已暂停", audioState == 1)
                 }
             }
             Spacer(Modifier.height(3.dp))

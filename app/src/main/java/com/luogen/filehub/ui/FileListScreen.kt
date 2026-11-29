@@ -150,6 +150,12 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     }
 
     val selItems = remember(selected, items) { items.filter { selected.contains(it.key) } }
+    // 当前正在播放的那一首（音频列表里高亮它，切歌时跟着变）
+    val playingPath = AudioHub.playlist.getOrNull(AudioHub.index)
+    val audioPlaying = AudioHub.playing
+    fun audioStateOf(item: FileItem): Int =
+        if (cat == Cat.AUDIO && !playingPath.isNullOrEmpty() && item.path == playingPath)
+            (if (audioPlaying) 1 else 2) else 0
     val isAppInstalled = cat == Cat.APP && appTab == 0
 
     fun runOp(title: String, block: suspend (prog: (Float, String) -> Unit) -> String) {
@@ -524,6 +530,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     GridCell(
                                         item = it0,
                                         badge = if (it0.key == newestKey) newestBadge else null,
+                                        audioState = audioStateOf(it0),
                                         selected = selected.contains(it0.key),
                                         selectionMode = selected.isNotEmpty(),
                                         onOpen = { openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
@@ -538,6 +545,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                 GridCell(
                                     item = it0,
                                     badge = if (it0.key == newestKey) newestBadge else null,
+                                    audioState = audioStateOf(it0),
                                     selected = selected.contains(it0.key),
                                     selectionMode = selected.isNotEmpty(),
                                     onOpen = { openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
@@ -862,6 +870,7 @@ private fun openByCat(
 private fun GridCell(
     item: FileItem,
     badge: String? = null,
+    audioState: Int = 0,
     selected: Boolean,
     selectionMode: Boolean,
     onOpen: () -> Unit,
@@ -909,10 +918,13 @@ private fun GridCell(
             Modifier
                 .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .background(Color(0x99000000))
+                .background(if (audioState > 0) BrandBlue.copy(alpha = 0.92f) else Color(0x99000000))
                 .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
-            Text(item.name, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White)
+            Text(
+                (if (audioState == 1) "▶ " else if (audioState == 2) "❚❚ " else "") + item.name,
+                fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White
+            )
         }
     }
     }
@@ -928,6 +940,7 @@ private fun ListCell(
     cat: Cat,
     appTab: Int,
     badge: String? = null,
+    audioState: Int = 0,
     selected: Boolean,
     selectionMode: Boolean,
     onToggle: () -> Unit,
@@ -948,6 +961,7 @@ private fun ListCell(
         selected = selected,
         selectionMode = selectionMode,
         badge = badge,
+        audioState = audioState,
         onClick = {
             if (selectionMode) onToggle()
             else openByCat(ctx, nav, item, siblings, cat, appTab, onMsg)
