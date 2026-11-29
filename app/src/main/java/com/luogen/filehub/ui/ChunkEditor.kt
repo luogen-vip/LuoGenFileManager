@@ -47,11 +47,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,6 +63,7 @@ import com.luogen.filehub.data.TypeDetect
 import com.luogen.filehub.model.FileItem
 import com.luogen.filehub.model.toSizeText
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedReader
@@ -94,6 +98,8 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
     var binary by remember(path) { mutableStateOf(false) }
     var editMode by remember(path) { mutableStateOf(false) }
     var dirty by remember(path) { mutableStateOf(false) }
+    // 刚保存过就不再追问“要不要保存”，避免保存完返回还被拦
+    var justSaved by remember(path) { mutableStateOf(false) }
     var saving by remember(path) { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
     var askExit by remember { mutableStateOf(false) }
@@ -105,6 +111,9 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
     var menuOpen by remember { mutableStateOf(false) }
     var askClear by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    // 清空全文后自动把光标放到第一行并弹出键盘，不用手动点
+    val focusTop = remember { FocusRequester() }
+    var focusTick by remember { mutableStateOf(0) }
 
     val maxBytes = 32L * 1024 * 1024
 
@@ -140,6 +149,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
     fun discard() {
         origin.clear()
         dirty = false
+        justSaved = false
         editMode = false
         reloadKey++
     }
@@ -161,7 +171,10 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                         t.copyTo(file, overwrite = true)
                         t.delete()
                     }
-                    Result.success(Unit)
+                    // 从别的 App 转进来的文件只会改到缓存副本，必须写回原文件，
+                    // 否则“提示保存成功”，原文件一点没变
+                    val back = com.luogen.filehub.data.ExternalOpen.writeBack(ctx, file.absolutePath, file)
+                    Result.success(back)
                 } catch (th: Throwable) {
                     try { tmp?.delete() } catch (_: Throwable) {}
                     Result.failure(th)
@@ -171,8 +184,14 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
             if (r.isSuccess) {
                 origin.clear()
                 dirty = false
+                justSaved = true
                 editMode = false
-                toast = "已保存（${file.length().toSizeText()}）"
+                val back = r.getOrNull()
+                toast = when (back) {
+                    true -> "已保存并写回原文件（${file.length().toSizeText()}）"
+                    false -> "已保存副本（${file.length().toSizeText()}），原文件不可写"
+                    else -> "已保存（${file.length().toSizeText()}）"
+                }
             } else {
                 toast = "保存失败：${r.exceptionOrNull()?.message ?: "可能没有写入权限"}"
             }
@@ -181,7 +200,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
 
     fun back() {
         when {
-            dirty -> askExit = true
+            dirty && !justSaved -> askExit = true
             editMode -> editMode = false
             else -> nav.pop()
         }
@@ -201,6 +220,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                                 editMode -> "编辑中"
                                 binary -> "可能乱码 · 可编辑"
                                 truncated -> "只读预览（超过 32 MB）"
+                                com.luogen.filehub.data.ExternalOpen.sourceOf(ctx, path) != null -> "外部文件 · 保存会写回原处"
                                 else -> "可编辑"
                             },
                             fontSize = 11.sp, color = TextDim
@@ -292,11 +312,14 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                             index = idx,
                             text = piece,
                             editable = editMode && !truncated,
+                            focusRequester = if (idx == 0) focusTop else null,
+                            focusTick = focusTick,
                             onEdited = { newText ->
                                 if (idx in blocks.indices) {
                                     if (!origin.containsKey(idx)) origin[idx] = blocks[idx]
                                     blocks[idx] = newText
                                     if (!dirty) dirty = true
+                                    justSaved = false
                                 }
                             }
                         )
@@ -321,10 +344,13 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                     origin.clear()
                     editMode = true
                     dirty = true
+                    focusTick++
                     scope.launch {
                         try { listState.scrollToItem(0) } catch (_: Throwable) {}
+                        delay(120)
+                        try { focusTop.requestFocus() } catch (_: Throwable) {}
                     }
-                    toast = "已清空，可以重新写内容；点绿勾保存才会写进文件"
+                    toast = "已清空，光标已回到第一行；点保存才会写进文件"
                 }) { Text("清空") }
             },
             dismissButton = { TextButton(onClick = { askClear = false }) { Text("取消") } }
@@ -387,6 +413,8 @@ private fun TextBlock(
     index: Int,
     text: String,
     editable: Boolean,
+    focusRequester: FocusRequester? = null,
+    focusTick: Int = 0,
     onEdited: (String) -> Unit
 ) {
     if (!editable) {
@@ -403,13 +431,24 @@ private fun TextBlock(
         LaunchedEffect(text) {
             if (value.text != text) value = TextFieldValue(text)
         }
+        // 清空后把光标移到最前面并聚焦（会弹出键盘）
+        LaunchedEffect(focusTick) {
+            if (focusRequester != null && focusTick > 0) {
+                value = TextFieldValue(value.text, TextRange(0))
+                delay(60)
+                try { focusRequester.requestFocus() } catch (_: Throwable) {}
+            }
+        }
         BasicTextField(
             value = value,
             onValueChange = { nv ->
                 value = nv
                 onEdited(nv.text)
             },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 1.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .padding(horizontal = 10.dp, vertical = 1.dp),
             textStyle = TextStyle(
                 color = TextMain, fontSize = 13.sp,
                 fontFamily = FontFamily.Monospace, lineHeight = 19.sp
