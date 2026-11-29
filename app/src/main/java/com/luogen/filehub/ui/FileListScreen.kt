@@ -121,6 +121,13 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         loading = false
     }
 
+    // 搜索框里贴真实路径：文件=显示这个文件，文件夹=把它里面的内容全列出来
+    var pathRes by remember { mutableStateOf<PathProbe.Result?>(null) }
+    LaunchedEffect(query, force, AppState.dataVersion) {
+        pathRes = if (query.isBlank()) null else withContext(Dispatchers.IO) { PathProbe.probe(query) }
+    }
+    val pathHit = pathRes?.takeIf { it.kind == PathProbe.FILE || it.kind == PathProbe.DIR }
+
     val filtered = remember(items, query, favFilter) {
         var list = items
         if (query.isNotBlank()) {
@@ -132,7 +139,9 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         list
     }
 
-    val display = remember(filtered, sortMode, asc) { Sorter.sort(filtered, sortMode, asc) }
+    val display = remember(filtered, sortMode, asc, pathHit) {
+        if (pathHit != null) pathHit.items else Sorter.sort(filtered, sortMode, asc)
+    }
 
     // 只有在“按时间 + 倒序”时，列表第一条才是最新的，这时才给最新那条打标记，避免换排序后标记位置让人误会。
     // 图片 / 视频分类不打标记：它们是缩略图墙，标签会挡在画面上，而且网格第一屏本身就是最新的
@@ -149,7 +158,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         } else emptyList()
     }
 
-    val selItems = remember(selected, items) { items.filter { selected.contains(it.key) } }
+    val selItems = remember(selected, display) { display.filter { selected.contains(it.key) } }
 
     val isAppInstalled = cat == Cat.APP && appTab == 0
 
@@ -201,15 +210,14 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         }
     }
 
-    val listKey = "$cacheKey:list"
-    val listState: LazyListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = AppState.scrollOf(listKey),
-        initialFirstVisibleItemScrollOffset = AppState.scrollOffsetOf(listKey)
-    )
-    val gridState: LazyGridState = rememberLazyGridState(
-        initialFirstVisibleItemIndex = AppState.scrollOf(listKey),
-        initialFirstVisibleItemScrollOffset = AppState.scrollOffsetOf(listKey)
-    )
+    // 路径结果用独立的滚动位置，避免把分类列表的位置带乱
+    val listKey = if (pathHit != null) "pathres:${cat.name}:${query.trim()}" else "$cacheKey:list"
+    val listState: LazyListState = remember(listKey) {
+        LazyListState(AppState.scrollOf(listKey), AppState.scrollOffsetOf(listKey))
+    }
+    val gridState: LazyGridState = remember(listKey) {
+        LazyGridState(AppState.scrollOf(listKey), AppState.scrollOffsetOf(listKey))
+    }
     LaunchedEffect(listState) {
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.collect {
             AppState.keepScroll(listKey, it.first, it.second)
@@ -397,6 +405,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     }
                 }
                 if (query.isNotBlank()) PathJumpBar(nav, query, cat)
+                val hint = pathRes?.note ?: ""
+                if (query.isNotBlank() && hint.isNotEmpty()) PathHintBar(hint)
                 Spacer(Modifier.height(4.dp))
 
                 if (cat == Cat.APP) {
@@ -507,7 +517,14 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 loading && items.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = BrandBlue, strokeWidth = 2.5.dp)
                 }
-                display.isEmpty() -> EmptyView(if (query.isNotEmpty()) "没有找到匹配的文件" else emptyText(cat))
+                display.isEmpty() -> EmptyView(
+                    when {
+                        pathHit != null -> pathHit.note.ifEmpty { "这个文件夹是空的" }
+                        pathRes != null && pathRes!!.note.isNotEmpty() -> pathRes!!.note
+                        query.isNotEmpty() -> "没有找到匹配的文件"
+                        else -> emptyText(cat)
+                    }
+                )
                 gridMode -> {
                     LazyVerticalGrid(
                         state = gridState,

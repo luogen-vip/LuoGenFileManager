@@ -92,11 +92,23 @@ fun BrowseScreen(
     LaunchedEffect(current.absolutePath) {
         volumes = withContext(Dispatchers.IO) { try { repo.volumes() } catch (_: Throwable) { emptyList() } }
     }
+    // 搜索框里贴的是一条真实路径：文件就显示这个文件，文件夹就把它里面的内容全列出来
+    var pathItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    var pathNote by remember { mutableStateOf("") }
+    var pathMode by remember { mutableStateOf(false) }
+    LaunchedEffect(query, refresh, AppState.dataVersion) {
+        val pr = if (PathJump.looksLikePath(query)) withContext(Dispatchers.IO) { PathProbe.probe(query) } else null
+        val hit = pr?.takeIf { it.kind == PathProbe.FILE || it.kind == PathProbe.DIR }
+        pathItems = hit?.items ?: emptyList()
+        pathNote = pr?.note ?: ""
+        pathMode = hit != null
+    }
     // 每个文件夹一个独立滚动状态，进入新目录不会带着上个目录的位置跳一下
-    val listState = remember(current.absolutePath) {
+    val scrollKey = if (pathMode) "browse:path:${query.trim()}" else "browse:" + current.absolutePath
+    val listState = remember(scrollKey) {
         androidx.compose.foundation.lazy.LazyListState(
-            AppState.scrollOf("browse:" + current.absolutePath),
-            AppState.scrollOffsetOf("browse:" + current.absolutePath)
+            AppState.scrollOf(scrollKey),
+            AppState.scrollOffsetOf(scrollKey)
         )
     }
     var firstSortEffect by remember { mutableStateOf(true) }
@@ -179,8 +191,8 @@ fun BrowseScreen(
         showSpinner = false
         // 恢复这个文件夹上次的滚动位置
         try {
-            val saved = AppState.scrollOf("browse:" + current.absolutePath)
-            val off = AppState.scrollOffsetOf("browse:" + current.absolutePath)
+            val saved = AppState.scrollOf(scrollKey)
+            val off = AppState.scrollOffsetOf(scrollKey)
             if (saved > 0 && loaded.isNotEmpty()) {
                 kotlinx.coroutines.yield()
                 listState.scrollToItem(saved.coerceIn(0, (loaded.size - 1).coerceAtLeast(0)), off)
@@ -203,31 +215,15 @@ fun BrowseScreen(
         onDispose { try { obs?.stopWatching() } catch (_: Throwable) {} }
     }
 
-    LaunchedEffect(current.absolutePath) {
+    LaunchedEffect(scrollKey) {
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.collect {
             // 加载中/空列表时 index 会瞬间变成 0，不能拿它覆盖已保存的位置
-            if (!loading && items.isNotEmpty()) AppState.keepScroll("browse:" + current.absolutePath, it.first, it.second)
+            if (!loading && (items.isNotEmpty() || pathItems.isNotEmpty())) AppState.keepScroll(scrollKey, it.first, it.second)
         }
     }
 
-    // 搜索框里贴的是一条真实路径：文件就显示这个文件，文件夹就把它里面的内容全列出来
-    var pathItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
-    LaunchedEffect(query, refresh, AppState.dataVersion) {
-        val target = if (PathJump.looksLikePath(query)) PathJump.resolve(ctx, query) else null
-        pathItems = if (target == null) emptyList() else withContext(Dispatchers.IO) {
-            try {
-                if (target.isFile) listOf(PathJump.itemOf(target))
-                else target.listFiles()
-                    ?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
-                    ?.map { PathJump.itemOf(it) } ?: emptyList()
-            } catch (_: Throwable) {
-                emptyList()
-            }
-        }
-    }
-
-    val display = remember(items, query, sortMode, asc, pathItems) {
-        if (pathItems.isNotEmpty()) pathItems
+    val display = remember(items, query, sortMode, asc, pathItems, pathMode) {
+        if (pathMode) pathItems
         else {
             val f = if (query.isBlank()) items else items.filter { it.name.contains(query, true) }
             Sorter.sort(f, sortMode, asc, dirsFirst = true)
@@ -330,6 +326,7 @@ fun BrowseScreen(
                     }
                 }
                 if (query.isNotBlank()) PathJumpBar(nav, query, Cat.FILE)
+                if (query.isNotBlank() && pathNote.isNotEmpty()) PathHintBar(pathNote)
                 Spacer(Modifier.height(6.dp))
             }
         },
@@ -392,7 +389,14 @@ fun BrowseScreen(
                     if (showSpinner) CircularProgressIndicator(color = BrandBlue)
                 }
             } else if (display.isEmpty()) {
-                EmptyView(if (query.isNotEmpty()) "没有匹配项" else "这个文件夹是空的")
+                EmptyView(
+                    when {
+                        pathMode -> pathNote.ifEmpty { "这个文件夹是空的" }
+                        pathNote.isNotEmpty() -> pathNote
+                        query.isNotEmpty() -> "没有匹配项"
+                        else -> "这个文件夹是空的"
+                    }
+                )
             } else {
                 LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     if (current.absolutePath == rootPath) {
