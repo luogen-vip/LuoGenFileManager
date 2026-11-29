@@ -95,21 +95,8 @@ fun CompressDialog(
             }
         },
         text = {
-            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
-                err?.let {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(DangerRed.copy(alpha = 0.10f), RoundedCornerShape(10))
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Filled.Info, null, tint = DangerRed, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(it, color = DangerRed, fontSize = 12.sp)
-                    }
-                    Spacer(Modifier.height(8.dp))
-                }
+            Column {
+            Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
                 Text("压缩格式", fontSize = 12.sp, color = TextDim)
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -130,7 +117,7 @@ fun CompressDialog(
                 Text(
                     when (format) {
                         "zip" -> "ZIP：兼容性最好，Windows、手机自带解压都认，支持设置密码。"
-                        "7z" -> "7Z：压缩率最高，体积最小，但暂不支持设置密码。"
+                        "7z" -> "7Z：压缩率最高、体积最小。7Z 格式本身有加密，但能生成 7z 的库不支持写密码，所以这里生成的是不带密码的 7z。"
                         "tar" -> "TAR：只打包不压缩，体积基本不变，适合保留原始大小，不支持密码。"
                         else -> "TAR.GZ：Linux/服务器上最常见，压缩率中等，不支持密码。"
                     },
@@ -211,6 +198,21 @@ fun CompressDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+            }
+            err?.let {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(DangerRed.copy(alpha = 0.10f), RoundedCornerShape(10))
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Info, null, tint = DangerRed, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(it, color = DangerRed, fontSize = 12.sp)
+                }
+            }
             }
         },
         confirmButton = {

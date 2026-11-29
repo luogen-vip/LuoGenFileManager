@@ -289,11 +289,78 @@ object ArchiveUtil {
     }
 
     private fun listRar(file: File, password: String?): ArchiveResult {
-        val entries = ArrayList<ArchiveEntry>()
-        Junrar.list(file, password).forEach { (name, size, isDir) ->
-            entries.add(ArchiveEntry(name, size, isDir))
+        // junrar 先来（它处理的老 RAR4 一直没问题，不动它）；
+        // RAR5、加密文件名这些 junrar 直说 UnsupportedRarV5，再交给 libarchive 兜底
+        var firstErr: Throwable? = null
+        try {
+            val entries = ArrayList<ArchiveEntry>()
+            Junrar.list(file, password).forEach { (name, size, isDir) ->
+                entries.add(ArchiveEntry(name, size, isDir))
+            }
+            if (entries.isNotEmpty()) return ArchiveResult(true, entries = entries, count = entries.size)
+        } catch (t: Throwable) {
+            firstErr = t
         }
-        return ArchiveResult(true, entries = entries, count = entries.size)
+        if (LibArchive.available()) {
+            try {
+                val es = LibArchive.list(file, password)
+                if (es.isNotEmpty()) return ArchiveResult(true, entries = es, count = es.size)
+            } catch (t: Throwable) {
+                val p = pwdError(t, !password.isNullOrEmpty())
+                if (p != null) throw p
+                throw t
+            }
+        }
+        firstErr?.let { throw it }
+        return ArchiveResult(true, entries = emptyList(), count = 0)
+    }
+
+    /** 只验证密码对不对，不落地文件：true 正确 / false 不对 / null 没法判断 */
+    fun verify(file: File, pwd: String): Boolean? {
+        if (pwd.isEmpty()) return false
+        if (splitGroupOf(file) != null) return null
+        val e = effExt(file)
+        return try {
+            when {
+                e in ZIPLIKE -> verifyZip(file, pwd)
+                e in SEVENZ -> verify7z(file, pwd)
+                e in RARLIKE -> verifyRar(file, pwd)
+                else -> null
+            }
+        } catch (t: Throwable) {
+            if (pwdError(t, true) != null) false else null
+        }
+    }
+
+    private fun verifyZip(file: File, pwd: String): Boolean? {
+        val z = zip4jOf(file, pwd)
+        val h = z.fileHeaders.firstOrNull {
+            !it.isDirectory && (try { it.isEncrypted } catch (_: Throwable) { false })
+        } ?: return true
+        val buf = ByteArray(1)
+        z.getInputStream(h).use { it.read(buf) }
+        return true
+    }
+
+    private fun verify7z(file: File, pwd: String): Boolean? {
+        val b = SevenZFile.builder().setFile(file).setPassword(pwd.toCharArray())
+        val zf = b.get()
+        try {
+            var e: SevenZArchiveEntry? = zf.nextEntry
+            while (e != null && (e.isDirectory || e.size <= 0)) e = zf.nextEntry
+            if (e != null) {
+                val buf = ByteArray(1)
+                zf.getInputStream(e).use { it.read(buf) }
+            }
+            return true
+        } finally {
+            try { zf.close() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun verifyRar(file: File, pwd: String): Boolean? {
+        if (!LibArchive.available()) return null
+        return LibArchive.verify(file, pwd)
     }
 
     private fun listIso(file: File): ArchiveResult {
@@ -1156,10 +1223,28 @@ object ArchiveUtil {
         file: File, dest: File, total: Long, done: LongArray,
         onProgress: (Long, Long, String) -> Unit, password: String? = null
     ): Int {
-        return Junrar.extract(file, dest, password) { name, bytes ->
-            done[0] += bytes
-            onProgress(done[0], total, name)
+        var firstErr: Throwable? = null
+        try {
+            return Junrar.extract(file, dest, password) { name, bytes ->
+                done[0] += bytes
+                onProgress(done[0], total, name)
+            }
+        } catch (t: Throwable) {
+            firstErr = t
         }
+        if (LibArchive.available()) {
+            try {
+                return LibArchive.extract(file, dest, password) { written, name ->
+                    done[0] = written
+                    onProgress(done[0], total, name)
+                }
+            } catch (t: Throwable) {
+                val p = pwdError(t, !password.isNullOrEmpty())
+                if (p != null) throw p
+                throw t
+            }
+        }
+        throw firstErr ?: ArchiveUnsupported("这个 RAR 包打不开")
     }
 
     private fun extractIso(

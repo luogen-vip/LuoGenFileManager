@@ -61,6 +61,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     var pwdWrong by remember { mutableStateOf(false) }
     var pwdNeedForEntry by remember { mutableStateOf<String?>(null) }
     var pwdTick by remember { mutableStateOf(0) }
+    var pwdChecking by remember { mutableStateOf(false) }
     var retryAfterPwd by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun askPassword(hint: String?, wrong: Boolean, retry: (() -> Unit)?) {
@@ -69,7 +70,13 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
         if (!wrong) pwdInput = ""
         pwdError = if (wrong) "密码不正确，再试一次" else null
         retryAfterPwd = retry
+        pwdChecking = false
         pwdPrompt = true
+    }
+
+    fun friendlyShort(t: Throwable?): String {
+        val m = t?.message ?: "未知错误"
+        return if (m.length > 60) m.take(60) + "…" else m
     }
 
     fun clearFilter() {
@@ -84,6 +91,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
         val r: Pair<com.luogen.filehub.data.ArchiveResult?, Throwable?> = withContext(Dispatchers.IO) {
             try { ArchiveUtil.list(file, pw) to null } catch (t: Throwable) { null to t }
         }
+        pwdChecking = false
         if (r.first != null) {
             val res = r.first!!
             entries = res.entries
@@ -93,6 +101,10 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 // 密码对了：关掉密码框，正常显示内容
                 pwdPrompt = false
                 pwdWrong = false
+                pwdError = null
+            } else if (!res.ok && pwdPrompt) {
+                // 密码框还开着：把原因写在框里，别让用户以为点了没反应
+                pwdError = res.message.ifBlank { "读取失败" }
             }
             // 能列出文件名的压缩包不在打开时就问密码：点具体加密条目、或解压时再问，
             // 只有连文件名单都读不出来（下面的异常分支）才会一进来就要密码
@@ -105,7 +117,10 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 else -> "读取失败：${t?.message ?: "未知错误"}"
             }
             if (t is ArchivePasswordRequired || t is ArchiveWrongPassword) {
-                askPassword(null, t is ArchiveWrongPassword, null)
+                if (pwdPrompt) pwdError = "密码不正确，再试一次"
+                else askPassword(null, t is ArchiveWrongPassword, null)
+            } else if (pwdPrompt) {
+                pwdError = "用这个密码打不开：${friendlyShort(t)}"
             }
             loading = false
         }
@@ -412,18 +427,34 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (pwdInput.isEmpty()) {
+                TextButton(enabled = !pwdChecking, onClick = {
+                    val v = pwdInput
+                    if (v.isEmpty()) {
                         pwdError = "密码不能为空"
                     } else {
-                        // 框不关：先拿这个密码去试，错了继续留在这里显示红字，对了才自动关掉
+                        // 先真拿这个密码去读一下：错了框不关、原地红字，对了才关框继续
                         pwdError = null
-                        password = pwdInput
-                        val again = retryAfterPwd
-                        retryAfterPwd = null
-                        if (again != null) again.invoke() else pwdTick++
+                        pwdChecking = true
+                        scope.launch {
+                            val okv = withContext(Dispatchers.IO) {
+                                try { ArchiveUtil.verify(file, v) } catch (_: Throwable) { null }
+                            }
+                            pwdChecking = false
+                            if (okv == false) {
+                                pwdWrong = true
+                                pwdError = "密码不正确，再试一次"
+                                return@launch
+                            }
+                            password = v
+                            pwdPrompt = false
+                            pwdWrong = false
+                            pwdError = null
+                            val again = retryAfterPwd
+                            retryAfterPwd = null
+                            if (again != null) again.invoke() else pwdTick++
+                        }
                     }
-                }) { Text("确定") }
+                }) { Text(if (pwdChecking) "正在验证…" else "确定") }
             },
             dismissButton = {
                 TextButton(onClick = { pwdPrompt = false; retryAfterPwd = null }) { Text("取消") }

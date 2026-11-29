@@ -12,8 +12,12 @@ android {
         applicationId = "com.luogen.filehub"
         minSdk = 24
         targetSdk = 34
-        versionCode = 88
-        versionName = "2.2.1"
+        versionCode = 89
+        versionName = "2.2.2"
+        ndk {
+            // libarchive 只带这两个 ABI 的原生库，避免包体白胖
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {
@@ -66,6 +70,8 @@ dependencies {
     implementation("org.brotli:dec:0.1.2")
     implementation("org.tukaani:xz:1.9")
     implementation("com.github.junrar:junrar:7.5.5")
+    // RAR4/RAR5 加密（含加密文件名）读取：junrar 只到 RAR4，RAR5 加密靠 libarchive
+    implementation("me.zhanghai.android.libarchive:library:1.1.5")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
