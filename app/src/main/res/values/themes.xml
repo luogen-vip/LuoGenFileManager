@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.LuoGenFileManager" parent="android:Theme.Material.NoActionBar">
-        <item name="android:statusBarColor">@android:color/transparent</item>
-        <item name="android:windowLightStatusBar">false</item>
+    <style name="Theme.LuoGenFileManager" parent="android:Theme.Material.Light.NoActionBar">
+        <!-- 状态栏 / 导航栏跟页面底色一致，图标用深色，顶部不再出现一条黑块 -->
+        <item name="android:statusBarColor">#FFF5F7FB</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">#FFF5F7FB</item>
+        <item name="android:windowBackground">#FFF5F7FB</item>
     </style>
 </resources>
