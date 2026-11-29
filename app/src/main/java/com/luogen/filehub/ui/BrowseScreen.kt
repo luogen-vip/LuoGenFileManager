@@ -71,6 +71,8 @@ fun BrowseScreen(
     var sortMode by remember { mutableStateOf(Prefs.sortMode()) }
     var asc by remember { mutableStateOf(Prefs.sortAsc()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 勾选态单独记：取消全选只清勾，不退出勾选态
+    var selMode by remember { mutableStateOf(false) }
     var refresh by remember { mutableStateOf(0) }
     var showNewFolder by remember { mutableStateOf(false) }
     var showNewFile by remember { mutableStateOf(false) }
@@ -135,7 +137,7 @@ fun BrowseScreen(
     // 系统返回键：勾选 → 清搜索 → 上一级目录 → 退出，绝不从深层直接跳回总目录
     BackHandler(enabled = true) {
         when {
-            selected.isNotEmpty() -> selected = emptySet()
+            selMode -> { selMode = false; selected = emptySet() }
             query.isNotBlank() -> {
                 AppState.setBrowseQuery(stateKey, current.absolutePath, "")
                 query = ""
@@ -225,6 +227,7 @@ fun BrowseScreen(
             toast = msg
             AppState.markDataChanged()
             selected = emptySet()
+            selMode = false
         }
     }
 
@@ -235,13 +238,17 @@ fun BrowseScreen(
                 TopAppBar(
                     title = {
                         Column {
-                            Text(current.name.ifEmpty { "内部存储" }, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                if (selMode) "已选 ${selected.size} 项" else current.name.ifEmpty { "内部存储" },
+                                fontSize = 18.sp, fontWeight = FontWeight.Bold
+                            )
                             Text(current.absolutePath, fontSize = 11.sp, color = TextDim, maxLines = 1)
                         }
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (selected.isNotEmpty()) {
+                            if (selMode) {
+                                selMode = false
                                 selected = emptySet()
                             } else if (query.isNotBlank()) {
                                 AppState.setBrowseQuery(stateKey, current.absolutePath, "")
@@ -255,7 +262,9 @@ fun BrowseScreen(
                     },
                     actions = {
                         IconButton(onClick = {
-                            selected = if (selected.size == display.size) emptySet() else display.map { it.key }.toSet()
+                            selected = if (display.isNotEmpty() && selected.size == display.size) emptySet()
+                            else display.map { it.key }.toSet()
+                            selMode = true
                         }) { Icon(Icons.Filled.Checklist, null, tint = TextMain) }
                         Box {
                             IconButton(onClick = { sortExpanded = true }) { Icon(Icons.Filled.Sort, null, tint = TextMain) }
@@ -333,7 +342,7 @@ fun BrowseScreen(
             }
         },
         bottomBar = {
-            if (selected.isNotEmpty()) {
+            if (selMode && selected.isNotEmpty()) {
                 ActionPanel(
                     listOf(
                         ActionSpec("加入列表", Icons.Filled.PlaylistAdd) {
@@ -359,6 +368,7 @@ fun BrowseScreen(
                             AppState.countsDirty = true
                             toast = "已更新收藏"
                             selected = emptySet()
+                            selMode = false
                         },
                         ActionSpec("详情", Icons.Filled.Info) { if (selItems.size == 1) showInfo = selItems[0] }
                     )
@@ -408,10 +418,10 @@ fun BrowseScreen(
                         FileRow(
                             item = item,
                             selected = selected.contains(item.key),
-                            selectionMode = selected.isNotEmpty(),
+                            selectionMode = selMode,
                             onClick = {
                                 when {
-                                    selected.isNotEmpty() -> toggleSel(selected, item.key) { selected = it }
+                                    selMode -> toggleSel(selected, item.key) { selected = it }
                                     item.isDir -> goTo(File(item.path))
                                     item.path.endsWith(".apk", true) -> {
                                         if (!FileOps.installApk(ctx, item.path)) toast = "请在系统里允许安装未知应用"
@@ -419,7 +429,7 @@ fun BrowseScreen(
                                     else -> openItem(ctx, nav, item, display)
                                 }
                             },
-                            onLongClick = { if (selected.isEmpty()) selected = setOf(item.key) },
+                            onLongClick = { selMode = true; selected = selected + item.key },
                             trailing = {
                                 Box {
                                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null, tint = TextDim) }
