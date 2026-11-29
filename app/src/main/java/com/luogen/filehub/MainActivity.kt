@@ -393,8 +393,9 @@ sealed class Screen {
     data class CatList(val cat: com.luogen.filehub.model.Cat, val id: Long = System.nanoTime()) : Screen()
     // id 让每一次“从某处点进文件夹”都是一个独立浏览页，返回不会串目录
     data class Browse(val dir: String, val id: Long = System.nanoTime()) : Screen()
-    data class ImageView(val paths: List<String>, val start: Int) : Screen()
-    data class VideoView(val paths: List<String>, val start: Int) : Screen()
+    // scope：dir=从某个文件夹点进来的（只看这个文件夹），cat=从「图片/视频」分类点进来的（全机同类都算）
+    data class ImageView(val paths: List<String>, val start: Int, val scope: String = "dir") : Screen()
+    data class VideoView(val paths: List<String>, val start: Int, val scope: String = "dir") : Screen()
     data class AudioView(val paths: List<String>, val start: Int) : Screen()
     /** 视频直接播放外部传来的 content:// 地址，不复制、不占空间 */
     data class ExternalVideo(val uri: String, val name: String) : Screen()
@@ -415,8 +416,8 @@ private fun Screen.route(): String = when (this) {
     is Screen.Home -> "home"
     is Screen.CatList -> "cat|" + cat.name
     is Screen.Browse -> "browse|" + id + "|" + enc(dir)
-    is Screen.ImageView -> "image|" + enc(paths.getOrNull(start) ?: paths.firstOrNull().orEmpty())
-    is Screen.VideoView -> "video|" + enc(paths.getOrNull(start) ?: paths.firstOrNull().orEmpty())
+    is Screen.ImageView -> "image|" + scope + "|" + enc(paths.getOrNull(start) ?: paths.firstOrNull().orEmpty())
+    is Screen.VideoView -> "video|" + scope + "|" + enc(paths.getOrNull(start) ?: paths.firstOrNull().orEmpty())
     is Screen.AudioView -> "audio|" + start
     is Screen.ExternalVideo -> "extvideo|" + enc(uri) + "|" + enc(name)
     is Screen.TextView -> "text|" + enc(path)
@@ -447,11 +448,13 @@ private fun routeToScreen(route: String): Screen? {
             val f = File(d)
             if (f.exists() && f.isDirectory) Screen.Browse(d, p.getOrNull(1)?.toLongOrNull() ?: (d.hashCode().toLong())) else null
         }
-        "image" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let {
-            Screen.ImageView(listOf(it.absolutePath), 0)
-        }
-        "video" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let {
-            Screen.VideoView(listOf(it.absolutePath), 0)
+        "image", "video" -> {
+            val isImg = p.firstOrNull() == "image"
+            // 新格式 image|scope|path；老格式 image|path 按 dir 处理
+            val sc = (p.getOrNull(1) ?: "").takeIf { it == "dir" || it == "cat" } ?: "dir"
+            val raw = if (p.getOrNull(1) == "dir" || p.getOrNull(1) == "cat") p.getOrNull(2) else p.getOrNull(1)
+            val f = raw?.let { dec(it) }?.let { File(it) }?.takeIf { it.exists() && it.isFile }
+            f?.let { if (isImg) Screen.ImageView(listOf(it.absolutePath), 0, sc) else Screen.VideoView(listOf(it.absolutePath), 0, sc) }
         }
         "extvideo" -> {
             val u = path(1)
@@ -494,13 +497,17 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             val images = siblings.filter { com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == com.luogen.filehub.model.Cat.IMAGE }
             val list = if (images.any { it.path == item.path }) images.map { it.path } else listOf(item.path)
             val idx = list.indexOf(item.path).coerceAtLeast(0)
-            nav.push(Screen.ImageView(list, idx))
+            val sameDir = File(item.path).parentFile?.absolutePath
+            val scope = if (list.all { File(it).parentFile?.absolutePath == sameDir }) "dir" else "cat"
+            nav.push(Screen.ImageView(list, idx, scope))
         }
         com.luogen.filehub.model.Cat.VIDEO -> {
             val videos = siblings.filter { com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == com.luogen.filehub.model.Cat.VIDEO }
             val list = if (videos.any { it.path == item.path }) videos.map { it.path } else listOf(item.path)
             val idx = list.indexOf(item.path).coerceAtLeast(0)
-            nav.push(Screen.VideoView(list, idx))
+            val sameDir = File(item.path).parentFile?.absolutePath
+            val scope = if (list.all { File(it).parentFile?.absolutePath == sameDir }) "dir" else "cat"
+            nav.push(Screen.VideoView(list, idx, scope))
         }
         com.luogen.filehub.model.Cat.AUDIO -> {
             val audios = siblings.filter { com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == com.luogen.filehub.model.Cat.AUDIO }

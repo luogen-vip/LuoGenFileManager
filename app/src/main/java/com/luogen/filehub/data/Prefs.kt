@@ -74,6 +74,9 @@ object Prefs {
     fun setUiInt(key: String, v: Int) = commit { putInt("ui_$key", v) }
     fun setUiBool(key: String, v: Boolean) = commit { putBoolean("ui_$key", v) }
     fun setUiString(key: String, v: String) = commit { putString("ui_$key", v) }
+    /** 最后一次在查看器里停留的那一项，进程被杀后恢复要跳回它，而不是回到进入时的那张 */
+    fun setLastViewer(kind: String, path: String) = soft { putString("last_view_$kind", path) }
+    fun lastViewer(kind: String): String? = try { if (::sp.isInitialized) sp.getString("last_view_$kind", null) else null } catch (_: Throwable) { null }
     fun setUiStringSoft(key: String, v: String) = soft { putString("ui_$key", v) }
 
     // ---------- 导航栈（进程被清理后仍回到原处） ----------

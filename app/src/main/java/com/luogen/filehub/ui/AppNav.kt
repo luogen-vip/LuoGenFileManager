@@ -38,8 +38,8 @@ fun AppNav(ctx: Context, nav: NavStack) {
         }
 
         is Screen.Browse -> BrowseScreen(ctx, nav, repo, s.dir, "browse:" + s.id)
-        is Screen.ImageView -> ImageViewerScreen(nav, s.paths, s.start)
-        is Screen.VideoView -> VideoViewerScreen(nav, s.paths, s.start)
+        is Screen.ImageView -> ImageViewerScreen(nav, s.paths, s.start, s.scope)
+        is Screen.VideoView -> VideoViewerScreen(nav, s.paths, s.start, s.scope)
         is Screen.AudioView -> AudioViewerScreen(nav, s.paths, s.start)
         is Screen.ExternalVideo -> ExternalVideoScreen(nav, s.uri, s.name)
         is Screen.TextView -> TextViewerScreen(nav, s.path)

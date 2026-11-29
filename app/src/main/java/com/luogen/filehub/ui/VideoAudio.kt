@@ -63,7 +63,7 @@ import kotlin.math.abs
 @OptIn(ExperimentalMaterial3Api::class)
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
+fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope: String = "dir") {
     val ctx = LocalContext.current
     if (paths.isEmpty()) return
     // 可观察列表：重命名后标题、详情立即更新
@@ -104,6 +104,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
     fun load(i: Int) {
         if (i !in pages.indices) return
         index = i
+        Prefs.setLastViewer("video", pages[i])
         player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(pages[i]))))
         player.prepare()
         player.playWhenReady = true
@@ -126,7 +127,8 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
                 }
             }
             var list = sibs
-            if (list.size <= 1) {
+            if (listScope == "cat") {
+                // 从「视频」分类点进来的：恢复全机视频
                 val all = withContext(kotlinx.coroutines.Dispatchers.IO) {
                     try {
                         com.luogen.filehub.data.FileRepo(ctx).videos().map { it.path }.filter { File(it).exists() }
@@ -137,7 +139,8 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
                 if (all.size > 1) list = all
             }
             if (list.size > 1) {
-                val at = list.indexOf(only).coerceAtLeast(0)
+                val want = Prefs.lastViewer("video")
+                val at = (if (want != null) list.indexOf(want) else -1).let { if (it >= 0) it else list.indexOf(only).coerceAtLeast(0) }
                 pages.clear()
                 pages.addAll(list)
                 load(at)
