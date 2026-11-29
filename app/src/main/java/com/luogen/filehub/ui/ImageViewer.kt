@@ -664,8 +664,11 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                             selected = selected.contains(item.key),
                             selectionMode = selMode,
                             onClick = {
-                                if (selMode) toggleSel(selected, item.key) { selected = it }
-                                else openItem(ctx, nav, item, shown)
+                                if (selMode) {
+                                    toggleSel(selected, item.key) { selected = it }
+                                    // 手动把最后一个勾去掉 → 自动回到普通态（点“全选/取消全选”清空则不算）
+                                    if (selected.isEmpty()) selMode = false
+                                } else openItem(ctx, nav, item, shown)
                             },
                             onLongClick = {
                                 selMode = true

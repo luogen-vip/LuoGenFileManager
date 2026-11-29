@@ -421,7 +421,10 @@ fun BrowseScreen(
                             selectionMode = selMode,
                             onClick = {
                                 when {
-                                    selMode -> toggleSel(selected, item.key) { selected = it }
+                                    selMode -> {
+                                        toggleSel(selected, item.key) { selected = it }
+                                        if (selected.isEmpty()) selMode = false
+                                    }
                                     item.isDir -> goTo(File(item.path))
                                     item.path.endsWith(".apk", true) -> {
                                         if (!FileOps.installApk(ctx, item.path)) toast = "请在系统里允许安装未知应用"
