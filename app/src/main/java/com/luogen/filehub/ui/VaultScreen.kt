@@ -1,6 +1,7 @@
 package com.luogen.filehub.ui
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -575,6 +576,9 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
         }
     }
 
+    // 多选时按返回＝取消多选，不会一脚退出保险箱
+    BackHandler(enabled = selected.isNotEmpty()) { selected = emptySet() }
+
     val selEntries = entries.filter { selected.contains(it.id) }
     val root = android.os.Environment.getExternalStorageDirectory().absolutePath
 
@@ -638,9 +642,13 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
             if (entries.isEmpty()) {
                 EmptyView("保险箱是空的，点右下角 + 添加文件")
             } else {
-                val vaultList = rememberLazyListState(initialFirstVisibleItemIndex = AppState.scrollOf("vault:list"))
+                val vaultList = rememberLazyListState(
+                    initialFirstVisibleItemIndex = AppState.scrollOf("vault:list"),
+                    initialFirstVisibleItemScrollOffset = AppState.scrollOffsetOf("vault:list")
+                )
                 LaunchedEffect(vaultList) {
-                    snapshotFlow { vaultList.firstVisibleItemIndex }.collect { AppState.keepScroll("vault:list", it) }
+                    snapshotFlow { vaultList.firstVisibleItemIndex to vaultList.firstVisibleItemScrollOffset }
+                        .collect { (i, off) -> AppState.keepScroll("vault:list", i, off) }
                 }
                 LazyColumn(Modifier.fillMaxSize(), state = vaultList) {
                     items(count = entries.size, key = { entries[it].id }) { idx ->
