@@ -822,7 +822,6 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         CompressDialog(
             items = list,
             startDir = root,
-            volumes = remember { try { repo.volumes() } catch (_: Throwable) { emptyList() } },
             onDismiss = { compressItems = null },
             onFinished = { msg ->
                 compressItems = null

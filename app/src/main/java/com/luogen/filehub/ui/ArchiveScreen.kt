@@ -94,13 +94,8 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 pwdPrompt = false
                 pwdWrong = false
             }
-            if (pw == null && res.ok) {
-                val files = res.entries.filter { !it.isDir }
-                // 整个压缩包里所有文件都是加密的 → 直接弹密码框，省得点一下才提示
-                if (files.isNotEmpty() && files.all { it.encrypted }) {
-                    askPassword(null, false, null)
-                }
-            }
+            // 能列出文件名的压缩包不在打开时就问密码：点具体加密条目、或解压时再问，
+            // 只有连文件名单都读不出来（下面的异常分支）才会一进来就要密码
         } else {
             val t = r.second
             entries = emptyList()

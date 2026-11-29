@@ -37,7 +37,6 @@ import java.io.File
 fun CompressDialog(
     items: List<FileItem>,
     startDir: String,
-    volumes: List<com.luogen.filehub.model.VolumeInfo> = emptyList(),
     onDismiss: () -> Unit,
     onFinished: (String) -> Unit
 ) {
@@ -97,6 +96,20 @@ fun CompressDialog(
         },
         text = {
             Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                err?.let {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(DangerRed.copy(alpha = 0.10f), RoundedCornerShape(10))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Info, null, tint = DangerRed, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(it, color = DangerRed, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
                 Text("压缩格式", fontSize = 12.sp, color = TextDim)
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -198,23 +211,16 @@ fun CompressDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                err?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Filled.Info, null, tint = DangerRed, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(it, color = DangerRed, fontSize = 12.sp)
-                    }
-                }
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 when {
                     name.isBlank() -> err = "文件名不能为空"
-                    encrypt && canEncrypt && pwd.isEmpty() -> err = "开启了加密，密码不能为空"
-                    encrypt && canEncrypt && pwd != pwd2 -> err = "两次输入的密码不一样"
-                    else -> showDest = true
+                    encrypt && canEncrypt && pwd.isEmpty() -> err = "开启了加密，请先输入密码"
+                    encrypt && canEncrypt && pwd2.isEmpty() -> err = "请再输一次密码确认（两遍必须一样）"
+                    encrypt && canEncrypt && pwd != pwd2 -> err = "两次输入的密码不一样，请检查后重新输入"
+                    else -> { err = null; showDest = true }
                 }
             }) { Text("选择保存位置") }
         },
@@ -225,7 +231,6 @@ fun CompressDialog(
         DestPickerDialog(
             title = "压缩包保存到",
             startDir = startDir,
-            volumes = volumes,
             onDismiss = { showDest = false },
             onPick = { dest ->
                 showDest = false
