@@ -64,6 +64,7 @@ import java.io.File
 @Composable
 fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope: String = "dir") {
     val ctx = LocalContext.current
+    SystemBars(dark = true)
     val clipboard = LocalClipboardManager.current
     if (paths.isEmpty()) {
         Box(Modifier.fillMaxSize().background(Color.Black))

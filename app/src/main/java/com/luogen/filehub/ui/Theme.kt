@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
@@ -49,4 +50,41 @@ private val shapes = Shapes(
 @Composable
 fun AppTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = scheme, shapes = shapes, content = content)
+}
+
+
+/**
+ * 让状态栏 / 导航栏跟着当前页面走：
+ * 浅色页面用页面同色 + 深色图标，纯黑背景的图片、视频页用黑色 + 白色图标。
+ * 离开这个页面自动恢复成浅色，不会把别的页面也刷黑。
+ */
+@Composable
+fun SystemBars(dark: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(dark) {
+        val window = view.context.findActivity()?.window
+        fun apply(d: Boolean) {
+            if (window == null) return
+            val bar = if (d) 0xFF000000.toInt() else 0xFFF5F7FB.toInt()
+            try { window.statusBarColor = bar } catch (_: Throwable) {}
+            try { window.navigationBarColor = bar } catch (_: Throwable) {}
+            try {
+                androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !d
+                    isAppearanceLightNavigationBars = !d
+                }
+            } catch (_: Throwable) {}
+        }
+        apply(dark)
+        onDispose { apply(false) }
+    }
+}
+
+private fun android.content.Context.findActivity(): android.app.Activity? {
+    var c: android.content.Context = this
+    while (c is android.content.ContextWrapper) {
+        if (c is android.app.Activity) return c
+        c = c.baseContext
+    }
+    return null
 }

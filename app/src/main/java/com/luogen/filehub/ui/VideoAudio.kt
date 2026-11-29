@@ -69,6 +69,7 @@ import kotlin.math.abs
 @Composable
 fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope: String = "dir") {
     val ctx = LocalContext.current
+    SystemBars(dark = true)
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     if (paths.isEmpty()) return
     // 可观察列表：重命名后标题、详情立即更新
@@ -743,6 +744,7 @@ fun fmtTime(ms: Long): String {
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun ExternalVideoScreen(nav: NavStack, uriString: String, name: String) {
+    SystemBars(dark = true)
     val ctx = LocalContext.current
     val uri = remember(uriString) { Uri.parse(uriString) }
     var toast by remember { mutableStateOf<String?>(null) }
