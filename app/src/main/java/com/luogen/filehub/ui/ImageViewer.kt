@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.AudioHub
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.data.Prefs
 import com.luogen.filehub.data.TypeDetect
@@ -392,6 +393,19 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     var filt by remember { mutableStateOf(AppState.searchFilt) }
     var excluded by remember { mutableStateOf(AppState.searchExcluded) }
     var showExclude by remember { mutableStateOf(false) }
+    // 搜索结果也支持长按勾选 + 底部同样的那排操作
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var refreshTick by remember { mutableStateOf(0) }
+    var showRename by remember { mutableStateOf<FileItem?>(null) }
+    var showBatch by remember { mutableStateOf<List<FileItem>?>(null) }
+    var showCopy by remember { mutableStateOf(false) }
+    var showMove by remember { mutableStateOf(false) }
+    var showDelete by remember { mutableStateOf(false) }
+    var showInfo by remember { mutableStateOf<FileItem?>(null) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    var prog by remember { mutableStateOf<Prog?>(null) }
 
     fun clearSearch() {
         query = ""
@@ -400,8 +414,10 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         AppState.searchResults = emptyList()
     }
 
-    // 搜索页返回：先清空搜索词，回到输入前的内容；再按才退出这一页
-    BackHandler(enabled = query.isNotBlank()) { clearSearch() }
+    // 搜索页返回：勾选态先退回普通态 → 再清空搜索词 → 最后才退出这一页，绝不一步跳回首页
+    BackHandler(enabled = selected.isNotEmpty() || query.isNotBlank()) {
+        if (selected.isNotEmpty()) selected = emptySet() else clearSearch()
+    }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) {
@@ -411,7 +427,9 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     }
 
     // 边打边搜：MediaStore 的 LIKE 查询，不再全盘索引
-    LaunchedEffect(query) {
+    LaunchedEffect(query, refreshTick) {
+        // 重命名/删除/移动过之后强制重新查一次，不用吃旧结果
+        if (refreshTick > 0) AppState.searchResultsFor = ""
         val q = query.trim()
         AppState.searchQuery = q
         if (q.isEmpty()) Prefs.setUiStringSoft("search_query", "")
@@ -458,6 +476,30 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             (filt == null || c == filt) && c !in excluded
         }
     }
+    val selItems = remember(selected, shown) { shown.filter { selected.contains(it.key) } }
+    val rootPath = android.os.Environment.getExternalStorageDirectory().absolutePath
+
+    fun refreshResults() {
+        AppState.markDataChanged()
+        AppState.countsDirty = true
+        AppState.searchResultsFor = ""
+        refreshTick++
+    }
+
+    fun runOp(title: String, block: suspend (p: (Float, String) -> Unit) -> String) {
+        scope.launch {
+            prog = Prog(title, null, "准备中…")
+            val msg = try {
+                block { p, m -> prog = Prog(title, p, m) }
+            } catch (t: Throwable) {
+                "操作失败：${t.message ?: t.javaClass.simpleName}"
+            }
+            prog = null
+            toast = msg
+            selected = emptySet()
+            refreshResults()
+        }
+    }
 
     if (showExclude) {
         val cats = listOf(Cat.IMAGE to "图片", Cat.VIDEO to "视频", Cat.AUDIO to "音频", Cat.DOC to "文档", Cat.ARCHIVE to "压缩包", Cat.APP to "应用")
@@ -496,45 +538,95 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = {
-                        if (query.isNotBlank()) clearSearch() else nav.pop()
-                    }) { Icon(Icons.Filled.ArrowBack, null, tint = TextMain) }
-                    Row(
-                        Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .clip(RoundedCornerShape(22))
-                            .background(SurfaceDark2)
-                            .padding(horizontal = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Filled.Search, null, tint = TextDim, modifier = Modifier.size(17.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Box(Modifier.weight(1f)) {
-                            BasicTextField(
-                                value = query,
-                                onValueChange = {
-                                    query = it
-                                    AppState.searchQuery = it.trim()
-                                },
-                                singleLine = true,
-                                modifier = Modifier.focusRequester(focus),
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextMain, fontSize = 14.sp)
-                            )
-                            if (query.isEmpty()) Text("搜索全部文件", color = TextDim, fontSize = 13.sp)
+                        when {
+                            selected.isNotEmpty() -> selected = emptySet()
+                            query.isNotBlank() -> clearSearch()
+                            else -> nav.pop()
                         }
-                        if (query.isNotEmpty()) {
-                            Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(17.dp).clickable { clearSearch() })
+                    }) { Icon(Icons.Filled.ArrowBack, null, tint = TextMain) }
+                    if (selected.isNotEmpty()) {
+                        Text(
+                            "已选 ${selected.size} 项", color = TextMain,
+                            fontSize = 16.sp, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = {
+                            selected = if (selected.size == shown.size) emptySet() else shown.map { it.key }.toSet()
+                        }) { Icon(Icons.Filled.Checklist, null, tint = TextMain) }
+                    } else {
+                        Row(
+                            Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(22))
+                                .background(SurfaceDark2)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.Search, null, tint = TextDim, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Box(Modifier.weight(1f)) {
+                                BasicTextField(
+                                    value = query,
+                                    onValueChange = {
+                                        query = it
+                                        AppState.searchQuery = it.trim()
+                                    },
+                                    singleLine = true,
+                                    modifier = Modifier.focusRequester(focus),
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextMain, fontSize = 14.sp)
+                                )
+                                if (query.isEmpty()) Text("搜索全部文件", color = TextDim, fontSize = 13.sp)
+                            }
+                            if (query.isNotEmpty()) {
+                                Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(17.dp).clickable { clearSearch() })
+                            }
                         }
                     }
                 }
-                if (query.isNotBlank()) PathJumpBar(nav, query, Cat.FILE)
+                if (selected.isEmpty() && query.isNotBlank()) PathJumpBar(nav, query, Cat.FILE)
                 Text(
                     when {
                         loading -> "正在搜索…"
+                        selected.isNotEmpty() -> "长按勾选，或点右上角全选"
                         searched -> "找到 ${shown.size} 个结果"
                         else -> "输入文件名或任意关键词"
                     },
                     color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
+                )
+            }
+        },
+        bottomBar = {
+            if (selected.isNotEmpty()) {
+                ActionPanel(
+                    listOf(
+                        ActionSpec("加入列表", Icons.Filled.PlaylistAdd) {
+                            val audio = selItems.filter { TypeDetect.catOf(it.name, it.mime) == Cat.AUDIO }
+                            if (audio.isEmpty()) toast = "选中的文件里没有音频"
+                            else {
+                                val n = AudioHub.enqueue(audio.map { it.path }, ctx)
+                                toast = if (n > 0) "已加入 $n 首到播放列表" else "这些歌已经在列表里了"
+                                selected = emptySet()
+                            }
+                        },
+                        ActionSpec("分享", Icons.Filled.Share) { FileOps.share(ctx, selItems) },
+                        ActionSpec("复制", Icons.Filled.ContentCopy) { showCopy = true },
+                        ActionSpec("移动", Icons.Filled.DriveFileMove) { showMove = true },
+                        ActionSpec("删除", Icons.Filled.Delete) { showDelete = true },
+                        ActionSpec("重命名", Icons.Filled.DriveFileRenameOutline) {
+                            if (selItems.size == 1) showRename = selItems[0] else showBatch = selItems
+                        },
+                        ActionSpec("收藏", Icons.Filled.Bookmark) {
+                            selItems.forEach { Prefs.toggleFav(it.path) }
+                            AppState.markDataChanged()
+                            AppState.countsDirty = true
+                            toast = "收藏状态已更新"
+                            selected = emptySet()
+                        },
+                        ActionSpec("详情", Icons.Filled.Info) {
+                            if (selItems.size == 1) showInfo = selItems[0] else toast = "只能看单个文件详情"
+                        }
+                    )
                 )
             }
         }
@@ -558,10 +650,16 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                         val item = shown[idx]
                         FileRow(
                             item = item,
-                            selected = false,
-                            selectionMode = false,
-                            onClick = { openItem(ctx, nav, item, shown) },
-                            onLongClick = {},
+                            selected = selected.contains(item.key),
+                            selectionMode = selected.isNotEmpty(),
+                            onClick = {
+                                if (selected.isNotEmpty()) toggleSel(selected, item.key) { selected = it }
+                                else openItem(ctx, nav, item, shown)
+                            },
+                            onLongClick = {
+                                if (selected.isEmpty()) selected = setOf(item.key)
+                                else toggleSel(selected, item.key) { selected = it }
+                            },
                             trailing = { Text(itemCat(item).title, color = TextDim, fontSize = 11.sp) }
                         )
                     }
@@ -569,6 +667,110 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 }
             }
         }
+    }
+
+    showRename?.let { item ->
+        RenameDialog(initial = item.name, onDismiss = { showRename = null }, onConfirm = { nn ->
+            showRename = null
+            val err = FileOps.rename(item, nn)
+            toast = err ?: "已重命名"
+            selected = emptySet()
+            refreshResults()
+        })
+    }
+
+    showBatch?.let { list ->
+        BatchRenameDialog(
+            items = list,
+            onDismiss = { showBatch = null },
+            onConfirm = { pairs ->
+                showBatch = null
+                var ok = 0
+                pairs.forEach { (item, newName) -> if (FileOps.rename(item, newName) == null) ok++ }
+                toast = "批量重命名完成：$ok/${pairs.size}"
+                selected = emptySet()
+                refreshResults()
+            }
+        )
+    }
+
+    if (showCopy) {
+        DestPickerDialog(
+            title = "复制 ${selItems.size} 项到",
+            startDir = rootPath,
+            volumes = remember { try { repo.volumes() } catch (_: Throwable) { emptyList() } },
+            onDismiss = { showCopy = false },
+            onPick = { dest ->
+                showCopy = false
+                val list = selItems
+                runOp("正在复制") { p ->
+                    withContext(Dispatchers.IO) {
+                        val ok = FileOps.copy(list, File(dest)) { d, t, n -> p(if (t > 0) d.toFloat() / t else 0f, n) }
+                        "已复制 $ok 项"
+                    }
+                }
+            }
+        )
+    }
+
+    if (showMove) {
+        DestPickerDialog(
+            title = "移动 ${selItems.size} 项到",
+            startDir = rootPath,
+            volumes = remember { try { repo.volumes() } catch (_: Throwable) { emptyList() } },
+            onDismiss = { showMove = false },
+            onPick = { dest ->
+                showMove = false
+                val list = selItems
+                runOp("正在移动") { p ->
+                    withContext(Dispatchers.IO) {
+                        val ok = FileOps.move(list, File(dest)) { d, t, n -> p(if (t > 0) d.toFloat() / t else 0f, n) }
+                        "已移动 $ok 项"
+                    }
+                }
+            }
+        )
+    }
+
+    if (showDelete) {
+        ConfirmDialog(
+            title = "移入回收站",
+            text = "选中的 ${selItems.size} 项会移到回收站，可在回收站还原。",
+            confirmText = "移入回收站",
+            danger = true,
+            onDismiss = { showDelete = false },
+            onConfirm = {
+                showDelete = false
+                val list = selItems
+                runOp("正在移入回收站") {
+                    withContext(Dispatchers.IO) { "已移入回收站：${FileOps.deleteToTrash(ctx, list)} 项" }
+                }
+            }
+        )
+    }
+
+    showInfo?.let { item ->
+        InfoDialog(
+            title = item.name,
+            rows = listOf(
+                "名称" to item.name,
+                "大小" to if (isFolder(item)) "文件夹（不统计总大小）" else item.size.toSizeText(),
+                "路径" to item.path,
+                "类型" to if (isFolder(item)) "文件夹" else TypeDetect.labelOf(item.name, item.mime),
+                "分类" to if (isFolder(item)) "文件夹" else TypeDetect.catOf(item.name, item.mime).title
+            ),
+            onCopy = { clipboard.setText(AnnotatedString(it)); toast = "已复制" },
+            onDismiss = { showInfo = null },
+            folderToMeasure = if (isFolder(item)) File(item.path) else null
+        )
+    }
+
+    prog?.let { ProgressDialog(it.title, it.progress, it.msg) }
+    toast?.let { t ->
+        AlertDialog(
+            onDismissRequest = { toast = null }, title = { Text("提示") }, text = { Text(t) },
+            confirmButton = { TextButton(onClick = { toast = null }) { Text("知道了") } }
+        )
     }
 }
 
