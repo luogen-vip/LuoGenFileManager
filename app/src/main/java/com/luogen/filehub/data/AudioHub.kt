@@ -446,6 +446,17 @@ object AudioHub {
      * 顺序播放 -> 单曲循环 -> 随机播放 -> 顺序播放。
      * 不再单独放一个“列表循环”和“随机”按钮，避免用户分不清两者区别。
      */
+    /** 通知栏/播放页的「随机播放」开关：开=随机，关=回到顺序 */
+    fun cycleShuffle(): Boolean {
+        shuffleOn = !shuffleOn
+        repeatMode = if (shuffleOn) 2 else 0
+        applyRepeat()
+        saveState()
+        pushState()
+        refreshNotification()
+        return shuffleOn
+    }
+
     fun cycleRepeat(): Int {
         repeatMode = (repeatMode + 1) % 3
         shuffleOn = repeatMode == 2
@@ -554,6 +565,7 @@ object AudioHub {
                 .setContentIntent(open)
                 .setOngoing(playing)
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
+                .addAction(act("shuffle", android.R.drawable.ic_menu_sort_by_size, if (AudioHub.shuffleOn) "随机播放（开）" else "随机播放"))
                 .addAction(act("prev", android.R.drawable.ic_media_previous, "上一曲"))
                 .addAction(
                     act(
@@ -563,10 +575,17 @@ object AudioHub {
                     )
                 )
                 .addAction(act("next", android.R.drawable.ic_media_next, "下一曲"))
+                .addAction(
+                    act(
+                        "repeat",
+                        android.R.drawable.ic_menu_rotate,
+                        when (AudioHub.repeatMode) { 1 -> "单曲循环"; 2 -> "随机播放"; else -> "顺序播放" }
+                    )
+                )
                 .setStyle(
                     Notification.MediaStyle()
                         .setMediaSession(session?.sessionToken)
-                        .setShowActionsInCompactView(0, 1, 2)
+                        .setShowActionsInCompactView(1, 2, 3)
                 )
             builder.build()
         } catch (_: Throwable) {
@@ -587,6 +606,8 @@ object AudioHub {
             "prev" -> prev()
             "next" -> next()
             "toggle" -> toggle()
+            "shuffle" -> cycleShuffle()
+            "repeat" -> cycleRepeat()
             "stop" -> stopAndClear()
         }
     }

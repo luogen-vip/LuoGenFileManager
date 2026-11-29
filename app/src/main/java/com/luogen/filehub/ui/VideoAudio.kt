@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -68,6 +69,7 @@ import kotlin.math.abs
 @Composable
 fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope: String = "dir") {
     val ctx = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     if (paths.isEmpty()) return
     // 可观察列表：重命名后标题、详情立即更新
     // 恢复时先把整组列表算好再建播放器，序号和内容保证对得上
@@ -86,6 +88,9 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     var renameFor by remember { mutableStateOf<String?>(null) }
     var selectMode by remember { mutableStateOf(false) }
     var boxH by remember { mutableStateOf(0) }
+    val bottomGuard = with(androidx.compose.ui.platform.LocalDensity.current) { 118.dp.toPx() }
+    var scrubbing by remember { mutableStateOf(false) }
+    var scrub by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
 
     val player = remember { ExoPlayer.Builder(ctx).build() }
@@ -106,8 +111,22 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
         player.addListener(listener)
         onDispose {
             player.removeListener(listener)
-            player.release()
+            try { player.stop(); player.clearMediaItems() } catch (_: Throwable) {}
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try { player.release() } catch (_: Throwable) {}
+            }
         }
+    }
+
+    fun togglePlay() {
+        val p = player
+        val ended = p.playbackState == Player.STATE_ENDED ||
+            (p.duration > 0 && p.currentPosition >= p.duration - 80)
+        if (ended) {
+            p.seekTo(0)
+            position = 0
+            p.play()
+        } else if (p.isPlaying) p.pause() else p.play()
     }
 
     fun load(i: Int) {
@@ -159,7 +178,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                     var allow = false
                     detectHorizontalDragGestures(
                         // 只有从画面中上部开始滑才切换视频；在进度条/按钮那一片不算
-                        onDragStart = { off -> allow = boxH > 0 && off.y < boxH * 0.55f },
+                        onDragStart = { off -> allow = boxH > 0 && off.y < boxH - bottomGuard },
                         onDragEnd = {
                             if (allow && abs(total) > 90f) {
                                 if (total < 0) load(index + 1) else load(index - 1)
@@ -205,9 +224,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                     Icon(Icons.Filled.Replay10, null, tint = Color.White, modifier = Modifier.size(30.dp))
                 }
                 Box(
-                    Modifier.size(56.dp).clip(CircleShape).background(Color(0x66000000)).clickable {
-                        if (player.isPlaying) player.pause() else player.play()
-                    },
+                    Modifier.size(56.dp).clip(CircleShape).background(Color(0x66000000)).clickable { togglePlay() },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -230,8 +247,14 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             ) {
                 val dur = duration.coerceAtLeast(1L)
                 Slider(
-                    value = position.coerceIn(0L, dur).toFloat(),
-                    onValueChange = { v -> position = v.toLong(); player.seekTo(position) },
+                    value = (if (scrubbing) scrub else position).coerceIn(0L, dur).toFloat(),
+                    onValueChange = { v -> scrubbing = true; scrub = v.toLong() },
+                    onValueChangeFinished = {
+                        val target = scrub.coerceIn(0L, player.duration.coerceAtLeast(0L))
+                        player.seekTo(target)
+                        position = target
+                        scrubbing = false
+                    },
                     valueRange = 0f..dur.toFloat(),
                     modifier = Modifier.fillMaxWidth().height(24.dp)
                 )
@@ -313,7 +336,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 "修改时间" to f.lastModified().toFullTime(),
                 "完整路径" to p
             ),
-            onCopy = { },
+            onCopy = { clipboard.setText(AnnotatedString(it)); toast = "路径已复制" },
             onDismiss = { infoFor = null }
         )
     }
@@ -822,7 +845,7 @@ fun ExternalVideoScreen(nav: NavStack, uriString: String, name: String) {
 
 /** 视频页底部紧凑按钮：图标和文字同一行，整条高度低，不会盖住进度条 */
 @Composable
-private fun MiniAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+internal fun MiniAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
     Row(
         Modifier
             .clip(RoundedCornerShape(12.dp))

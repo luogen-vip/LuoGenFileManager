@@ -140,17 +140,19 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 }
             }
 
-            // 底部功能栏（预览时也能分享/收藏/重命名/删除）
+            // 底部功能栏（紧凑一行，图标和文字并排，不会被屏幕边缘裁掉）
             Row(
                 Modifier
                     .fillMaxWidth()
                     .background(Color(0x99000000))
-                    .padding(vertical = 6.dp)
+                    .padding(vertical = 2.dp)
+                    .horizontalScroll(rememberScrollState())
                     .align(Alignment.BottomCenter),
-                horizontalArrangement = Arrangement.SpaceEvenly
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                ViewerAction("分享", Icons.Filled.Share) { FileOps.share(ctx, listOf(itemOf(cur))) }
-                ViewerAction(
+                MiniAction("分享", Icons.Filled.Share) { FileOps.share(ctx, listOf(itemOf(cur))) }
+                MiniAction(
                     if (Prefs.isFav(cur)) "已收藏" else "收藏",
                     if (Prefs.isFav(cur)) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder
                 ) {
@@ -158,8 +160,8 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                     AppState.markDataChanged()
                     AppState.countsDirty = true
                 }
-                ViewerAction("重命名", Icons.Filled.DriveFileRenameOutline) { renameFor = cur }
-                ViewerAction("删除", Icons.Filled.DeleteOutline) {
+                MiniAction("重命名", Icons.Filled.DriveFileRenameOutline) { renameFor = cur }
+                MiniAction("删除", Icons.Filled.DeleteOutline) {
                     val gone = cur
                     val n = FileOps.deleteToTrash(ctx, listOf(itemOf(gone)))
                     if (n <= 0) {
@@ -179,8 +181,8 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                         }
                     }
                 }
-                ViewerAction("多选", Icons.Filled.Checklist) { selectMode = true }
-                ViewerAction("详情", Icons.Filled.Info) { infoFor = cur }
+                MiniAction("多选", Icons.Filled.Checklist) { selectMode = true }
+                MiniAction("详情", Icons.Filled.Info) { infoFor = cur }
             }
         }
 
@@ -304,7 +306,7 @@ private fun ImagePage(
                 detectTapGestures(
                     onTap = { onTap() },
                     onPress = {
-                        val released = withTimeoutOrNull(2500L) { tryAwaitRelease() }
+                        val released = withTimeoutOrNull(2000L) { tryAwaitRelease() }
                         if (released == null) {
                             onLongPress()
                             try { tryAwaitRelease() } catch (_: Throwable) {}

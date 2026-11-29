@@ -354,11 +354,17 @@ fun ThumbBox(
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val cat = itemCat(item)
-    var bmp by remember(item.path) { mutableStateOf(if (cat == Cat.APP) AppIcons.peek(item) else Thumbs.peek("320|${item.path}")) }
-    LaunchedEffect(item.path) {
+    val coverTick = if (cat == Cat.AUDIO) com.luogen.filehub.data.AudioHub.coverTick else 0
+    var bmp by remember(item.path, coverTick) {
+        mutableStateOf(if (cat == Cat.APP) AppIcons.peek(item) else Thumbs.peek("320|${item.path}"))
+    }
+    LaunchedEffect(item.path, coverTick) {
         if (bmp == null) {
-            bmp = if (cat == Cat.APP) AppIcons.load(ctx, item)
-            else Thumbs.load(ctx, item.path, cat == Cat.VIDEO)
+            bmp = when (cat) {
+                Cat.APP -> AppIcons.load(ctx, item)
+                Cat.AUDIO -> withContext(Dispatchers.IO) { audioCoverOf(ctx, item.path)?.asImageBitmap() }
+                else -> Thumbs.load(ctx, item.path, cat == Cat.VIDEO)
+            }
         }
     }
     Box(
@@ -441,7 +447,7 @@ fun FileRow(
             Modifier.size(44.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (itemCat(item) in listOf(Cat.IMAGE, Cat.VIDEO, Cat.APP)) {
+            if (itemCat(item) in listOf(Cat.IMAGE, Cat.VIDEO, Cat.APP, Cat.AUDIO)) {
                 ThumbBox(Modifier.size(44.dp), item)
             } else {
                 Box(
@@ -539,3 +545,18 @@ fun apkLabelOf(ctx: Context, path: String): String {
 }
 
 fun fileBaseNoExt(name: String): String = nameNoExt(name)
+
+/** 音频封面：先用户上传的，再歌曲内嵌的；带小容量缓存，列表滑动不重复解码 */
+private val audioCoverCache = android.util.LruCache<String, android.graphics.Bitmap>(40)
+
+fun audioCoverOf(ctx: android.content.Context, path: String): android.graphics.Bitmap? {
+    val key = path + "@" + com.luogen.filehub.data.AudioHub.coverTick
+    audioCoverCache.get(key)?.let { return it }
+    val raw = try { com.luogen.filehub.data.AudioHub.coverBitmap(ctx, path) } catch (_: Throwable) { null } ?: return null
+    val scaled = try {
+        if (raw.width > 320) android.graphics.Bitmap.createScaledBitmap(raw, 320, (320f * raw.height / raw.width).toInt().coerceAtLeast(1), true)
+        else raw
+    } catch (_: Throwable) { raw }
+    audioCoverCache.put(key, scaled)
+    return scaled
+}
