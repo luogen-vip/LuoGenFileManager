@@ -137,6 +137,8 @@ fun DestPickerDialog(
     title: String,
     startDir: String,
     volumes: List<com.luogen.filehub.model.VolumeInfo> = emptyList(),
+    // 到这个目录为止不能再往上一层（比如内部存储的第一层），避免一直往上点
+    rootLimit: String? = null,
     onDismiss: () -> Unit,
     onPick: (String) -> Unit
 ) {
@@ -175,9 +177,11 @@ fun DestPickerDialog(
                 Text(current.absolutePath, color = TextDim, fontSize = 11.sp, maxLines = 2)
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val parent = current.parentFile
+                    val canUp = parent != null && (rootLimit == null || current.absolutePath != rootLimit)
                     TextButton(onClick = {
-                        current.parentFile?.let { current = it }
-                    }, enabled = current.parentFile != null) { Text("上一层") }
+                        if (canUp) parent?.let { current = it }
+                    }, enabled = canUp) { Text("上一层") }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { newFolder = !newFolder }) { Text("新建文件夹") }
                 }

@@ -12,6 +12,8 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -32,6 +34,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,8 +70,13 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     val ctx = LocalContext.current
     if (paths.isEmpty()) return
     // 可观察列表：重命名后标题、详情立即更新
-    val pages = remember { mutableStateListOf<String>().apply { addAll(paths) } }
-    var index by remember { mutableStateOf(start.coerceIn(0, pages.size - 1)) }
+    // 恢复时先把整组列表算好再建播放器，序号和内容保证对得上
+    val boot = remember {
+        if (paths.size > 1) paths to start
+        else restoreVideoGroup(ctx, paths.first(), listScope)
+    }
+    val pages = remember { mutableStateListOf<String>().apply { addAll(boot.first) } }
+    var index by remember { mutableStateOf(boot.second.coerceIn(0, pages.size - 1)) }
     var chrome by remember { mutableStateOf(true) }
     var duration by remember { mutableStateOf(0L) }
     var position by remember { mutableStateOf(0L) }
@@ -77,6 +85,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     var infoFor by remember { mutableStateOf<String?>(null) }
     var renameFor by remember { mutableStateOf<String?>(null) }
     var selectMode by remember { mutableStateOf(false) }
+    var boxH by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
     val player = remember { ExoPlayer.Builder(ctx).build() }
@@ -112,42 +121,6 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
 
     LaunchedEffect(Unit) { load(index) }
 
-    // 进程被杀后恢复：路由只存了一个视频，这里补回同目录的视频列表，恢复左右滑动/上下一个
-    LaunchedEffect(Unit) {
-        if (pages.size <= 1) {
-            val only = pages.firstOrNull() ?: return@LaunchedEffect
-            val f = File(only)
-            val sibs = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                try {
-                    val cat = TypeDetect.catOf(f.name, TypeDetect.mimeOf(f.name))
-                    f.parentFile?.listFiles()?.filter { it.isFile && TypeDetect.catOf(it.name, TypeDetect.mimeOf(it.name)) == cat }
-                        ?.sortedBy { it.name.lowercase() }?.map { it.absolutePath } ?: emptyList()
-                } catch (_: Throwable) {
-                    emptyList<String>()
-                }
-            }
-            var list = sibs
-            if (listScope == "cat") {
-                // 从「视频」分类点进来的：恢复全机视频
-                val all = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    try {
-                        com.luogen.filehub.data.FileRepo(ctx).videos().map { it.path }.filter { File(it).exists() }
-                    } catch (_: Throwable) {
-                        emptyList<String>()
-                    }
-                }
-                if (all.size > 1) list = all
-            }
-            if (list.size > 1) {
-                val want = Prefs.lastViewer("video")
-                val at = (if (want != null) list.indexOf(want) else -1).let { if (it >= 0) it else list.indexOf(only).coerceAtLeast(0) }
-                pages.clear()
-                pages.addAll(list)
-                load(at)
-            }
-        }
-    }
-
     LaunchedEffect(playing) {
         while (playing) {
             position = player.currentPosition
@@ -155,6 +128,8 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             delay(400)
         }
     }
+
+    LaunchedEffect(selectMode) { if (selectMode) player.pause() }
 
     if (selectMode) {
         MediaSelectScreen(
@@ -180,26 +155,30 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
         Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(index, pages.size) {
+            .pointerInput(index, pages.size) { detectTapGestures { chrome = !chrome } }
+            .onSizeChanged { boxH = it.height }
+            .pointerInput(index, pages.size, boxH) {
                 var total = 0f
+                var allow = false
                 detectHorizontalDragGestures(
+                    // 只有从画面中上部开始滑才切上一个/下一个；在进度条、按钮那一片滑动不算
+                    onDragStart = { off -> allow = boxH > 0 && off.y < boxH * 0.55f },
                     onDragEnd = {
-                        if (abs(total) > 120f) {
+                        if (allow && abs(total) > 120f) {
                             if (total < 0) load(index + 1) else load(index - 1)
                         }
                         total = 0f
+                        allow = false
                     },
-                    onHorizontalDrag = { _, dragAmount -> total += dragAmount }
+                    onHorizontalDrag = { _, dragAmount -> if (allow) total += dragAmount }
                 )
             }
     ) {
         AndroidView(
             factory = { c ->
                 PlayerView(c).apply {
-                    useController = true
+                    useController = false
                     this.player = player
-                    setShowNextButton(true)
-                    setShowPreviousButton(true)
                 }
             },
             modifier = Modifier.fillMaxSize(),
@@ -207,11 +186,12 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
         )
 
         if (chrome) {
+            // 顶栏：文件名 / 序号 / 上一个下一个
             Row(
                 Modifier
                     .fillMaxWidth()
                     .background(Color(0x99000000))
-                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
                     .align(Alignment.TopStart),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -228,46 +208,89 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 }
             }
 
+            // 中间：后退 10 秒 / 播放暂停 / 前进 10 秒
             Row(
+                Modifier.align(Alignment.Center),
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { player.seekTo((player.currentPosition - 10000).coerceAtLeast(0)); position = player.currentPosition }) {
+                    Icon(Icons.Filled.Replay10, null, tint = Color.White, modifier = Modifier.size(30.dp))
+                }
+                Box(
+                    Modifier.size(56.dp).clip(CircleShape).background(Color(0x66000000)).clickable {
+                        if (player.isPlaying) player.pause() else player.play()
+                    },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, null,
+                        tint = Color.White, modifier = Modifier.size(34.dp)
+                    )
+                }
+                IconButton(onClick = { player.seekTo((player.currentPosition + 10000).coerceAtMost(player.duration.coerceAtLeast(0))); position = player.currentPosition }) {
+                    Icon(Icons.Filled.Forward10, null, tint = Color.White, modifier = Modifier.size(30.dp))
+                }
+            }
+
+            // 底部：进度条 + 时间 + 操作（紧凑一行，不再挡住进度条）
+            Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color(0x99000000))
-                    .padding(vertical = 6.dp)
-                    .align(Alignment.BottomCenter),
-                horizontalArrangement = Arrangement.SpaceEvenly
+                    .background(Color(0xB3000000))
+                    .align(Alignment.BottomCenter)
+                    .padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 6.dp)
             ) {
+                val dur = duration.coerceAtLeast(1L)
+                Slider(
+                    value = position.coerceIn(0L, dur).toFloat(),
+                    onValueChange = { v -> position = v.toLong(); player.seekTo(position) },
+                    valueRange = 0f..dur.toFloat(),
+                    modifier = Modifier.fillMaxWidth().height(24.dp)
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(fmtTime(position), color = Color(0xCCFFFFFF), fontSize = 10.sp)
+                    Text(fmtTime(duration), color = Color(0xCCFFFFFF), fontSize = 10.sp)
+                }
+
                 val p = pages[index]
                 val fi = FileItem(path = p, name = File(p).name, size = File(p).length(), mime = TypeDetect.mimeOf(p))
-                ViewerAction("分享", Icons.Filled.Share) { FileOps.share(ctx, listOf(fi)) }
-                ViewerAction(
-                    if (Prefs.isFav(p)) "已收藏" else "收藏",
-                    if (Prefs.isFav(p)) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    toast = if (Prefs.toggleFav(p)) "已收藏" else "已取消收藏"
-                    AppState.markDataChanged()
-                    AppState.countsDirty = true
-                }
-                ViewerAction("重命名", Icons.Filled.DriveFileRenameOutline) { renameFor = p }
-                ViewerAction("删除", Icons.Filled.DeleteOutline) {
-                    val gone = p
-                    val n = FileOps.deleteToTrash(ctx, listOf(fi))
-                    if (n <= 0) {
-                        toast = "删除失败"
-                    } else {
+                    MiniAction("分享", Icons.Filled.Share) { FileOps.share(ctx, listOf(fi)) }
+                    MiniAction(
+                        if (Prefs.isFav(p)) "已收藏" else "收藏",
+                        if (Prefs.isFav(p)) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder
+                    ) {
+                        toast = if (Prefs.toggleFav(p)) "已收藏" else "已取消收藏"
                         AppState.markDataChanged()
                         AppState.countsDirty = true
-                        val i = pages.indexOf(gone)
-                        if (i >= 0) pages.removeAt(i)
-                        if (pages.isEmpty()) {
-                            nav.pop()
+                    }
+                    MiniAction("重命名", Icons.Filled.DriveFileRenameOutline) { renameFor = p }
+                    MiniAction("删除", Icons.Filled.DeleteOutline) {
+                        val gone = p
+                        val n = FileOps.deleteToTrash(ctx, listOf(fi))
+                        if (n <= 0) {
+                            toast = "删除失败"
                         } else {
-                            load(i.coerceIn(0, pages.size - 1))
-                            toast = "已移入回收站，已播放下一个"
+                            AppState.markDataChanged()
+                            AppState.countsDirty = true
+                            val i = pages.indexOf(gone)
+                            if (i >= 0) pages.removeAt(i)
+                            if (pages.isEmpty()) {
+                                nav.pop()
+                            } else {
+                                load(i.coerceIn(0, pages.size - 1))
+                                toast = "已移入回收站，已播放下一个"
+                            }
                         }
                     }
+                    MiniAction("多选", Icons.Filled.Checklist) { selectMode = true }
+                    MiniAction("详情", Icons.Filled.Info) { infoFor = p }
                 }
-                ViewerAction("多选", Icons.Filled.Checklist) { selectMode = true }
-                ViewerAction("详情", Icons.Filled.Info) { infoFor = p }
             }
         }
     }
@@ -788,4 +811,45 @@ fun ExternalVideoScreen(nav: NavStack, uriString: String, name: String) {
             confirmButton = { TextButton(onClick = { toast = null }) { Text("知道了") } }
         )
     }
+}
+
+/** 视频页底部紧凑按钮：图标和文字同一行，整条高度低，不会盖住进度条 */
+@Composable
+private fun MiniAction(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = Color(0xEEFFFFFF), modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(label, color = Color(0xEEFFFFFF), fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+/** 进程被杀后重建视频列表：分类进的=全机视频，文件夹进的=该文件夹；并定位到最后播放的那一个 */
+private fun restoreVideoGroup(ctx: android.content.Context, only: String, scope: String): Pair<List<String>, Int> {
+    val f = File(only)
+    val sibs = try {
+        val cat = TypeDetect.catOf(f.name, TypeDetect.mimeOf(f.name))
+        f.parentFile?.listFiles()?.filter { it.isFile && TypeDetect.catOf(it.name, TypeDetect.mimeOf(it.name)) == cat }
+            ?.sortedBy { it.name.lowercase() }?.map { it.absolutePath } ?: emptyList()
+    } catch (_: Throwable) {
+        emptyList<String>()
+    }
+    var list = sibs
+    if (scope == "cat") {
+        val all = try {
+            com.luogen.filehub.data.FileRepo(ctx).videos().map { it.path }.filter { File(it).exists() }
+        } catch (_: Throwable) {
+            emptyList<String>()
+        }
+        if (all.size > 1) list = all
+    }
+    if (list.isEmpty()) list = listOf(only)
+    val want = Prefs.lastViewer("video")
+    val idx = (if (want != null) list.indexOf(want) else -1).let { if (it >= 0) it else list.indexOf(only) }.coerceAtLeast(0)
+    return list to idx
 }
