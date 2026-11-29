@@ -534,7 +534,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         selected = selected.contains(it0.key),
                                         selectionMode = selMode,
                                         onOpen = { openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
-                                        onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                        onToggle = {
+                                            toggleSel(selected, it0.key) { selected = it }
+                                            if (selected.isEmpty()) selMode = false
+                                        },
                                         onLongPress = { selMode = true; selected = selected + it0.key }
                                     )
                                 }
@@ -548,7 +551,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     selected = selected.contains(it0.key),
                                     selectionMode = selMode,
                                     onOpen = { openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
-                                    onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                    onToggle = {
+                                            toggleSel(selected, it0.key) { selected = it }
+                                            if (selected.isEmpty()) selMode = false
+                                        },
                                     onLongPress = { selMode = true; selected = selected + it0.key }
                                 )
                             }
@@ -567,7 +573,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         badge = if (it0.key == newestKey) newestBadge else null,
                                         selected = selected.contains(it0.key),
                                         selectionMode = selMode,
-                                        onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                        onToggle = {
+                                            toggleSel(selected, it0.key) { selected = it }
+                                            if (selected.isEmpty()) selMode = false
+                                        },
                                         onLongPress = { selMode = true; selected = selected + it0.key },
                                         onInfo = { showInfo = it },
                                         onRename = { showRename = it },
@@ -585,7 +594,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     badge = if (it0.key == newestKey) newestBadge else null,
                                     selected = selected.contains(it0.key),
                                     selectionMode = selMode,
-                                    onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                    onToggle = {
+                                            toggleSel(selected, it0.key) { selected = it }
+                                            if (selected.isEmpty()) selMode = false
+                                        },
                                     onLongPress = { selMode = true; selected = selected + it0.key },
                                     onInfo = { showInfo = it },
                                     onRename = { showRename = it },
