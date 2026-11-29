@@ -492,15 +492,15 @@ fun FileRow(
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
+                    modifier = Modifier.weight(1f)
                 )
-                if (!badge.isNullOrBlank()) {
-                    Spacer(Modifier.width(6.dp))
-                    NewestPill(badge)
-                }
+                // 歌曲正在播/暂停在这首时，只显示播放状态，不再挤“最新”标签，歌名也不会被压成一个省略号
                 if (audioState > 0) {
                     Spacer(Modifier.width(6.dp))
                     PlayingPill(if (audioState == 1) "正在播放" else "已暂停", audioState == 1)
+                } else if (!badge.isNullOrBlank()) {
+                    Spacer(Modifier.width(6.dp))
+                    NewestPill(badge)
                 }
             }
             Spacer(Modifier.height(3.dp))
