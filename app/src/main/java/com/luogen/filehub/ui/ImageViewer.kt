@@ -483,6 +483,14 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         }
     }
     // 输入的是真实路径：文件就列这一个文件，文件夹就把它里面的内容全列出来
+    var lastQuery by remember { mutableStateOf(query) }
+    LaunchedEffect(query) {
+        if (query != lastQuery) {
+            lastQuery = query
+            selected = emptySet()
+            selMode = false
+        }
+    }
     val isPathQuery = PathJump.looksLikePath(query)
     var pathItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var pathNote by remember { mutableStateOf("") }
