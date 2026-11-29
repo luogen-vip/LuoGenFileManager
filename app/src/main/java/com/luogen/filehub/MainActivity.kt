@@ -69,9 +69,15 @@ class MainActivity : ComponentActivity() {
         } else {
             try { AppState.nav.restore(Prefs.navRoutes()) } catch (_: Throwable) {}
         }
+        // 状态栏与导航栏都刷成页面同色的浅底，配深色图标，顶部不再是一条黑块
         try {
-            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
-                .isAppearanceLightStatusBars = true
+            val barColor = 0xFFF5F7FB.toInt()
+            window.statusBarColor = barColor
+            window.navigationBarColor = barColor
+            androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = true
+                isAppearanceLightNavigationBars = true
+            }
         } catch (_: Throwable) {
         }
         setContent {
