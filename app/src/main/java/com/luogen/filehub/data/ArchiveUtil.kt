@@ -29,7 +29,19 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
-data class ArchiveEntry(val name: String, val size: Long, val isDir: Boolean)
+data class ArchiveEntry(
+    val name: String,
+    val size: Long,
+    val isDir: Boolean,
+    /** 这个条目本身是加密的：能看到名字，但打开/解压要密码 */
+    val encrypted: Boolean = false
+)
+
+/** 压缩包需要密码（连目录都看不到，或某个条目要密码） */
+class ArchivePasswordRequired(message: String = "这个压缩包已加密，需要输入密码") : Exception(message)
+
+/** 密码不对 */
+class ArchiveWrongPassword(message: String = "密码不正确，再试一次") : Exception(message)
 
 data class ArchiveResult(
     val ok: Boolean,
@@ -104,16 +116,16 @@ object ArchiveUtil {
 
     // ---------------- 列表 ----------------
 
-    fun list(file: File): ArchiveResult {
+    fun list(file: File, password: String? = null): ArchiveResult {
         splitGroupOf(file)?.let { return listSplit(file, it) }
         val e = effExt(file)
         return try {
             when {
-                e in ZIPLIKE -> listZip(file)
-                e in SEVENZ -> list7z(file)
+                e in ZIPLIKE -> listZip(file, password)
+                e in SEVENZ -> list7z(file, password)
                 e in TARLIKE -> listTar(file)
                 e in GZLIKE || e in BZ2LIKE || e in XZLIKE || e in ZSTD || e in LZ4 || e in BROTLI -> listCompressed(file)
-                e in RARLIKE -> listRar(file)
+                e in RARLIKE -> listRar(file, password)
                 e in ISOLIKE -> listIso(file)
                 e in CPIO -> listCpio(file)
                 e in ARLIKE -> listAr(file)
@@ -121,25 +133,85 @@ object ArchiveUtil {
                 else -> ArchiveResult(false, "暂不支持直接浏览该压缩格式（${formatName(file)}）")
             }
         } catch (t: Throwable) {
+            val p = pwdError(t)
+            if (p != null) throw p
             ArchiveResult(false, "读取失败：${t.message ?: t.javaClass.simpleName}")
         }
     }
 
-    private fun listZip(file: File): ArchiveResult {
+    private fun zip4jOf(file: File, password: String?): net.lingala.zip4j.ZipFile {
+        val z = net.lingala.zip4j.ZipFile(file)
+        if (!password.isNullOrEmpty()) z.setPassword(password.toCharArray())
+        return z
+    }
+
+    /** zip 用 zip4j 读：能识别 ZipCrypto 和 AES 加密条目，并给出每个条目是否加密 */
+    private fun listZip(file: File, password: String?): ArchiveResult {
         val entries = ArrayList<ArchiveEntry>()
-        ZipFile(file).use { zf ->
-            val en = zf.entries()
-            while (en.hasMoreElements()) {
-                val z = en.nextElement()
-                entries.add(ArchiveEntry(z.name, z.size.coerceAtLeast(0), z.isDirectory))
-            }
+        val z = zip4jOf(file, password)
+        z.fileHeaders.forEach { h ->
+            entries.add(
+                ArchiveEntry(
+                    h.fileName,
+                    h.uncompressedSize.coerceAtLeast(0),
+                    h.isDirectory,
+                    try { h.isEncrypted } catch (_: Throwable) { false }
+                )
+            )
         }
         return ArchiveResult(true, entries = entries, count = entries.size)
     }
 
-    private fun list7z(file: File): ArchiveResult {
+    /** 把底层库的密码异常翻译成我们自己能识别的类型；不是密码问题返回 null */
+    private fun pwdError(t: Throwable): Throwable? {
+        if (t is ArchivePasswordRequired || t is ArchiveWrongPassword) return t
+        var cur: Throwable? = t
+        var depth = 0
+        while (cur != null && depth < 6) {
+            val n = cur.javaClass.name.lowercase()
+            val m = (cur.message ?: "").lowercase()
+            if (n.contains("passwordrequire") || m.contains("password required") ||
+                m.contains("password is required") || m.contains("encrypted archive")
+            ) return ArchivePasswordRequired()
+            if (m.contains("bad password") || m.contains("wrong password") ||
+                m.contains("invalid password") || m.contains("password incorrect") ||
+                m.contains("checksum") && m.contains("password")
+            ) return ArchiveWrongPassword()
+            if (cur is org.apache.commons.compress.PasswordRequiredException) return ArchivePasswordRequired()
+            cur = cur.cause
+            depth++
+        }
+        return null
+    }
+
+    /** 打开这个压缩包是否需要密码（目录看不了，或有加密条目）。用于进页面就弹密码框 */
+    fun needsPassword(file: File): Boolean {
+        val e = effExt(file)
+        return try {
+            when {
+                e in ZIPLIKE -> zip4jOf(file, null).fileHeaders.any {
+                    try { it.isEncrypted } catch (_: Throwable) { false }
+                }
+                e in SEVENZ -> {
+                    list7z(file, null)
+                    false
+                }
+                e in RARLIKE -> {
+                    listRar(file, null)
+                    false
+                }
+                else -> false
+            }
+        } catch (t: Throwable) {
+            pwdError(t) != null
+        }
+    }
+
+    private fun list7z(file: File, password: String?): ArchiveResult {
         val entries = ArrayList<ArchiveEntry>()
-        val zf = SevenZFile.builder().setFile(file).get()
+        val b = SevenZFile.builder().setFile(file)
+        if (!password.isNullOrEmpty()) b.setPassword(password.toCharArray())
+        val zf = b.get()
         try {
             var e: SevenZArchiveEntry? = zf.nextEntry
             while (e != null) {
@@ -194,9 +266,9 @@ object ArchiveUtil {
         }
     }
 
-    private fun listRar(file: File): ArchiveResult {
+    private fun listRar(file: File, password: String?): ArchiveResult {
         val entries = ArrayList<ArchiveEntry>()
-        Junrar.list(file).forEach { (name, size, isDir) ->
+        Junrar.list(file, password).forEach { (name, size, isDir) ->
             entries.add(ArchiveEntry(name, size, isDir))
         }
         return ArchiveResult(true, entries = entries, count = entries.size)
@@ -623,6 +695,7 @@ object ArchiveUtil {
         file: File,
         destDir: File,
         skipBroken: Boolean = true,
+        password: String? = null,
         onProgress: (doneBytes: Long, totalBytes: Long, current: String) -> Unit = { _, _, _ -> }
     ): ArchiveResult {
         splitGroupOf(file)?.let { return extractSplit(file, it, destDir, onProgress) }
@@ -637,13 +710,13 @@ object ArchiveUtil {
         val done = LongArray(1)
         return try {
             val n = when {
-                e in ZIPLIKE -> extractZip(file, destDir, skipBroken, total, done, onProgress)
-                e in SEVENZ -> extract7z(file, destDir, total, done, onProgress)
+                e in ZIPLIKE -> extractZip(file, destDir, skipBroken, total, done, onProgress, password)
+                e in SEVENZ -> extract7z(file, destDir, total, done, onProgress, password)
                 e in TARLIKE -> extractTar(FileInputStream(file), destDir, total, done, onProgress)
                 e in GZLIKE -> extractGz(file, destDir, total, done, onProgress)
                 e in BZ2LIKE || e in XZLIKE || e in ZSTD || e in LZ4 || e in BROTLI ->
                     extractSimpleCompressed(file, destDir, e, total, done, onProgress)
-                e in RARLIKE -> extractRar(file, destDir, total, done, onProgress)
+                e in RARLIKE -> extractRar(file, destDir, total, done, onProgress, password)
                 e in ISOLIKE -> extractIso(file, destDir, total, done, onProgress)
                 e in CPIO -> extractCpio(file, destDir, total, done, onProgress)
                 e in ARLIKE -> extractAr(file, destDir, total, done, onProgress)
@@ -652,34 +725,70 @@ object ArchiveUtil {
             }
             ArchiveResult(true, "解压完成，共 $n 个文件", count = n)
         } catch (t: Throwable) {
+            val p = pwdError(t)
+            if (p != null) throw p
             ArchiveResult(false, "解压失败：${t.message ?: t.javaClass.simpleName}")
         }
     }
 
     /** 只解压其中一个条目（zip/7z 支持精确解压，其余格式回退为整体解压） */
-    fun extractOne(file: File, entryName: String, destDir: File): ArchiveResult {
+    fun extractOne(file: File, entryName: String, destDir: File, password: String? = null): ArchiveResult {
         return try {
             if (!destDir.exists()) destDir.mkdirs()
             val target = File(destDir, entryName)
             val e = effExt(file)
             if (e in ZIPLIKE) {
-                ZipFile(file).use { zf ->
-                    val z = zf.getEntry(entryName)
-                        ?: return ArchiveResult(false, "压缩包里没有这个文件")
-                    if (z.isDirectory) {
-                        target.mkdirs()
-                        return ArchiveResult(true, "已创建目录", count = 0)
+                val z = zip4jOf(file, password)
+                val h = z.getFileHeader(entryName)
+                    ?: return ArchiveResult(false, "压缩包里没有这个文件")
+                if (h.isDirectory) {
+                    target.mkdirs()
+                    return ArchiveResult(true, "已创建目录", count = 0)
+                }
+                if (try { h.isEncrypted } catch (_: Throwable) { false } && password.isNullOrEmpty()) {
+                    throw ArchivePasswordRequired()
+                }
+                target.parentFile?.mkdirs()
+                z.getInputStream(h).use { ins ->
+                    target.outputStream().use { outs -> ins.copyTo(outs) }
+                }
+                ArchiveResult(true, "已解压 $entryName", count = 1)
+            } else if (e in SEVENZ) {
+                val b = SevenZFile.builder().setFile(file)
+                if (!password.isNullOrEmpty()) b.setPassword(password.toCharArray())
+                val zf = b.get()
+                try {
+                    var hit = false
+                    var en: SevenZArchiveEntry? = zf.nextEntry
+                    val buf = ByteArray(64 * 1024)
+                    while (en != null) {
+                        if (en.name == entryName) {
+                            if (!en.isDirectory) {
+                                target.parentFile?.mkdirs()
+                                FileOutputStream(target).use { fos ->
+                                    while (true) {
+                                        val r = zf.read(buf)
+                                        if (r <= 0) break
+                                        fos.write(buf, 0, r)
+                                    }
+                                }
+                            } else target.mkdirs()
+                            hit = true
+                            break
+                        }
+                        en = zf.nextEntry
                     }
-                    target.parentFile?.mkdirs()
-                    zf.getInputStream(z).use { ins ->
-                        target.outputStream().use { outs -> ins.copyTo(outs) }
-                    }
+                    if (!hit) return ArchiveResult(false, "压缩包里没有这个文件")
+                } finally {
+                    try { zf.close() } catch (_: Throwable) {}
                 }
                 ArchiveResult(true, "已解压 $entryName", count = 1)
             } else {
-                extract(file, destDir)
+                extract(file, destDir, password = password)
             }
         } catch (t: Throwable) {
+            val p = pwdError(t)
+            if (p != null) throw p
             ArchiveResult(false, "解压失败：${t.message ?: t.javaClass.simpleName}")
         }
     }
@@ -867,36 +976,38 @@ object ArchiveUtil {
 
     private fun extractZip(
         file: File, dest: File, skipBroken: Boolean, total: Long, done: LongArray,
-        onProgress: (Long, Long, String) -> Unit
+        onProgress: (Long, Long, String) -> Unit, password: String? = null
     ): Int {
         var count = 0
-        ZipFile(file).use { zf ->
-            val en = zf.entries()
-            while (en.hasMoreElements()) {
-                val z: ZipEntry = en.nextElement()
-                val target = safeTarget(dest, z.name)
-                if (z.isDirectory) {
-                    target.mkdirs()
-                    continue
+        val z = zip4jOf(file, password)
+        val bufz = ByteArray(64 * 1024)
+        z.fileHeaders.forEach { h ->
+            val target = safeTarget(dest, h.fileName)
+            if (h.isDirectory) {
+                target.mkdirs()
+                return@forEach
+            }
+            target.parentFile?.mkdirs()
+            try {
+                if (try { h.isEncrypted } catch (_: Throwable) { false } && password.isNullOrEmpty()) {
+                    throw ArchivePasswordRequired()
                 }
-                target.parentFile?.mkdirs()
-                try {
-                    zf.getInputStream(z).use { ins ->
-                        FileOutputStream(target).use { fos ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                val r = ins.read(buf)
-                                if (r <= 0) break
-                                fos.write(buf, 0, r)
-                                done[0] += r
-                                onProgress(done[0], total, z.name)
-                            }
+                z.getInputStream(h).use { ins ->
+                    FileOutputStream(target).use { fos ->
+                        while (true) {
+                            val r = ins.read(bufz)
+                            if (r <= 0) break
+                            fos.write(bufz, 0, r)
+                            done[0] += r
+                            onProgress(done[0], total, h.fileName)
                         }
                     }
-                    count++
-                } catch (t: Throwable) {
-                    if (!skipBroken) throw t
                 }
+                count++
+            } catch (t: Throwable) {
+                val p = pwdError(t)
+                if (p != null) throw p
+                if (!skipBroken) throw t
             }
         }
         return count
@@ -904,10 +1015,12 @@ object ArchiveUtil {
 
     private fun extract7z(
         file: File, dest: File, total: Long, done: LongArray,
-        onProgress: (Long, Long, String) -> Unit
+        onProgress: (Long, Long, String) -> Unit, password: String? = null
     ): Int {
         var count = 0
-        val zf = SevenZFile.builder().setFile(file).get()
+        val b7 = SevenZFile.builder().setFile(file)
+        if (!password.isNullOrEmpty()) b7.setPassword(password.toCharArray())
+        val zf = b7.get()
         try {
             var e: SevenZArchiveEntry? = zf.nextEntry
             val buf = ByteArray(64 * 1024)
@@ -1019,9 +1132,9 @@ object ArchiveUtil {
 
     private fun extractRar(
         file: File, dest: File, total: Long, done: LongArray,
-        onProgress: (Long, Long, String) -> Unit
+        onProgress: (Long, Long, String) -> Unit, password: String? = null
     ): Int {
-        return Junrar.extract(file, dest) { name, bytes ->
+        return Junrar.extract(file, dest, password) { name, bytes ->
             done[0] += bytes
             onProgress(done[0], total, name)
         }

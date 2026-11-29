@@ -12,8 +12,8 @@ android {
         applicationId = "com.luogen.filehub"
         minSdk = 24
         targetSdk = 34
-        versionCode = 85
-        versionName = "2.0.7"
+        versionCode = 86
+        versionName = "2.1.0"
     }
 
     buildTypes {
@@ -58,6 +58,8 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.4.1")
 
     implementation("org.apache.commons:commons-compress:1.26.2")
+    // 加密 zip（ZipCrypto / AES 加密）读取与解压
+    implementation("net.lingala.zip4j:zip4j:2.11.5")
     // tar.zst / tar.lz4 / tar.br 真正解压所需；不做假解压
     // Android 版 zstd 纯 Java 解码（已替换 sun.misc.Unsafe 静态常量，适配安卓）
     implementation(files("libs/aircompressor-android.jar"))

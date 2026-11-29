@@ -19,8 +19,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.luogen.filehub.data.ArchiveEntry
+import com.luogen.filehub.data.ArchivePasswordRequired
 import com.luogen.filehub.data.ArchiveUtil
+import com.luogen.filehub.data.ArchiveWrongPassword
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.data.TypeDetect
 import com.luogen.filehub.model.Cat
@@ -50,23 +53,70 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     var doneDir by remember { mutableStateOf<String?>(null) }
     var doneMsg by remember { mutableStateOf("") }
 
+    // 密码相关：压缩包加密、或某个加密条目要密码时，都从这里要密码
+    var password by remember(path) { mutableStateOf<String?>(null) }
+    var pwdPrompt by remember { mutableStateOf(false) }
+    var pwdInput by remember { mutableStateOf("") }
+    var pwdError by remember { mutableStateOf<String?>(null) }
+    var pwdWrong by remember { mutableStateOf(false) }
+    var pwdNeedForEntry by remember { mutableStateOf<String?>(null) }
+    var retryAfterPwd by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun askPassword(hint: String?, wrong: Boolean, retry: (() -> Unit)?) {
+        pwdNeedForEntry = hint
+        pwdWrong = wrong
+        pwdInput = ""
+        pwdError = if (wrong) "密码不正确，再试一次" else null
+        retryAfterPwd = retry
+        pwdPrompt = true
+    }
+
     fun clearFilter() {
         filter = ""
         AppState.setArchiveFilter(path, "")
     }
     BackHandler(enabled = filter.isNotBlank()) { clearFilter() }
 
-    LaunchedEffect(path) {
-        withContext(Dispatchers.IO) {
-            val r = try { ArchiveUtil.list(file) } catch (t: Throwable) {
-                com.luogen.filehub.data.ArchiveResult(false, t.message ?: "读取失败")
-            }
-            withContext(Dispatchers.Main) {
-                entries = r.entries
-                if (!r.ok) error = r.message
-                loading = false
-            }
+    LaunchedEffect(path, password) {
+        loading = true
+        val pw = password
+        val r: Pair<com.luogen.filehub.data.ArchiveResult?, Throwable?> = withContext(Dispatchers.IO) {
+            try { ArchiveUtil.list(file, pw) to null } catch (t: Throwable) { null to t }
         }
+        if (r.first != null) {
+            val res = r.first!!
+            entries = res.entries
+            error = if (!res.ok) res.message else null
+            loading = false
+            if (pw == null && res.ok) {
+                val files = res.entries.filter { !it.isDir }
+                // 整个压缩包里所有文件都是加密的 → 直接弹密码框，省得点一下才提示
+                if (files.isNotEmpty() && files.all { it.encrypted }) {
+                    askPassword(null, false, null)
+                }
+            }
+        } else {
+            val t = r.second
+            entries = emptyList()
+            error = when (t) {
+                is ArchiveWrongPassword -> "密码不正确"
+                is ArchivePasswordRequired -> "这个压缩包已加密，需要密码"
+                else -> "读取失败：${t?.message ?: "未知错误"}"
+            }
+            if (t is ArchivePasswordRequired || t is ArchiveWrongPassword) {
+                askPassword(null, t is ArchiveWrongPassword, null)
+            }
+            loading = false
+        }
+    }
+
+    /** 解压时撞到密码问题 → 弹框要密码，输完自动重试刚才那步 */
+    fun handlePwd(t: Throwable, retry: () -> Unit): Boolean {
+        if (t is ArchivePasswordRequired || t is ArchiveWrongPassword) {
+            askPassword(null, t is ArchiveWrongPassword, retry)
+            return true
+        }
+        return false
     }
 
     val root = android.os.Environment.getExternalStorageDirectory().absolutePath
@@ -77,35 +127,62 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     fun extractAll(dest: String) {
         scope.launch {
             prog = Prog("正在解压", null, "准备中…")
+            var pwdIssue: Throwable? = null
             val r = withContext(Dispatchers.IO) {
-                ArchiveUtil.extract(file, File(dest), skipBroken) { done, total, cur ->
-                    prog = Prog("正在解压", if (total > 0) done.toFloat() / total else null, cur)
+                try {
+                    ArchiveUtil.extract(file, File(dest), skipBroken, password) { done, total, cur ->
+                        prog = Prog("正在解压", if (total > 0) done.toFloat() / total else null, cur)
+                    }
+                } catch (t: Throwable) {
+                    pwdIssue = t
+                    null
                 }
             }
             prog = null
-            if (r.ok) {
+            val issue = pwdIssue
+            if (issue != null) {
+                if (!handlePwd(issue) { extractAll(dest) }) toast = "解压失败：${issue.message ?: "未知错误"}"
+                return@launch
+            }
+            if (r != null && r.ok) {
                 doneDir = dest
                 doneMsg = r.message
-            } else {
+            } else if (r != null) {
                 toast = r.message
             }
         }
     }
 
     fun extractThis(entry: ArchiveEntry) {
+        // 加密条目还没密码：先要密码，输对了解压会自动继续
+        if (entry.encrypted && password == null) {
+            askPassword(entry.name, false) { retryAfterPwd = null; extractThis(entry) }
+            return
+        }
         scope.launch {
             val base = File(
                 android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
                 nameNoExt(file.name)
             )
             prog = Prog("正在解压", null, entry.name)
-            val r = withContext(Dispatchers.IO) { ArchiveUtil.extractOne(file, entry.name, base) }
+            var pwdIssue: Throwable? = null
+            val r = withContext(Dispatchers.IO) {
+                try { ArchiveUtil.extractOne(file, entry.name, base, password) } catch (t: Throwable) {
+                    pwdIssue = t
+                    null
+                }
+            }
             prog = null
-            if (r.ok) {
+            val issue = pwdIssue
+            if (issue != null) {
+                if (!handlePwd(issue) { extractThis(entry) }) toast = "解压失败：${issue.message ?: "未知错误"}"
+                return@launch
+            }
+            if (r != null && r.ok) {
                 doneDir = base.absolutePath
                 doneMsg = r.message
                 toast = "已解压：${entry.name}"
-            } else {
+            } else if (r != null) {
                 toast = r.message
             }
         }
@@ -120,7 +197,8 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                         Column {
                             Text(file.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, color = TextMain)
                             Text(
-                                "${ArchiveUtil.formatName(file)} · ${entries.size} 个条目 · ${file.length().toSizeText()}",
+                                "${ArchiveUtil.formatName(file)} · ${entries.size} 个条目 · ${file.length().toSizeText()}" +
+                                    (if (entries.any { it.encrypted }) " · 含加密内容" else ""),
                                 fontSize = 11.sp, color = TextDim
                             )
                         }
@@ -189,7 +267,11 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 error != null && entries.isEmpty() -> Column(Modifier.fillMaxSize().padding(20.dp)) {
                     Text(error!!, color = DangerRed, fontSize = 13.sp)
                     Spacer(Modifier.height(10.dp))
-                    Button(onClick = { FileOps.openWith(ctx, path) }) { Text("用其他应用打开") }
+                    Row {
+                        Button(onClick = { askPassword(null, pwdWrong, null) }) { Text("输入密码") }
+                        Spacer(Modifier.width(10.dp))
+                        OutlinedButton(onClick = { FileOps.openWith(ctx, path) }) { Text("用其他应用打开") }
+                    }
                 }
                 else -> LazyColumn(Modifier.fillMaxSize()) {
                     item {
@@ -232,6 +314,10 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                             Column(Modifier.weight(1f)) {
                                 Text(e.name, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = TextMain)
                                 if (!e.isDir) Text(e.size.toSizeText(), fontSize = 11.sp, color = TextDim)
+                            }
+                            if (e.encrypted) {
+                                Icon(Icons.Filled.Lock, null, tint = WarnAmber, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
                             }
                             if (!e.isDir) Icon(Icons.Filled.Unarchive, null, tint = TextDim, modifier = Modifier.size(16.dp))
                         }
@@ -289,6 +375,54 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 }) { Text("去查看") }
             },
             dismissButton = { TextButton(onClick = { doneDir = null }) { Text("留在这里") } }
+        )
+    }
+
+    if (pwdPrompt) {
+        AlertDialog(
+            onDismissRequest = { pwdPrompt = false; retryAfterPwd = null },
+            shape = RoundedCornerShape(22.dp),
+            title = { Text(if (pwdWrong) "密码不正确" else "这个压缩包需要密码") },
+            text = {
+                Column {
+                    Text(
+                        (pwdNeedForEntry?.let { "「${it.substringAfterLast('/')}」是加密的，需要密码才能解压查看。" }
+                            ?: "这个文件和里面的内容已经加密，输入正确密码后才能查看或解压。") +
+                            "\n部分压缩包里的文件加密方式不同，如果这个密码不对，可以再试其他密码。",
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = pwdInput,
+                        onValueChange = { pwdInput = it; pwdError = null },
+                        singleLine = true,
+                        label = { Text("密码") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    pwdError?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(it, color = DangerRed, fontSize = 12.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (pwdInput.isEmpty()) {
+                        pwdError = "密码不能为空"
+                    } else {
+                        password = pwdInput
+                        pwdPrompt = false
+                        pwdWrong = false
+                        val again = retryAfterPwd
+                        retryAfterPwd = null
+                        again?.invoke()
+                    }
+                }) { Text("确定") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pwdPrompt = false; retryAfterPwd = null }) { Text("取消") }
+            }
         )
     }
 
