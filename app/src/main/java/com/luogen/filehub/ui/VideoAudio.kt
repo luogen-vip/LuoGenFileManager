@@ -108,6 +108,29 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
 
     LaunchedEffect(Unit) { load(index) }
 
+    // 进程被杀后恢复：路由只存了一个视频，这里补回同目录的视频列表，恢复左右滑动/上下一个
+    LaunchedEffect(Unit) {
+        if (pages.size <= 1) {
+            val only = pages.firstOrNull() ?: return@LaunchedEffect
+            val f = File(only)
+            val sibs = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    val cat = TypeDetect.catOf(f.name, TypeDetect.mimeOf(f.name))
+                    f.parentFile?.listFiles()?.filter { it.isFile && TypeDetect.catOf(it.name, TypeDetect.mimeOf(it.name)) == cat }
+                        ?.sortedBy { it.name.lowercase() }?.map { it.absolutePath } ?: emptyList()
+                } catch (_: Throwable) {
+                    emptyList<String>()
+                }
+            }
+            if (sibs.size > 1) {
+                val at = sibs.indexOf(only).coerceAtLeast(0)
+                pages.clear()
+                pages.addAll(sibs)
+                load(at)
+            }
+        }
+    }
+
     LaunchedEffect(playing) {
         while (playing) {
             position = player.currentPosition
@@ -189,11 +212,21 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
                 }
                 ViewerAction("重命名", Icons.Filled.DriveFileRenameOutline) { renameFor = p }
                 ViewerAction("删除", Icons.Filled.DeleteOutline) {
-                    if (FileOps.deleteToTrash(ctx, listOf(fi)) > 0) {
-                        toast = "已移入回收站"
+                    val gone = p
+                    val n = FileOps.deleteToTrash(ctx, listOf(fi))
+                    if (n <= 0) {
+                        toast = "删除失败"
+                    } else {
                         AppState.markDataChanged()
                         AppState.countsDirty = true
-                        nav.pop()
+                        val i = pages.indexOf(gone)
+                        if (i >= 0) pages.removeAt(i)
+                        if (pages.isEmpty()) {
+                            nav.pop()
+                        } else {
+                            load(i.coerceIn(0, pages.size - 1))
+                            toast = "已移入回收站，已播放下一个"
+                        }
                     }
                 }
                 ViewerAction("详情", Icons.Filled.Info) { infoFor = p }
