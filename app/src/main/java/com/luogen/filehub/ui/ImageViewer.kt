@@ -476,12 +476,29 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         AppState.persistSearchFilters(filt, excluded)
     }
 
-    val shown = remember(results, filt, excluded) {
+    val filteredShown = remember(results, filt, excluded) {
         results.filter {
             val c = TypeDetect.catOf(it.name, it.mime)
             (filt == null || c == filt) && c !in excluded
         }
     }
+    // 输入的是真实路径：文件就列这一个文件，文件夹就把它里面的内容全列出来
+    val isPathQuery = PathJump.looksLikePath(query)
+    var pathItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
+    LaunchedEffect(query, refreshTick, AppState.dataVersion) {
+        val target = if (isPathQuery) PathJump.resolve(ctx, query) else null
+        pathItems = if (target == null) emptyList() else withContext(Dispatchers.IO) {
+            try {
+                if (target.isFile) listOf(PathJump.itemOf(target))
+                else target.listFiles()
+                    ?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
+                    ?.map { PathJump.itemOf(it) } ?: emptyList()
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+    }
+    val shown = if (pathItems.isNotEmpty()) pathItems else filteredShown
     val selItems = remember(selected, shown) { shown.filter { selected.contains(it.key) } }
     val rootPath = android.os.Environment.getExternalStorageDirectory().absolutePath
 
@@ -600,6 +617,8 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                     when {
                         loading -> "正在搜索…"
                         selMode -> if (selected.isEmpty()) "点任意一项勾选，或点右上角全选" else "点右上角可全选 / 取消全选"
+                        pathItems.isNotEmpty() -> "路径下共 ${pathItems.size} 项 · 可长按勾选"
+                        isPathQuery && searched -> "这个路径没有内容，或路径不存在"
                         searched -> "找到 ${shown.size} 个结果"
                         else -> "输入文件名或任意关键词"
                     },
@@ -646,6 +665,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
                 query.isBlank() -> EmptyView("输入文件名或关键词开始搜索")
+                isPathQuery && pathItems.isEmpty() -> EmptyView("这个路径没有内容，或路径不存在")
                 shown.isEmpty() && searched -> EmptyView("没有匹配的文件")
                 else -> {
                     val searchList = rememberLazyListState(
