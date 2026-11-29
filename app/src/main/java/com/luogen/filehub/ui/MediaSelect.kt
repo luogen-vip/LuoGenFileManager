@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,6 +20,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.PlayArrow
@@ -66,6 +69,12 @@ fun MediaSelectScreen(
     val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf(setOfNotNull(initial)) }
     var busy by remember { mutableStateOf(false) }
+    var showCopy by remember { mutableStateOf(false) }
+    var showMove by remember { mutableStateOf(false) }
+    var toast by remember { mutableStateOf<String?>(null) }
+    val startDir = remember { paths.firstOrNull()?.let { File(it).parentFile?.absolutePath }
+        ?: android.os.Environment.getExternalStorageDirectory().absolutePath }
+    val vols = remember { try { com.luogen.filehub.data.FileRepo(ctx).volumes() } catch (_: Throwable) { emptyList() } }
 
     fun itemOf(p: String) = FileItem(path = p, name = File(p).name, size = File(p).length(), mime = TypeDetect.mimeOf(p))
 
@@ -136,46 +145,104 @@ fun MediaSelectScreen(
             // 底部操作条
             Surface(color = SurfaceDark) {
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        Modifier.clip(RoundedCornerShape(14.dp)).clickable(enabled = selected.isNotEmpty() && !busy) {
-                            val list = selected.toList()
-                            busy = true
-                            scope.launch {
-                                val n = withContext(Dispatchers.IO) { FileOps.deleteToTrash(ctx, list.map { itemOf(it) }) }
-                                busy = false
-                                if (n > 0) {
-                                    AppState.markDataChanged()
-                                    AppState.countsDirty = true
-                                    onRemoved(selected)
-                                }
-                            }
-                        }.padding(horizontal = 18.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Filled.DeleteOutline, null,
-                            tint = if (selected.isEmpty()) TextDim else DangerRed, modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.size(6.dp))
-                        Text("删除", color = if (selected.isEmpty()) TextDim else DangerRed, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    SelAction("删除", Icons.Filled.DeleteOutline, if (selected.isEmpty()) TextDim else DangerRed,
+                        enabled = selected.isNotEmpty() && !busy) {
+                        val list = selected.toList()
+                        busy = true
+                        scope.launch {
+                            val n = withContext(Dispatchers.IO) { FileOps.deleteToTrash(ctx, list.map { itemOf(it) }) }
+                            busy = false
+                            if (n > 0) {
+                                AppState.markDataChanged()
+                                AppState.countsDirty = true
+                                onRemoved(selected)
+                            } else toast = "删除失败"
+                        }
                     }
-                    Row(
-                        Modifier.clip(RoundedCornerShape(14.dp)).clickable {
-                            val list = selected.toList()
-                            scope.launch { withContext(Dispatchers.IO) { FileOps.share(ctx, list.map { itemOf(it) }) } }
-                        }.padding(horizontal = 18.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Filled.Share, null, tint = BrandBlue, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text("分享", color = BrandBlue, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    SelAction("复制", Icons.Filled.ContentCopy, if (selected.isEmpty()) TextDim else TextMain,
+                        enabled = selected.isNotEmpty() && !busy) { showCopy = true }
+                    SelAction("移动", Icons.Filled.DriveFileMove, if (selected.isEmpty()) TextDim else TextMain,
+                        enabled = selected.isNotEmpty() && !busy) { showMove = true }
+                    SelAction("分享", Icons.Filled.Share, BrandBlue, enabled = selected.isNotEmpty() && !busy) {
+                        val list = selected.toList()
+                        scope.launch { withContext(Dispatchers.IO) { FileOps.share(ctx, list.map { itemOf(it) }) } }
                     }
                 }
             }
+
+            if (showCopy) DestPickerDialog(
+                title = "复制到这",
+                startDir = startDir,
+                volumes = vols,
+                onDismiss = { showCopy = false },
+                onPick = { dest ->
+                    showCopy = false
+                    val list = selected.toList()
+                    busy = true
+                    scope.launch {
+                        val n = withContext(Dispatchers.IO) { FileOps.copy(list.map { itemOf(it) }, File(dest)) }
+                        busy = false
+                        AppState.markDataChanged()
+                        toast = if (n > 0) "已复制 $n 项到 ${File(dest).name}" else "复制失败"
+                    }
+                }
+            )
+
+            if (showMove) DestPickerDialog(
+                title = "移动到这",
+                startDir = startDir,
+                volumes = vols,
+                onDismiss = { showMove = false },
+                onPick = { dest ->
+                    showMove = false
+                    val list = selected.toList()
+                    busy = true
+                    scope.launch {
+                        val n = withContext(Dispatchers.IO) { FileOps.move(list.map { itemOf(it) }, File(dest)) }
+                        busy = false
+                        if (n > 0) {
+                            AppState.markDataChanged()
+                            AppState.countsDirty = true
+                            onRemoved(selected)
+                        } else toast = "移动失败"
+                    }
+                }
+            )
+
+            toast?.let { t ->
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { toast = null },
+                    title = { Text("提示") },
+                    text = { Text(t) },
+                    confirmButton = { TextButton(onClick = { toast = null }) { Text("知道了") } }
+                )
+            }
         }
+    }
+}
+
+/** 选择页底部的单个操作按钮 */
+@Composable
+private fun androidx.compose.foundation.layout.RowScope.SelAction(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tint: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(19.dp))
+        Spacer(Modifier.size(4.dp))
+        Text(label, color = tint, fontSize = 13.sp, fontWeight = FontWeight.Medium)
     }
 }

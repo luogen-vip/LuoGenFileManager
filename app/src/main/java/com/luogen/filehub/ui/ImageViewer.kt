@@ -61,7 +61,7 @@ import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
+fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope: String = "dir") {
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
     if (paths.isEmpty()) {
@@ -82,11 +82,12 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
     var zoomed by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
 
-    // 进程被杀后恢复：路由里只留了一张图，这里按同目录同类型补回整组，恢复左右滑动
+    // 进程被杀后恢复：路由里只留了一张图，这里按“当初是从哪进来的”补回整组，并跳回最后看的那张
     LaunchedEffect(Unit) {
         if (pages.size <= 1) {
             val only = pages.firstOrNull() ?: return@LaunchedEffect
             val f = File(only)
+            val want = Prefs.lastViewer("image")
             val sibs = withContext(Dispatchers.IO) {
                 try {
                     val cat = TypeDetect.catOf(f.name, TypeDetect.mimeOf(f.name))
@@ -97,8 +98,8 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
                 }
             }
             var list = sibs
-            // 目录里就一张（比如从“全部图片”分类点进来的），退回全机图片列表，保证还能左右滑
-            if (list.size <= 1) {
+            if (listScope == "cat") {
+                // 从「图片」分类点进来的：恢复全机图片，而不是只看这个文件夹里的那几张
                 val all = withContext(Dispatchers.IO) {
                     try {
                         com.luogen.filehub.data.FileRepo(ctx).images().map { it.path }.filter { File(it).exists() }
@@ -109,7 +110,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
                 if (all.size > 1) list = all
             }
             if (list.size > 1) {
-                val at = list.indexOf(only).coerceAtLeast(0)
+                val at = (if (want != null) list.indexOf(want) else -1).let { if (it >= 0) it else list.indexOf(only).coerceAtLeast(0) }
                 pages.clear()
                 pages.addAll(list)
                 try { pagerState.scrollToPage(at) } catch (_: Throwable) {}
@@ -134,7 +135,10 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
         return
     }
 
-    LaunchedEffect(pagerState.currentPage) { zoomed = false }
+    LaunchedEffect(pagerState.currentPage) {
+        zoomed = false
+        pages.getOrNull(pagerState.currentPage)?.let { Prefs.setLastViewer("image", it) }
+    }
 
     val cur = pages[pagerState.currentPage]
     fun itemOf(p: String) = FileItem(path = p, name = File(p).name, size = File(p).length(), mime = TypeDetect.mimeOf(p))
