@@ -3,6 +3,8 @@ package com.luogen.filehub.ui
 import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -530,7 +532,7 @@ private fun looksWeak(p: String): Boolean {
 
 // ---------------------------------------------------------------- 保险箱内容
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: SecretKey, onLock: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -546,8 +548,32 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
     var changeType by remember { mutableStateOf<String?>(null) }
     var showCloseVault by remember { mutableStateOf(false) }
     var infoFor by remember { mutableStateOf<VaultStore.Entry?>(null) }
+    var showRestore by remember { mutableStateOf(false) }
 
     fun reload() { entries = VaultStore.list(ctx) }
+
+    // 还原：解密放回原来的位置（原文件夹不在了就放 Download），还原后就不再是加密状态
+    fun doRestore(list: List<VaultStore.Entry>) {
+        if (list.isEmpty()) return
+        scope.launch {
+            prog = Prog("正在还原", null, "准备中…")
+            var ok = 0
+            var err: String? = null
+            withContext(Dispatchers.IO) {
+                list.forEachIndexed { i, e ->
+                    prog = Prog("正在还原", i.toFloat() / list.size.coerceAtLeast(1), e.name)
+                    val r = VaultStore.restore(ctx, e, key)
+                    if (r == null) ok++ else err = r
+                }
+            }
+            prog = null
+            toast = if (ok > 0) "已还原 $ok 项到原位置（已解除加密）" else (err ?: "还原失败")
+            selected = emptySet()
+            reload()
+            AppState.markDataChanged()
+            AppState.countsDirty = true
+        }
+    }
 
     val selEntries = entries.filter { selected.contains(it.id) }
     val root = android.os.Environment.getExternalStorageDirectory().absolutePath
@@ -579,6 +605,12 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                 },
                 navigationIcon = { IconButton(onClick = { nav.pop() }) { Icon(Icons.Filled.ArrowBack, null) } },
                 actions = {
+                    if (selected.isNotEmpty()) {
+                        val allOn = selected.size == entries.size && entries.isNotEmpty()
+                        TextButton(onClick = {
+                            selected = if (allOn) emptySet() else entries.map { it.id }.toSet()
+                        }) { Text(if (allOn) "取消全选" else "全选", color = BrandBlue, fontSize = 13.sp) }
+                    }
                     IconButton(onClick = { showSettings = true }) { Icon(Icons.Filled.Tune, null) }
                     IconButton(onClick = onLock) { Icon(Icons.Filled.LockOpen, null, tint = WarnAmber) }
                     IconButton(onClick = { showAdd = true }) { Icon(Icons.Filled.Add, null, tint = BrandBlue) }
@@ -592,9 +624,10 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
         bottomBar = {
             if (selected.isNotEmpty()) {
                 Surface(color = SurfaceDark) {
-                    Row(Modifier.fillMaxWidth().padding(6.dp)) {
-                        TextButton(onClick = { showExport = true }) { Text("导出到手机") }
-                        TextButton(onClick = { showDelete = true }) { Text("删除", color = DangerRed) }
+                    Row(Modifier.fillMaxWidth().padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { showRestore = true }) { Text("还原到原位置", color = GoodGreen) }
+                        TextButton(onClick = { showExport = true }) { Text("另存到手机") }
+                        TextButton(onClick = { showDelete = true }) { Text("永久删除", color = DangerRed) }
                         TextButton(onClick = { selected = emptySet() }) { Text("取消选择") }
                     }
                 }
@@ -616,11 +649,14 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    if (selected.isNotEmpty()) {
-                                        selected = if (selected.contains(e.id)) selected - e.id else selected + e.id
-                                    } else preview(e)
-                                }
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selected.isNotEmpty()) {
+                                            selected = if (selected.contains(e.id)) selected - e.id else selected + e.id
+                                        } else preview(e)
+                                    },
+                                    onLongClick = { selected = selected + e.id }
+                                )
                                 .padding(horizontal = 14.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -659,6 +695,7 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                                 if (menu) {
                                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                     DropdownMenuItem(text = { Text("解密预览") }, onClick = { menu = false; preview(e) })
+                                    DropdownMenuItem(text = { Text("还原到原位置") }, onClick = { menu = false; doRestore(listOf(e)) })
                                     DropdownMenuItem(text = { Text("详情") }, onClick = { menu = false; infoFor = e })
                                     DropdownMenuItem(text = { Text("选中此文件") }, onClick = {
                                         menu = false
@@ -715,6 +752,19 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                 selected = emptySet()
             }
         })
+    }
+
+    if (showRestore) {
+        ConfirmDialog(
+            title = "还原到原位置",
+            text = "将解密 ${selEntries.size} 个文件并放回它们原来所在的文件夹（原来文件夹不在了就放到 Download）。还原后这些文件就不再加密，任何人都能看到。",
+            confirmText = "还原",
+            onDismiss = { showRestore = false },
+            onConfirm = {
+                showRestore = false
+                doRestore(selEntries)
+            }
+        )
     }
 
     if (showDelete) {

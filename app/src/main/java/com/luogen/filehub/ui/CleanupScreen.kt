@@ -48,6 +48,7 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
     var prog by remember { mutableStateOf<Prog?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var refresh by remember { mutableStateOf(0) }
+    var manualRefresh by remember { mutableStateOf(false) }
     var showUninstall by remember { mutableStateOf<FileItem?>(null) }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = AppState.scrollOf("cleanup"))
     LaunchedEffect(listState) {
@@ -55,7 +56,8 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
     }
 
     LaunchedEffect(refresh, AppState.cleanDirty) {
-        val silent = AppState.cleanSizes != null
+        val manual = manualRefresh
+        val silent = AppState.cleanSizes != null && !manual
         if (!silent) loading = true
         try {
         withContext(Dispatchers.IO) {
@@ -68,7 +70,6 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
             sizes[Cat.ARCHIVE] = repo.archives().sumOf { it.size }
             sizes[Cat.APP] = repo.apkFiles().sumOf { it.size }
             sizes[Cat.TRASH] = TrashStore.totalSize(ctx)
-            sizes[Cat.VAULT] = VaultStore.totalSize(ctx)
 
             val junkList = ArrayList<JunkItem>()
             val dl = File(android.os.Environment.getExternalStorageDirectory(), "Download")
@@ -113,10 +114,17 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                 apps = appList
             }
         }
+        } catch (c: kotlinx.coroutines.CancellationException) {
+            // 刷新/切换页面导致的取消，不算错误，也不弹提示
+            throw c
         } catch (t: Throwable) {
             toast = "统计部分失败：${t.message ?: t.javaClass.simpleName}"
         } finally {
             loading = false
+            if (manualRefresh) {
+                manualRefresh = false
+                toast = "已刷新：缓存与占用统计已更新"
+            }
         }
     }
 
@@ -131,7 +139,7 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                     }
                 },
                 navigationIcon = { IconButton(onClick = { nav.pop() }) { Icon(Icons.Filled.ArrowBack, null, tint = TextMain) } },
-                actions = { IconButton(onClick = { refresh++ }) { Icon(Icons.Filled.Refresh, null, tint = TextMain) } },
+                actions = { IconButton(onClick = { manualRefresh = true; refresh++ }) { Icon(Icons.Filled.Refresh, null, tint = TextMain) } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = BgDeep)
             )
         },
@@ -160,7 +168,6 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                                     storage = try { repo.storage() } catch (_: Throwable) { storage }
                                     catSizes = catSizes.toMutableMap().apply {
                                         this[Cat.TRASH] = TrashStore.totalSize(ctx)
-                                        this[Cat.VAULT] = VaultStore.totalSize(ctx)
                                     }
                                     toast = "已清理 $ok 项，存储空间已更新"
                                     selected = emptySet()
@@ -198,8 +205,9 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                     }
 
                     item { SectionTitle("各类文件占用") }
-                    items(count = catSizes.size) { idx ->
-                        val entry = catSizes.entries.elementAt(idx)
+                    val shownSizes = catSizes.filterKeys { it != Cat.VAULT }
+                    items(count = shownSizes.size) { idx ->
+                        val entry = shownSizes.entries.elementAt(idx)
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable {

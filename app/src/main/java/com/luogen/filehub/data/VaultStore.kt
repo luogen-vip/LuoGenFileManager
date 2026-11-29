@@ -14,6 +14,11 @@ object VaultStore {
     fun dir(ctx: Context): File {
         val d = File(ctx.getExternalFilesDir(null), ".vault")
         if (!d.exists()) d.mkdirs()
+        // 防止系统媒体库/相册索引到这里的加密文件
+        try {
+            val nm = File(d, ".nomedia")
+            if (!nm.exists()) nm.writeText("")
+        } catch (_: Throwable) {}
         return d
     }
 
@@ -91,6 +96,24 @@ object VaultStore {
         val src = File(dir(ctx), entry.id)
         if (!src.exists()) return false
         return Crypto.decryptFile(src, dest, key)
+    }
+
+    /** 解密还原：能回原目录就回原目录，否则放 Download；成功后从保险箱移除 */
+    fun restore(ctx: Context, entry: Entry, key: SecretKey): String? {
+        val src = File(dir(ctx), entry.id)
+        if (!src.exists()) return "加密文件缺失"
+        val orig = entry.orig.takeIf { it.isNotEmpty() }?.let { File(it) }
+        val base = orig?.parentFile?.takeIf { it.exists() && it.isDirectory }
+            ?: File(android.os.Environment.getExternalStorageDirectory(), "Download").takeIf { it.exists() }
+            ?: android.os.Environment.getExternalStorageDirectory()
+        val out = FileOps.uniqueTarget(base, entry.name)
+        val ok = Crypto.decryptFile(src, out, key)
+        if (!ok) {
+            try { out.delete() } catch (_: Throwable) {}
+            return "还原失败（文件损坏或密钥不匹配）"
+        }
+        delete(ctx, entry)
+        return null
     }
 
     fun delete(ctx: Context, entry: Entry) {

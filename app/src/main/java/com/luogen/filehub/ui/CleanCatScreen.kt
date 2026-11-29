@@ -51,7 +51,8 @@ fun CleanCatScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             try {
                 when (cat) {
                     Cat.TRASH -> TrashStore.list(ctx).map { it.toItem(ctx) }
-                    Cat.VAULT -> VaultStore.list(ctx).map { it.toItem(ctx) }
+                    // 保险箱内容属于私密数据，不在「清理与存储」里展示，只能从保险箱入口解锁后查看
+                    Cat.VAULT -> emptyList()
                     Cat.APP -> repo.installedApps()
                     else -> repo.load(cat)
                 }.sortedByDescending { it.size }
