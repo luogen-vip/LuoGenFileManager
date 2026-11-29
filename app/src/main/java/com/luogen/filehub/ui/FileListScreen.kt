@@ -75,6 +75,15 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var sortMode by remember { mutableStateOf(Prefs.sortMode()) }
     var asc by remember { mutableStateOf(Prefs.sortAsc()) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 搜索词一改（比如贴了新路径），上一次的勾选必须清掉，不能带到新结果上；
+    // 只是点进去看文件再返回、搜索词没变时，勾选照旧保留
+    var lastQuery by remember { mutableStateOf(query) }
+    LaunchedEffect(query) {
+        if (query != lastQuery) {
+            lastQuery = query
+            selected = emptySet()
+        }
+    }
     var force by remember { mutableStateOf(0) }
     var gridMode by remember(cat) { mutableStateOf(AppState.catGrid(cat)) }
     var sortExpanded by remember { mutableStateOf(false) }
