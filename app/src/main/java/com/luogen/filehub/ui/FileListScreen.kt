@@ -287,7 +287,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     Scaffold(
         containerColor = BgDeep,
         floatingActionButton = {
-            val atTop = listState.firstVisibleItemIndex <= 4 && gridState.firstVisibleItemIndex <= 4
+            // 只看当前正在用的那个列表：网格/列表切换、进文件再返回都不会残留“已经到顶”的旧状态
+            val curIndex = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+            val curOffset = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
+            val atTop = curIndex == 0 && curOffset < 600
             if (!atTop) {
                 SmallFloatingActionButton(
                     onClick = {

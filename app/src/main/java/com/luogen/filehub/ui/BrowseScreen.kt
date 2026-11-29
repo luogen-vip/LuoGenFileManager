@@ -316,7 +316,7 @@ fun BrowseScreen(
         },
         floatingActionButton = {
             Column {
-                if (listState.firstVisibleItemIndex > 5) {
+                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 600) {
                     SmallFloatingActionButton(
                         onClick = { scope.launch { listState.animateScrollToItem(0) } },
                         containerColor = SurfaceDark, contentColor = BrandBlue
