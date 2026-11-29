@@ -131,48 +131,10 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
 
     LaunchedEffect(selectMode) { if (selectMode) player.pause() }
 
-    if (selectMode) {
-        MediaSelectScreen(
-            paths = pages.toList(),
-            initial = pages.getOrNull(index.coerceIn(0, pages.size - 1)),
-            onExit = { selectMode = false },
-            onRemoved = { gone ->
-                val keep = index.coerceIn(0, pages.size - 1)
-                val nowPos = pages.getOrNull(keep)
-                pages.removeAll { it in gone }
-                selectMode = false
-                if (pages.isEmpty()) nav.pop() else {
-                    val nx = if (nowPos != null) pages.indexOf(nowPos) else -1
-                    load(if (nx >= 0) nx else keep.coerceIn(0, pages.size - 1))
-                    toast = "已移入回收站"
-                }
-            }
-        )
-        return
-    }
-
     Box(
         Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(index, pages.size) { detectTapGestures { chrome = !chrome } }
-            .onSizeChanged { boxH = it.height }
-            .pointerInput(index, pages.size, boxH) {
-                var total = 0f
-                var allow = false
-                detectHorizontalDragGestures(
-                    // 只有从画面中上部开始滑才切上一个/下一个；在进度条、按钮那一片滑动不算
-                    onDragStart = { off -> allow = boxH > 0 && off.y < boxH * 0.55f },
-                    onDragEnd = {
-                        if (allow && abs(total) > 120f) {
-                            if (total < 0) load(index + 1) else load(index - 1)
-                        }
-                        total = 0f
-                        allow = false
-                    },
-                    onHorizontalDrag = { _, dragAmount -> if (allow) total += dragAmount }
-                )
-            }
     ) {
         AndroidView(
             factory = { c ->
@@ -183,6 +145,31 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             },
             modifier = Modifier.fillMaxSize(),
             update = { it.player = player }
+        )
+
+        // 透明手势层：专门接「轻点显示/隐藏按钮」和「左右滑切上一个/下一个」，
+        // 播放器视图自己会吃掉触摸事件，隔一层才稳定
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { boxH = it.height }
+                .pointerInput(index, pages.size) { detectTapGestures { chrome = !chrome } }
+                .pointerInput(index, pages.size, boxH) {
+                    var total = 0f
+                    var allow = false
+                    detectHorizontalDragGestures(
+                        // 只有从画面中上部开始滑才切换视频；在进度条/按钮那一片不算
+                        onDragStart = { off -> allow = boxH > 0 && off.y < boxH * 0.55f },
+                        onDragEnd = {
+                            if (allow && abs(total) > 90f) {
+                                if (total < 0) load(index + 1) else load(index - 1)
+                            }
+                            total = 0f
+                            allow = false
+                        },
+                        onHorizontalDrag = { _, dragAmount -> if (allow) total += dragAmount }
+                    )
+                }
         )
 
         if (chrome) {
@@ -292,6 +279,26 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                     MiniAction("详情", Icons.Filled.Info) { infoFor = p }
                 }
             }
+        }
+
+        // 选择页盖在最上面，播放器保持挂载，返回时不会黑屏
+        if (selectMode) {
+            MediaSelectScreen(
+                paths = pages.toList(),
+                initial = pages.getOrNull(index.coerceIn(0, pages.size - 1)),
+                onExit = { selectMode = false },
+                onRemoved = { gone, msg ->
+                    val keep = index.coerceIn(0, pages.size - 1)
+                    val nowPos = pages.getOrNull(keep)
+                    pages.removeAll { it in gone }
+                    selectMode = false
+                    if (pages.isEmpty()) nav.pop() else {
+                        val nx = if (nowPos != null) pages.indexOf(nowPos) else -1
+                        load(if (nx >= 0) nx else keep.coerceIn(0, pages.size - 1))
+                        if (msg.isNotEmpty()) toast = msg
+                    }
+                }
+            )
         }
     }
 

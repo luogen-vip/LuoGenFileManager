@@ -179,8 +179,27 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                         }
                     }
                 }
+                ViewerAction("多选", Icons.Filled.Checklist) { selectMode = true }
                 ViewerAction("详情", Icons.Filled.Info) { infoFor = cur }
             }
+        }
+
+        // 长按进来的勾选页：盖在最上面，pager 保持挂载，退出时不重新加载
+        if (selectMode) {
+            MediaSelectScreen(
+                paths = pages.toList(),
+                initial = pages.getOrNull(pagerState.currentPage.coerceIn(0, pages.size - 1)),
+                onExit = { selectMode = false },
+                onRemoved = { gone, msg ->
+                    pages.removeAll { it in gone }
+                    selectMode = false
+                    if (pages.isEmpty()) nav.pop() else {
+                        val nx = pagerState.currentPage.coerceIn(0, pages.size - 1)
+                        scope.launch { try { pagerState.scrollToPage(nx) } catch (_: Throwable) {} }
+                        if (msg.isNotEmpty()) toast = msg
+                    }
+                }
+            )
         }
     }
 
@@ -280,25 +299,18 @@ private fun ImagePage(
         Modifier
             .fillMaxSize()
             .onSizeChanged { size = it }
+            // 轻点=显示/隐藏按钮；按住 2.5 秒不动=进入多选（一滑动就被翻页手势取消，不会误触）
             .pointerInput(path) {
-                detectTapGestures(onTap = { onTap() })
-            }
-            // 按住 2.5 秒且手指不动 = 进入多选；手指一移动就当作左右翻页，不误触
-            .pointerInput(path) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    var moved = false
-                    val ended = withTimeoutOrNull(2500L) {
-                        while (true) {
-                            val ev = awaitPointerEvent()
-                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                            if ((ch.position - down.position).getDistance() > 24f) { moved = true; break }
-                            if (!ch.pressed) break
+                detectTapGestures(
+                    onTap = { onTap() },
+                    onPress = {
+                        val released = withTimeoutOrNull(2500L) { tryAwaitRelease() }
+                        if (released == null) {
+                            onLongPress()
+                            try { tryAwaitRelease() } catch (_: Throwable) {}
                         }
-                        true
                     }
-                    if (ended == null && !moved) onLongPress()
-                }
+                )
             }
             .pointerInput(path, size) {
                 // 只有双指、或者已经放大时才接管手势；没放大时单指左右滑必须交给翻页
