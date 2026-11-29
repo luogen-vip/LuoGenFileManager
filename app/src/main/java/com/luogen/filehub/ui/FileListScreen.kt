@@ -235,8 +235,9 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         }
     }
 
-    // 路径结果用独立的滚动位置，避免把分类列表的位置带乱
-    val listKey = if (pathHit != null) "pathres:${cat.name}:${query.trim()}" else "$cacheKey:list"
+    // 只要在搜索（关键词或路径），列表就用一套独立的滚动位置；
+    // 搜索框清空后回到分类列表那套位置，原来滑到哪就还在哪
+    val listKey = if (query.isNotBlank()) "search:$cacheKey:list" else "$cacheKey:list"
     val listState: LazyListState = remember(listKey) {
         LazyListState(AppState.scrollOf(listKey), AppState.scrollOffsetOf(listKey))
     }

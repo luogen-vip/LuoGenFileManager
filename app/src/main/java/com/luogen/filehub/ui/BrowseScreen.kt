@@ -122,7 +122,8 @@ fun BrowseScreen(
         pathMode = hit != null
     }
     // 每个文件夹一个独立滚动状态，进入新目录不会带着上个目录的位置跳一下
-    val scrollKey = if (pathMode) "browse:path:${query.trim()}" else "browse:" + current.absolutePath
+    val scrollKey = if (query.isNotBlank()) "browse:search:" + current.absolutePath
+    else "browse:" + current.absolutePath
     val listState = remember(scrollKey) {
         androidx.compose.foundation.lazy.LazyListState(
             AppState.scrollOf(scrollKey),
