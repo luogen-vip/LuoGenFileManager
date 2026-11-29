@@ -150,12 +150,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     }
 
     val selItems = remember(selected, items) { items.filter { selected.contains(it.key) } }
-    // 当前正在播放的那一首（音频列表里高亮它，切歌时跟着变）
-    val playingPath = AudioHub.playlist.getOrNull(AudioHub.index)
-    val audioPlaying = AudioHub.playing
-    fun audioStateOf(item: FileItem): Int =
-        if (cat == Cat.AUDIO && !playingPath.isNullOrEmpty() && item.path == playingPath)
-            (if (audioPlaying) 1 else 2) else 0
+
     val isAppInstalled = cat == Cat.APP && appTab == 0
 
     fun runOp(title: String, block: suspend (prog: (Float, String) -> Unit) -> String) {
@@ -530,7 +525,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     GridCell(
                                         item = it0,
                                         badge = if (it0.key == newestKey) newestBadge else null,
-                                        audioState = audioStateOf(it0),
+                                        audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                         selected = selected.contains(it0.key),
                                         selectionMode = selected.isNotEmpty(),
                                         onOpen = { openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
@@ -545,7 +540,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                 GridCell(
                                     item = it0,
                                     badge = if (it0.key == newestKey) newestBadge else null,
-                                    audioState = audioStateOf(it0),
+                                    audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                     selected = selected.contains(it0.key),
                                     selectionMode = selected.isNotEmpty(),
                                     onOpen = { openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
@@ -566,6 +561,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     ListCell(
                                         ctx = ctx, nav = nav, item = it0, siblings = display, cat = cat, appTab = appTab,
                                         badge = if (it0.key == newestKey) newestBadge else null,
+                                        audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                         selected = selected.contains(it0.key),
                                         selectionMode = selected.isNotEmpty(),
                                         onToggle = { toggleSel(selected, it0.key) { selected = it } },
@@ -584,6 +580,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                 ListCell(
                                     ctx = ctx, nav = nav, item = it0, siblings = display, cat = cat, appTab = appTab,
                                     badge = if (it0.key == newestKey) newestBadge else null,
+                                    audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                     selected = selected.contains(it0.key),
                                     selectionMode = selected.isNotEmpty(),
                                     onToggle = { toggleSel(selected, it0.key) { selected = it } },
@@ -831,6 +828,16 @@ private fun emptyText(cat: Cat): String = when (cat) {
     Cat.DOWNLOAD -> "最近没有下载记录"
     Cat.TRASH -> "回收站是空的"
     else -> "这里还没有内容"
+}
+
+/**
+ * 这一行是不是当前在放的那一首：1=正在播放 2=暂停但停在这一首 0=不是。
+ * 注意必须在每一行自己的组合里调用（读的是播放器的可变状态），这样切歌时那一行才会立刻重画。
+ */
+internal fun audioStateFor(path: String): Int {
+    val cur = AudioHub.playlist.getOrNull(AudioHub.index) ?: return 0
+    if (cur != path) return 0
+    return if (AudioHub.playing) 1 else 2
 }
 
 internal fun toggleSel(current: Set<String>, key: String, setter: (Set<String>) -> Unit) {
