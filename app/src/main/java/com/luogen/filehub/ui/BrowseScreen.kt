@@ -644,7 +644,6 @@ fun BrowseScreen(
         CompressDialog(
             items = list,
             startDir = current.absolutePath,
-            volumes = volumes,
             onDismiss = { compressItems = null },
             onFinished = { msg ->
                 compressItems = null

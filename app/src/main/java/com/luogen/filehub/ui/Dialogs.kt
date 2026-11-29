@@ -148,9 +148,12 @@ fun DestPickerDialog(
     var newName by remember { mutableStateOf("") }
 
     LaunchedEffect(current) {
-        dirs = (current.listFiles() ?: emptyArray())
-            .filter { it.isDirectory && !it.name.startsWith(".") }
-            .sortedBy { it.name.lowercase() }
+        // 目录列表放后台读，避免弹窗卡一下
+        dirs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            (current.listFiles() ?: emptyArray())
+                .filter { it.isDirectory && !it.name.startsWith(".") }
+                .sortedBy { it.name.lowercase() }
+        }
     }
 
     AlertDialog(
