@@ -67,9 +67,11 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
         return
     }
     val scope = rememberCoroutineScope()
+    // 用可观察列表：重命名后标题、详情、大小立刻跟着变，不用退出重进
+    val pages = remember { mutableStateListOf<String>().apply { addAll(paths) } }
     val pagerState = rememberPagerState(
-        initialPage = start.coerceIn(0, paths.size - 1),
-        pageCount = { paths.size }
+        initialPage = start.coerceIn(0, pages.size - 1),
+        pageCount = { pages.size }
     )
     var chrome by remember { mutableStateOf(true) }
     var infoFor by remember { mutableStateOf<String?>(null) }
@@ -78,7 +80,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
     var zoomed by remember { mutableStateOf(false) }
     LaunchedEffect(pagerState.currentPage) { zoomed = false }
 
-    val cur = paths[pagerState.currentPage]
+    val cur = pages[pagerState.currentPage]
     fun itemOf(p: String) = FileItem(path = p, name = File(p).name, size = File(p).length(), mime = TypeDetect.mimeOf(p))
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -88,11 +90,11 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
             userScrollEnabled = !zoomed
         ) { page ->
             ImagePage(
-                path = paths[page],
+                path = pages[page],
                 onTap = { chrome = !chrome },
                 onZoomChange = { zoomed = it },
                 onEdgeNext = {
-                    if (pagerState.currentPage < paths.size - 1) {
+                    if (pagerState.currentPage < pages.size - 1) {
                         zoomed = false
                         scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                     }
@@ -118,7 +120,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
                 IconButton(onClick = { nav.pop() }) { Icon(Icons.Filled.ArrowBack, null, tint = Color.White) }
                 Column(Modifier.weight(1f)) {
                     Text(File(cur).name, color = Color.White, fontSize = 14.sp, maxLines = 1)
-                    Text("${pagerState.currentPage + 1} / ${paths.size}", color = Color(0xCCFFFFFF), fontSize = 11.sp)
+                    Text("${pagerState.currentPage + 1} / ${pages.size}", color = Color(0xCCFFFFFF), fontSize = 11.sp)
                 }
                 IconButton(onClick = { infoFor = cur }) { Icon(Icons.Filled.Info, null, tint = Color.White) }
                 IconButton(onClick = { FileOps.share(ctx, listOf(itemOf(cur))) }) {
@@ -184,7 +186,18 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
             onDismiss = { renameFor = null },
             onConfirm = { newName ->
                 renameFor = null
-                toast = FileOps.rename(itemOf(p), newName) ?: "已重命名（返回列表后刷新可见）"
+                val err = FileOps.rename(itemOf(p), newName)
+                if (err == null) {
+                    val dir = File(p).parentFile
+                    val target = dir?.let { File(it, newName.trim()) }
+                    val np = if (target != null && target.exists()) target.absolutePath else p
+                    val i = pages.indexOf(p)
+                    if (i >= 0) pages[i] = np
+                    com.luogen.filehub.ui.AppState.markDataChanged()
+                    toast = "已重命名为「${File(np).name}」"
+                } else {
+                    toast = err
+                }
             }
         )
     }
