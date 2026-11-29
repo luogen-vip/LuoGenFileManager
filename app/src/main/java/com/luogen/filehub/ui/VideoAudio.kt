@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +76,8 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
     var toast by remember { mutableStateOf<String?>(null) }
     var infoFor by remember { mutableStateOf<String?>(null) }
     var renameFor by remember { mutableStateOf<String?>(null) }
+    var selectMode by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
     val player = remember { ExoPlayer.Builder(ctx).build() }
 
@@ -122,10 +125,21 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
                     emptyList<String>()
                 }
             }
-            if (sibs.size > 1) {
-                val at = sibs.indexOf(only).coerceAtLeast(0)
+            var list = sibs
+            if (list.size <= 1) {
+                val all = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    try {
+                        com.luogen.filehub.data.FileRepo(ctx).videos().map { it.path }.filter { File(it).exists() }
+                    } catch (_: Throwable) {
+                        emptyList<String>()
+                    }
+                }
+                if (all.size > 1) list = all
+            }
+            if (list.size > 1) {
+                val at = list.indexOf(only).coerceAtLeast(0)
                 pages.clear()
-                pages.addAll(sibs)
+                pages.addAll(list)
                 load(at)
             }
         }
@@ -137,6 +151,26 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
             duration = player.duration.coerceAtLeast(0)
             delay(400)
         }
+    }
+
+    if (selectMode) {
+        MediaSelectScreen(
+            paths = pages.toList(),
+            initial = pages.getOrNull(index.coerceIn(0, pages.size - 1)),
+            onExit = { selectMode = false },
+            onRemoved = { gone ->
+                val keep = index.coerceIn(0, pages.size - 1)
+                val nowPos = pages.getOrNull(keep)
+                pages.removeAll { it in gone }
+                selectMode = false
+                if (pages.isEmpty()) nav.pop() else {
+                    val nx = if (nowPos != null) pages.indexOf(nowPos) else -1
+                    load(if (nx >= 0) nx else keep.coerceIn(0, pages.size - 1))
+                    toast = "已移入回收站"
+                }
+            }
+        )
+        return
     }
 
     Box(
@@ -229,6 +263,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
                         }
                     }
                 }
+                ViewerAction("多选", Icons.Filled.Checklist) { selectMode = true }
                 ViewerAction("详情", Icons.Filled.Info) { infoFor = p }
             }
         }

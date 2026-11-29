@@ -7,6 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -55,6 +56,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -78,6 +80,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
     var toast by remember { mutableStateOf<String?>(null) }
     var renameFor by remember { mutableStateOf<String?>(null) }
     var zoomed by remember { mutableStateOf(false) }
+    var selectMode by remember { mutableStateOf(false) }
 
     // 进程被杀后恢复：路由里只留了一张图，这里按同目录同类型补回整组，恢复左右滑动
     LaunchedEffect(Unit) {
@@ -93,14 +96,44 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
                     emptyList<String>()
                 }
             }
-            if (sibs.size > 1) {
-                val at = sibs.indexOf(only).coerceAtLeast(0)
+            var list = sibs
+            // 目录里就一张（比如从“全部图片”分类点进来的），退回全机图片列表，保证还能左右滑
+            if (list.size <= 1) {
+                val all = withContext(Dispatchers.IO) {
+                    try {
+                        com.luogen.filehub.data.FileRepo(ctx).images().map { it.path }.filter { File(it).exists() }
+                    } catch (_: Throwable) {
+                        emptyList<String>()
+                    }
+                }
+                if (all.size > 1) list = all
+            }
+            if (list.size > 1) {
+                val at = list.indexOf(only).coerceAtLeast(0)
                 pages.clear()
-                pages.addAll(sibs)
+                pages.addAll(list)
                 try { pagerState.scrollToPage(at) } catch (_: Throwable) {}
             }
         }
     }
+    if (selectMode) {
+        MediaSelectScreen(
+            paths = pages.toList(),
+            initial = pages.getOrNull(pagerState.currentPage.coerceIn(0, pages.size - 1)),
+            onExit = { selectMode = false },
+            onRemoved = { gone ->
+                pages.removeAll { it in gone }
+                selectMode = false
+                if (pages.isEmpty()) nav.pop() else {
+                    val nx = pagerState.currentPage.coerceIn(0, pages.size - 1)
+                    scope.launch { try { pagerState.scrollToPage(nx) } catch (_: Throwable) {} }
+                    toast = "已移入回收站"
+                }
+            }
+        )
+        return
+    }
+
     LaunchedEffect(pagerState.currentPage) { zoomed = false }
 
     val cur = pages[pagerState.currentPage]
@@ -115,6 +148,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
             ImagePage(
                 path = pages[page],
                 onTap = { chrome = !chrome },
+                onLongPress = { selectMode = true },
                 onZoomChange = { zoomed = it },
                 onEdgeNext = {
                     if (pagerState.currentPage < pages.size - 1) {
@@ -269,6 +303,7 @@ internal fun ViewerAction(label: String, icon: ImageVector, onClick: () -> Unit)
 private fun ImagePage(
     path: String,
     onTap: () -> Unit,
+    onLongPress: () -> Unit = {},
     onZoomChange: (Boolean) -> Unit,
     onEdgeNext: () -> Unit,
     onEdgePrev: () -> Unit
@@ -292,6 +327,23 @@ private fun ImagePage(
             .onSizeChanged { size = it }
             .pointerInput(path) {
                 detectTapGestures(onTap = { onTap() })
+            }
+            // 按住 2.5 秒且手指不动 = 进入多选；手指一移动就当作左右翻页，不误触
+            .pointerInput(path) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var moved = false
+                    val ended = withTimeoutOrNull(2500L) {
+                        while (true) {
+                            val ev = awaitPointerEvent()
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if ((ch.position - down.position).getDistance() > 24f) { moved = true; break }
+                            if (!ch.pressed) break
+                        }
+                        true
+                    }
+                    if (ended == null && !moved) onLongPress()
+                }
             }
             .pointerInput(path, size) {
                 // 只有双指、或者已经放大时才接管手势；没放大时单指左右滑必须交给翻页
