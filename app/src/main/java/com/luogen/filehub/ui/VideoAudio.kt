@@ -65,7 +65,9 @@ import kotlin.math.abs
 fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
     val ctx = LocalContext.current
     if (paths.isEmpty()) return
-    var index by remember { mutableStateOf(start.coerceIn(0, paths.size - 1)) }
+    // 可观察列表：重命名后标题、详情立即更新
+    val pages = remember { mutableStateListOf<String>().apply { addAll(paths) } }
+    var index by remember { mutableStateOf(start.coerceIn(0, pages.size - 1)) }
     var chrome by remember { mutableStateOf(true) }
     var duration by remember { mutableStateOf(0L) }
     var position by remember { mutableStateOf(0L) }
@@ -97,9 +99,9 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
     }
 
     fun load(i: Int) {
-        if (i !in paths.indices) return
+        if (i !in pages.indices) return
         index = i
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(paths[i]))))
+        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(pages[i]))))
         player.prepare()
         player.playWhenReady = true
     }
@@ -118,7 +120,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
         Modifier
             .fillMaxSize()
             .background(Color.Black)
-            .pointerInput(index, paths.size) {
+            .pointerInput(index, pages.size) {
                 var total = 0f
                 detectHorizontalDragGestures(
                     onDragEnd = {
@@ -155,14 +157,14 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
             ) {
                 IconButton(onClick = { nav.pop() }) { Icon(Icons.Filled.ArrowBack, null, tint = Color.White) }
                 Column(Modifier.weight(1f)) {
-                    Text(File(paths[index]).name, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${index + 1} / ${paths.size}", color = Color(0xCCFFFFFF), fontSize = 11.sp)
+                    Text(File(pages[index]).name, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${index + 1} / ${pages.size}", color = Color(0xCCFFFFFF), fontSize = 11.sp)
                 }
                 IconButton(onClick = { load(index - 1) }, enabled = index > 0) {
                     Icon(Icons.Filled.SkipPrevious, null, tint = if (index > 0) Color.White else Color(0x55FFFFFF))
                 }
-                IconButton(onClick = { load(index + 1) }, enabled = index < paths.size - 1) {
-                    Icon(Icons.Filled.SkipNext, null, tint = if (index < paths.size - 1) Color.White else Color(0x55FFFFFF))
+                IconButton(onClick = { load(index + 1) }, enabled = index < pages.size - 1) {
+                    Icon(Icons.Filled.SkipNext, null, tint = if (index < pages.size - 1) Color.White else Color(0x55FFFFFF))
                 }
             }
 
@@ -174,7 +176,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
                     .align(Alignment.BottomCenter),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                val p = paths[index]
+                val p = pages[index]
                 val fi = FileItem(path = p, name = File(p).name, size = File(p).length(), mime = TypeDetect.mimeOf(p))
                 ViewerAction("分享", Icons.Filled.Share) { FileOps.share(ctx, listOf(fi)) }
                 ViewerAction(
@@ -221,7 +223,28 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
             onDismiss = { renameFor = null },
             onConfirm = { newName ->
                 renameFor = null
-                toast = FileOps.rename(FileItem(path = p, name = File(p).name, size = File(p).length(), mime = TypeDetect.mimeOf(p)), newName) ?: "已重命名"
+                val err = FileOps.rename(
+                    FileItem(path = p, name = File(p).name, size = File(p).length(), mime = TypeDetect.mimeOf(p)),
+                    newName
+                )
+                if (err == null) {
+                    val dir = File(p).parentFile
+                    val target = dir?.let { File(it, newName.trim()) }
+                    val np = if (target != null && target.exists()) target.absolutePath else p
+                    val keep = try { player.currentPosition } catch (_: Throwable) { 0L }
+                    if (index in pages.indices) pages[index] = np
+                    try {
+                        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(np))))
+                        player.prepare()
+                        player.seekTo(keep)
+                        player.playWhenReady = true
+                    } catch (_: Throwable) {
+                    }
+                    AppState.markDataChanged()
+                    toast = "已重命名为「${File(np).name}」"
+                } else {
+                    toast = err
+                }
             }
         )
     }
