@@ -70,9 +70,13 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     }
     val scope = rememberCoroutineScope()
     // 用可观察列表：重命名后标题、详情、大小立刻跟着变，不用退出重进
-    val pages = remember { mutableStateListOf<String>().apply { addAll(paths) } }
+    // 恢复时先把整组列表算好再建 pager：内容和左上角第几张一定对得上
+    val boot = remember {
+        if (paths.size > 1) paths to start else restoreImageGroup(ctx, paths.first(), listScope)
+    }
+    val pages = remember { mutableStateListOf<String>().apply { addAll(boot.first) } }
     val pagerState = rememberPagerState(
-        initialPage = start.coerceIn(0, pages.size - 1),
+        initialPage = boot.second.coerceIn(0, pages.size - 1),
         pageCount = { pages.size }
     )
     var chrome by remember { mutableStateOf(true) }
@@ -81,59 +85,6 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     var renameFor by remember { mutableStateOf<String?>(null) }
     var zoomed by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
-
-    // 进程被杀后恢复：路由里只留了一张图，这里按“当初是从哪进来的”补回整组，并跳回最后看的那张
-    LaunchedEffect(Unit) {
-        if (pages.size <= 1) {
-            val only = pages.firstOrNull() ?: return@LaunchedEffect
-            val f = File(only)
-            val want = Prefs.lastViewer("image")
-            val sibs = withContext(Dispatchers.IO) {
-                try {
-                    val cat = TypeDetect.catOf(f.name, TypeDetect.mimeOf(f.name))
-                    f.parentFile?.listFiles()?.filter { it.isFile && TypeDetect.catOf(it.name, TypeDetect.mimeOf(it.name)) == cat }
-                        ?.sortedBy { it.name.lowercase() }?.map { it.absolutePath } ?: emptyList()
-                } catch (_: Throwable) {
-                    emptyList<String>()
-                }
-            }
-            var list = sibs
-            if (listScope == "cat") {
-                // 从「图片」分类点进来的：恢复全机图片，而不是只看这个文件夹里的那几张
-                val all = withContext(Dispatchers.IO) {
-                    try {
-                        com.luogen.filehub.data.FileRepo(ctx).images().map { it.path }.filter { File(it).exists() }
-                    } catch (_: Throwable) {
-                        emptyList<String>()
-                    }
-                }
-                if (all.size > 1) list = all
-            }
-            if (list.size > 1) {
-                val at = (if (want != null) list.indexOf(want) else -1).let { if (it >= 0) it else list.indexOf(only).coerceAtLeast(0) }
-                pages.clear()
-                pages.addAll(list)
-                try { pagerState.scrollToPage(at) } catch (_: Throwable) {}
-            }
-        }
-    }
-    if (selectMode) {
-        MediaSelectScreen(
-            paths = pages.toList(),
-            initial = pages.getOrNull(pagerState.currentPage.coerceIn(0, pages.size - 1)),
-            onExit = { selectMode = false },
-            onRemoved = { gone ->
-                pages.removeAll { it in gone }
-                selectMode = false
-                if (pages.isEmpty()) nav.pop() else {
-                    val nx = pagerState.currentPage.coerceIn(0, pages.size - 1)
-                    scope.launch { try { pagerState.scrollToPage(nx) } catch (_: Throwable) {} }
-                    toast = "已移入回收站"
-                }
-            }
-        )
-        return
-    }
 
     LaunchedEffect(pagerState.currentPage) {
         zoomed = false
@@ -605,4 +556,29 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             }
         }
     }
+}
+
+/** 进程被杀后重建图片列表：分类进的=全机图片，文件夹进的=该文件夹；并定位到最后看的那一张 */
+private fun restoreImageGroup(ctx: android.content.Context, only: String, scope: String): Pair<List<String>, Int> {
+    val f = File(only)
+    val sibs = try {
+        val cat = TypeDetect.catOf(f.name, TypeDetect.mimeOf(f.name))
+        f.parentFile?.listFiles()?.filter { it.isFile && TypeDetect.catOf(it.name, TypeDetect.mimeOf(it.name)) == cat }
+            ?.sortedBy { it.name.lowercase() }?.map { it.absolutePath } ?: emptyList()
+    } catch (_: Throwable) {
+        emptyList<String>()
+    }
+    var list = sibs
+    if (scope == "cat") {
+        val all = try {
+            com.luogen.filehub.data.FileRepo(ctx).images().map { it.path }.filter { File(it).exists() }
+        } catch (_: Throwable) {
+            emptyList<String>()
+        }
+        if (all.size > 1) list = all
+    }
+    if (list.isEmpty()) list = listOf(only)
+    val want = Prefs.lastViewer("image")
+    val idx = (if (want != null) list.indexOf(want) else -1).let { if (it >= 0) it else list.indexOf(only) }.coerceAtLeast(0)
+    return list to idx
 }

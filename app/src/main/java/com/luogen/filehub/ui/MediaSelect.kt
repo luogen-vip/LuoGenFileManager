@@ -31,6 +31,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,9 +73,13 @@ fun MediaSelectScreen(
     var showCopy by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
-    val startDir = remember { paths.firstOrNull()?.let { File(it).parentFile?.absolutePath }
-        ?: android.os.Environment.getExternalStorageDirectory().absolutePath }
-    val vols = remember { try { com.luogen.filehub.data.FileRepo(ctx).volumes() } catch (_: Throwable) { emptyList() } }
+    // 复制/移动一律从「内部存储第一层」开始选，和文件管理首页一致
+    val rootDir = remember { android.os.Environment.getExternalStorageDirectory().absolutePath }
+    // 卷列表放到后台取，避免进选择页那一下卡顿
+    var vols by remember { mutableStateOf(emptyList<com.luogen.filehub.model.VolumeInfo>()) }
+    LaunchedEffect(Unit) {
+        vols = withContext(Dispatchers.IO) { try { com.luogen.filehub.data.FileRepo(ctx).volumes() } catch (_: Throwable) { emptyList() } }
+    }
 
     fun itemOf(p: String) = FileItem(path = p, name = File(p).name, size = File(p).length(), mime = TypeDetect.mimeOf(p))
 
@@ -176,8 +181,9 @@ fun MediaSelectScreen(
 
             if (showCopy) DestPickerDialog(
                 title = "复制到这",
-                startDir = startDir,
+                startDir = rootDir,
                 volumes = vols,
+                rootLimit = rootDir,
                 onDismiss = { showCopy = false },
                 onPick = { dest ->
                     showCopy = false
@@ -194,8 +200,9 @@ fun MediaSelectScreen(
 
             if (showMove) DestPickerDialog(
                 title = "移动到这",
-                startDir = startDir,
+                startDir = rootDir,
                 volumes = vols,
+                rootLimit = rootDir,
                 onDismiss = { showMove = false },
                 onPick = { dest ->
                     showMove = false
