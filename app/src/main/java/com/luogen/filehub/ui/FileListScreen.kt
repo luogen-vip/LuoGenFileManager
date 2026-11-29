@@ -108,8 +108,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var showMove by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
-    var showCompress by remember { mutableStateOf(false) }
-    var compressFormat by remember { mutableStateOf<String?>(null) }
+    var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var archiveChoice by remember { mutableStateOf<FileItem?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var showRestoreDefaultConfirm by remember { mutableStateOf(false) }
 
@@ -520,9 +520,13 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             force++
                             selected = emptySet()
                         },
-                        ActionSpec(if (cat == Cat.ARCHIVE) "解压" else "压缩", Icons.Filled.FolderZip) {
-                            if (cat == Cat.ARCHIVE && selItems.size == 1) nav.push(Screen.ArchiveView(selItems[0].path))
-                            else showCompress = true
+                        ActionSpec(
+                            if (cat == Cat.ARCHIVE && selItems.size == 1) "解压 / 压缩" else "压缩",
+                            Icons.Filled.FolderZip
+                        ) {
+                            // 只选了一个压缩包：既可能想看内容，也可能想再压一层；选多个（哪怕都是压缩包）就是压缩
+                            if (cat == Cat.ARCHIVE && selItems.size == 1) archiveChoice = selItems[0]
+                            else compressItems = selItems
                         },
                         ActionSpec("恢复默认名", Icons.Filled.SettingsBackupRestore) { showRestoreDefaultConfirm = true },
                         ActionSpec("详情", Icons.Filled.Info) {
@@ -792,43 +796,41 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         )
     }
 
-    if (showCompress) {
-        SelectDialog(
-            title = "压缩 ${selItems.size} 项",
-            message = "选择压缩格式",
-            options = listOf("ZIP（兼容性最好）" to "zip", "7Z（压缩率更高）" to "7z"),
-            onDismiss = { showCompress = false },
-            onPick = { fmt ->
-                showCompress = false
-                compressFormat = fmt
+    // 单个压缩包：先问要查看内容还是重新压缩
+    archiveChoice?.let { item ->
+        AlertDialog(
+            onDismissRequest = { archiveChoice = null },
+            shape = RoundedCornerShape(22.dp),
+            title = { Text(item.name, fontSize = 15.sp, maxLines = 2) },
+            text = { Text("这个压缩包要做什么？", fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    archiveChoice = null
+                    nav.push(Screen.ArchiveView(item.path))
+                }) { Text("查看 / 解压内容") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    archiveChoice = null
+                    compressItems = listOf(item)
+                }) { Text("压缩成新包") }
             }
         )
     }
 
-    compressFormat?.let { fmt ->
-        DestPickerDialog(
-            title = "压缩文件保存到",
+    compressItems?.let { list ->
+        CompressDialog(
+            items = list,
             startDir = root,
             volumes = remember { try { repo.volumes() } catch (_: Throwable) { emptyList() } },
-            onDismiss = { compressFormat = null },
-            onPick = { dest ->
-                val list = selItems
-                compressFormat = null
-                runOp("正在压缩") { p ->
-                    withContext(Dispatchers.IO) {
-                        val dir = File(dest)
-                        val base = list.firstOrNull()?.name?.let { nameNoExt(it) } ?: "archive"
-                        var out = File(dir, "$base.$fmt")
-                        var i = 1
-                        while (out.exists()) {
-                            out = File(dir, "${base}_$i.$fmt"); i++
-                        }
-                        val r = ArchiveUtil.compress(list.map { File(it.path) }, out, fmt) { d, t, n ->
-                            p(if (t > 0) d.toFloat() / t else 0f, n)
-                        }
-                        if (r.ok) "已压缩：${out.name}" else r.message
-                    }
-                }
+            onDismiss = { compressItems = null },
+            onFinished = { msg ->
+                compressItems = null
+                selected = emptySet()
+                toast = msg
+                AppState.markDataChanged()
+                AppState.countsDirty = true
+                force++
             }
         )
     }
