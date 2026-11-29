@@ -16,6 +16,45 @@ import java.io.File
 object ExternalOpen {
     fun dir(ctx: Context): File = File(ctx.cacheDir, "opened").apply { runCatching { mkdirs() } }
 
+    /** 副本路径 -> 原始 content:// 地址：编辑完要写回原文件，不能只改缓存副本 */
+    private val sources = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun rememberSource(ctx: Context, copyPath: String, uri: Uri) {
+        if (uri.scheme == "file") return
+        sources[copyPath] = uri.toString()
+        // 进程被杀后也要知道这份副本对应哪个原文件
+        try {
+            ctx.getSharedPreferences("lgfm_ext_src", Context.MODE_PRIVATE).edit().putString(copyPath, uri.toString()).apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun sourceOf(ctx: Context, path: String): String? {
+        sources[path]?.let { return it }
+        val saved = try {
+            ctx.getSharedPreferences("lgfm_ext_src", Context.MODE_PRIVATE).getString(path, null)
+        } catch (_: Throwable) {
+            null
+        }
+        if (saved != null) sources[path] = saved
+        return saved
+    }
+
+    /** 把编辑后的内容写回原文件（覆盖写）。true=成功，false=原文件不可写，null=不是外部打开的副本 */
+    fun writeBack(ctx: Context, copyPath: String, contentFile: File): Boolean? {
+        val src = sourceOf(ctx, copyPath) ?: return null
+        return try {
+            val uri = Uri.parse(src)
+            ctx.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                contentFile.inputStream().use { ins -> ins.copyTo(out, 64 * 1024) }
+                out.flush()
+            } ?: return false
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun nameOf(ctx: Context, uri: Uri, fallback: String): String {
         var name = ""
         try {
@@ -78,6 +117,7 @@ object ExternalOpen {
             val safeName = name.replace('/', '_').replace('\\', '_').ifBlank { "外部文件" }
             val target = unique(dir(ctx), safeName)
             if (!copyTo(ctx, uri, target)) return null
+            rememberSource(ctx, target.absolutePath, uri)
             FileItem(
                 path = target.absolutePath, name = target.name, size = target.length(),
                 modified = target.lastModified(), mime = guessMime(target.name, mime)
@@ -103,6 +143,7 @@ object ExternalOpen {
                 val safeName = name.replace('/', '_').replace('\\', '_').ifBlank { "外部文件" }
                 val target = unique(dir(ctx), safeName)
                 if (!copyTo(ctx, uri, target)) return@withContext null
+                rememberSource(ctx, target.absolutePath, uri)
                 FileItem(
                     path = target.absolutePath, name = target.name, size = target.length(),
                     modified = target.lastModified(), mime = guessMime(target.name, mime)
