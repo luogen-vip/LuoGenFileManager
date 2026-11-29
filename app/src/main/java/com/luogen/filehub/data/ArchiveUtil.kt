@@ -10,9 +10,11 @@ import org.apache.commons.compress.archivers.sevenz.SevenZFile
 import org.apache.commons.compress.archivers.sevenz.SevenZOutputFile
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.compressors.brotli.BrotliCompressorInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
+import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
 import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorInputStream
 import org.apache.commons.compress.compressors.lzma.LZMACompressorInputStream
 import org.apache.commons.compress.compressors.z.ZCompressorInputStream
@@ -42,6 +44,9 @@ class ArchivePasswordRequired(message: String = "这个压缩包已加密，需�
 
 /** 密码不对 */
 class ArchiveWrongPassword(message: String = "密码不正确，再试一次") : Exception(message)
+
+/** 格式本身用了当前不支持的加密/压缩方式 */
+class ArchiveUnsupported(message: String) : Exception(message)
 
 data class ArchiveResult(
     val ok: Boolean,
@@ -133,9 +138,9 @@ object ArchiveUtil {
                 else -> ArchiveResult(false, "暂不支持直接浏览该压缩格式（${formatName(file)}）")
             }
         } catch (t: Throwable) {
-            val p = pwdError(t)
+            val p = pwdError(t, !password.isNullOrEmpty())
             if (p != null) throw p
-            ArchiveResult(false, "读取失败：${t.message ?: t.javaClass.simpleName}")
+            ArchiveResult(false, "读取失败：${friendly(t)}")
         }
     }
 
@@ -163,13 +168,23 @@ object ArchiveUtil {
     }
 
     /** 把底层库的密码异常翻译成我们自己能识别的类型；不是密码问题返回 null */
-    private fun pwdError(t: Throwable): Throwable? {
+    private fun pwdError(t: Throwable, triedPassword: Boolean = false): Throwable? {
         if (t is ArchivePasswordRequired || t is ArchiveWrongPassword) return t
         var cur: Throwable? = t
         var depth = 0
         while (cur != null && depth < 6) {
             val n = cur.javaClass.name.lowercase()
             val m = (cur.message ?: "").lowercase()
+            // 输过密码后仍报“数据损坏”，绝大多数是密码不对导致解密后校验失败
+            if (triedPassword && (m.contains("corrupt") || m.contains("crc") || m.contains("invalid"))) {
+                return ArchiveWrongPassword()
+            }
+            if (n.contains("unsupportedrarv5") || m.contains("unsupported rar") || m.contains("rar 5")) {
+                return ArchiveUnsupported(
+                    "这个 RAR5 压缩包用了本应用暂不支持的加密/压缩方式（UnsupportedRarV5）。" +
+                        "可以用 WinRAR、ZArchiver 或 MT 管理器打开试试。"
+                )
+            }
             if (n.contains("passwordrequire") || m.contains("password required") ||
                 m.contains("password is required") || m.contains("encrypted archive")
             ) return ArchivePasswordRequired()
@@ -182,6 +197,13 @@ object ArchiveUtil {
             depth++
         }
         return null
+    }
+
+    private fun friendly(t: Throwable): String {
+        val m = t.message ?: t.javaClass.simpleName
+        return if (m.lowercase().contains("unsupportedrarv5") || m.lowercase().contains("unsupported rar"))
+            "这个 RAR5 压缩包用了暂不支持的加密/压缩方式，可以试试用 WinRAR / ZArchiver 打开"
+        else m
     }
 
     /** 打开这个压缩包是否需要密码（目录看不了，或有加密条目）。用于进页面就弹密码框 */
@@ -725,9 +747,9 @@ object ArchiveUtil {
             }
             ArchiveResult(true, "解压完成，共 $n 个文件", count = n)
         } catch (t: Throwable) {
-            val p = pwdError(t)
+            val p = pwdError(t, !password.isNullOrEmpty())
             if (p != null) throw p
-            ArchiveResult(false, "解压失败：${t.message ?: t.javaClass.simpleName}")
+            ArchiveResult(false, "解压失败：${friendly(t)}")
         }
     }
 
@@ -787,9 +809,9 @@ object ArchiveUtil {
                 extract(file, destDir, password = password)
             }
         } catch (t: Throwable) {
-            val p = pwdError(t)
+            val p = pwdError(t, !password.isNullOrEmpty())
             if (p != null) throw p
-            ArchiveResult(false, "解压失败：${t.message ?: t.javaClass.simpleName}")
+            ArchiveResult(false, "解压失败：${friendly(t)}")
         }
     }
 
@@ -1005,7 +1027,7 @@ object ArchiveUtil {
                 }
                 count++
             } catch (t: Throwable) {
-                val p = pwdError(t)
+                val p = pwdError(t, !password.isNullOrEmpty())
                 if (p != null) throw p
                 if (!skipBroken) throw t
             }
@@ -1165,32 +1187,115 @@ object ArchiveUtil {
 
     // ---------------- 压缩 ----------------
 
+    /** 支持 zip / 7z / tar / tar.gz，其中 zip 可加密码（AES-256 或 ZipCrypto） */
     fun compress(
         files: List<File>,
         out: File,
         format: String = "zip",
+        password: String? = null,
+        aes: Boolean = true,
         onProgress: (doneBytes: Long, totalBytes: Long, current: String) -> Unit = { _, _, _ -> }
     ): ArchiveResult {
-        val total = files.sumOf { if (it.isFile) it.length() else 0L }
+        // 先挑掉真读不了的文件，让用户知道哪些没压进去
+        val bad = files.filter { it.isFile && !it.canRead() }
+        val good = files.filter { !(it.isFile && !it.canRead()) }
+        if (good.isEmpty()) {
+            return ArchiveResult(
+                false,
+                "这些文件都没有读取权限，没法压缩：" + bad.joinToString("、") { it.name }
+            )
+        }
+        val total = good.sumOf { if (it.isFile) it.length() else 0L }
         val done = LongArray(1)
+        val fmt = format.lowercase()
         return try {
-            when (format.lowercase()) {
-                "7z" -> {
-                    SevenZOutputFile(out).use { zof ->
-                        files.forEach { f -> addTo7z(zof, f, f.name, total, done, onProgress) }
+            when (fmt) {
+                "7z" -> SevenZOutputFile(out).use { zof ->
+                    good.forEach { f -> addTo7z(zof, f, f.name, total, done, onProgress) }
+                }
+                "tar" -> FileOutputStream(out).use { fos ->
+                    TarArchiveOutputStream(fos).use { tos ->
+                        tos.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
+                        good.forEach { f -> addToTar(tos, f, f.name, total, done, onProgress) }
+                    }
+                }
+                "tar.gz", "tgz" -> FileOutputStream(out).use { fos ->
+                    GzipCompressorOutputStream(fos).use { gz ->
+                        TarArchiveOutputStream(gz).use { tos ->
+                            tos.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
+                            good.forEach { f -> addToTar(tos, f, f.name, total, done, onProgress) }
+                        }
                     }
                 }
                 else -> {
-                    ZipOutputStream(FileOutputStream(out)).use { zos ->
-                        files.forEach { f -> addToZip(zos, f, f.name, total, done, onProgress) }
+                    if (!password.isNullOrEmpty()) {
+                        compressZipEncrypted(good, out, password, aes, total, done, onProgress)
+                    } else {
+                        ZipOutputStream(FileOutputStream(out)).use { zos ->
+                            good.forEach { f -> addToZip(zos, f, f.name, total, done, onProgress) }
+                        }
                     }
                 }
             }
-            ArchiveResult(true, "压缩完成：${out.name}", count = files.size)
+            val skipMsg = if (bad.isEmpty()) "" else "；跳过 ${bad.size} 项（没有读取权限：" + bad.joinToString("、") { it.name } + "）"
+            ArchiveResult(true, "压缩完成：${out.name}$skipMsg", count = good.size)
         } catch (t: Throwable) {
             try { out.delete() } catch (_: Throwable) {}
-            ArchiveResult(false, "压缩失败：${t.message ?: t.javaClass.simpleName}")
+            ArchiveResult(false, "压缩失败：${friendly(t)}")
         }
+    }
+
+    /** 加密 zip：AES-256 用 WinZip AES（WinRAR/7-Zip/Bandizip 都认），否则传统 ZipCrypto */
+    private fun compressZipEncrypted(
+        files: List<File>, out: File, password: String, aes: Boolean,
+        total: Long, done: LongArray,
+        onProgress: (Long, Long, String) -> Unit
+    ) {
+        val z = net.lingala.zip4j.ZipFile(out)
+        z.setPassword(password.toCharArray())
+        val params = net.lingala.zip4j.model.ZipParameters()
+        params.compressionMethod = net.lingala.zip4j.model.enums.CompressionMethod.DEFLATE
+        params.isEncryptFiles = true
+        if (aes) {
+            params.encryptionMethod = net.lingala.zip4j.model.enums.EncryptionMethod.AES
+            params.aesKeyStrength = net.lingala.zip4j.model.enums.AesKeyStrength.KEY_STRENGTH_256
+            params.aesVersion = net.lingala.zip4j.model.enums.AesVersion.TWO
+        } else {
+            params.encryptionMethod = net.lingala.zip4j.model.enums.EncryptionMethod.ZIP_STANDARD
+        }
+        files.forEach { f ->
+            if (f.isDirectory) z.addFolder(f, params) else z.addFile(f, params)
+            done[0] += if (f.isFile) f.length() else 0L
+            onProgress(done[0], total, f.name)
+        }
+    }
+
+    private fun addToTar(
+        tos: TarArchiveOutputStream, f: File, entryName: String, total: Long, done: LongArray,
+        onProgress: (Long, Long, String) -> Unit
+    ) {
+        if (f.isDirectory) {
+            val children = f.listFiles() ?: return
+            if (children.isEmpty()) {
+                tos.putArchiveEntry(TarArchiveEntry("$entryName/"))
+                tos.closeArchiveEntry()
+            } else {
+                children.forEach { c -> addToTar(tos, c, "$entryName/${c.name}", total, done, onProgress) }
+            }
+            return
+        }
+        tos.putArchiveEntry(TarArchiveEntry(f, entryName))
+        FileInputStream(f).use { ins ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val r = ins.read(buf)
+                if (r <= 0) break
+                tos.write(buf, 0, r)
+                done[0] += r
+                onProgress(done[0], total, entryName)
+            }
+        }
+        tos.closeArchiveEntry()
     }
 
     private fun addToZip(

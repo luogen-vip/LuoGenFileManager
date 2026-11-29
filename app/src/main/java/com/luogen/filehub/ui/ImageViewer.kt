@@ -407,6 +407,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     var showMove by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
+    var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var prog by remember { mutableStateOf<Prog?>(null) }
 
@@ -682,6 +683,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                             selected = emptySet()
                             selMode = false
                         },
+                        ActionSpec("压缩", Icons.Filled.FolderZip) { compressItems = selItems },
                         ActionSpec("详情", Icons.Filled.Info) {
                             if (selItems.size == 1) showInfo = selItems[0] else toast = "只能看单个文件详情"
                         }
@@ -814,6 +816,21 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 runOp("正在移入回收站") {
                     withContext(Dispatchers.IO) { "已移入回收站：${FileOps.deleteToTrash(ctx, list)} 项" }
                 }
+            }
+        )
+    }
+
+    compressItems?.let { list ->
+        CompressDialog(
+            items = list,
+            startDir = rootPath,
+            onDismiss = { compressItems = null },
+            onFinished = { msg ->
+                compressItems = null
+                selected = emptySet()
+                selMode = false
+                toast = msg
+                refreshResults()
             }
         )
     }

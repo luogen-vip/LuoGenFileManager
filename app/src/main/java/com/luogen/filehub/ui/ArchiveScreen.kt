@@ -60,12 +60,13 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     var pwdError by remember { mutableStateOf<String?>(null) }
     var pwdWrong by remember { mutableStateOf(false) }
     var pwdNeedForEntry by remember { mutableStateOf<String?>(null) }
+    var pwdTick by remember { mutableStateOf(0) }
     var retryAfterPwd by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun askPassword(hint: String?, wrong: Boolean, retry: (() -> Unit)?) {
         pwdNeedForEntry = hint
         pwdWrong = wrong
-        pwdInput = ""
+        if (!wrong) pwdInput = ""
         pwdError = if (wrong) "密码不正确，再试一次" else null
         retryAfterPwd = retry
         pwdPrompt = true
@@ -77,7 +78,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     }
     BackHandler(enabled = filter.isNotBlank()) { clearFilter() }
 
-    LaunchedEffect(path, password) {
+    LaunchedEffect(path, password, pwdTick) {
         loading = true
         val pw = password
         val r: Pair<com.luogen.filehub.data.ArchiveResult?, Throwable?> = withContext(Dispatchers.IO) {
@@ -88,6 +89,11 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
             entries = res.entries
             error = if (!res.ok) res.message else null
             loading = false
+            if (res.ok && pw != null) {
+                // 密码对了：关掉密码框，正常显示内容
+                pwdPrompt = false
+                pwdWrong = false
+            }
             if (pw == null && res.ok) {
                 val files = res.entries.filter { !it.isDir }
                 // 整个压缩包里所有文件都是加密的 → 直接弹密码框，省得点一下才提示
@@ -145,6 +151,8 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 return@launch
             }
             if (r != null && r.ok) {
+                pwdPrompt = false
+                pwdWrong = false
                 doneDir = dest
                 doneMsg = r.message
             } else if (r != null) {
@@ -179,6 +187,8 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 return@launch
             }
             if (r != null && r.ok) {
+                pwdPrompt = false
+                pwdWrong = false
                 doneDir = base.absolutePath
                 doneMsg = r.message
                 toast = "已解压：${entry.name}"
@@ -411,12 +421,12 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                     if (pwdInput.isEmpty()) {
                         pwdError = "密码不能为空"
                     } else {
+                        // 框不关：先拿这个密码去试，错了继续留在这里显示红字，对了才自动关掉
+                        pwdError = null
                         password = pwdInput
-                        pwdPrompt = false
-                        pwdWrong = false
                         val again = retryAfterPwd
                         retryAfterPwd = null
-                        again?.invoke()
+                        if (again != null) again.invoke() else pwdTick++
                     }
                 }) { Text("确定") }
             },

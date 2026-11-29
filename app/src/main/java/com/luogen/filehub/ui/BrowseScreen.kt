@@ -98,6 +98,7 @@ fun BrowseScreen(
     var showCopy by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
+    var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var prog by remember { mutableStateOf<Prog?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -398,6 +399,7 @@ fun BrowseScreen(
                             toast = "已更新收藏"
                             selected = emptySet()
                         },
+                        ActionSpec("压缩", Icons.Filled.FolderZip) { compressItems = selItems },
                         ActionSpec("详情", Icons.Filled.Info) { if (selItems.size == 1) showInfo = selItems[0] }
                     )
                 )
@@ -634,6 +636,23 @@ fun BrowseScreen(
                         "已移动 $ok 项"
                     }
                 }
+            }
+        )
+    }
+
+    compressItems?.let { list ->
+        CompressDialog(
+            items = list,
+            startDir = current.absolutePath,
+            volumes = volumes,
+            onDismiss = { compressItems = null },
+            onFinished = { msg ->
+                compressItems = null
+                selected = emptySet()
+                toast = msg
+                refresh++
+                AppState.markDataChanged()
+                AppState.countsDirty = true
             }
         )
     }
