@@ -19,22 +19,16 @@ import com.luogen.filehub.model.Cat
 import com.luogen.filehub.ui.MainActivity
 import java.io.File
 
-/** 方形封面播放器（2×2）：整块封面 + 底部控制条 */
-class AudioWidgetSquareProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        AudioWidgets.update(context)
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        AudioWidgets.update(context)
-    }
-}
-
 /** 文件空间卡（4×2）：实时存储占用 + 四个分类入口 */
 class FileWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         FileWidgets.update(context)
+        FileWidgets.schedule(context)
+    }
+
+    override fun onEnabled(context: Context) {
+        super.onEnabled(context)
+        FileWidgets.schedule(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -44,6 +38,27 @@ class FileWidgetProvider : AppWidgetProvider() {
 }
 
 object FileWidgets {
+
+    const val ACTION_SYNC = "com.luogen.filehub.FILE_WIDGET_SYNC"
+
+    /** 系统限制小组件最短 30 分钟自刷新，这里再排一个 15 分钟的闹钟，尽量贴住真实占用 */
+    fun schedule(ctx: Context) {
+        try {
+            val am = ctx.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            val i = Intent(ctx, FileWidgetProvider::class.java).setAction(ACTION_SYNC)
+            val pi = PendingIntent.getBroadcast(
+                ctx, 77, i,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.setInexactRepeating(
+                android.app.AlarmManager.ELAPSED_REALTIME,
+                android.os.SystemClock.elapsedRealtime() + 15 * 60 * 1000L,
+                15 * 60 * 1000L,
+                pi
+            )
+        } catch (_: Throwable) {
+        }
+    }
 
     fun update(ctx: Context) {
         try {

@@ -5,4 +5,15 @@
     <string name="widget_small_desc">迷你播放器：封面、歌名、上一曲/播放暂停/下一曲</string>
     <string name="widget_square_desc">方形封面播放器：大封面 + 上一曲/播放暂停/下一曲</string>
     <string name="widget_files_desc">文件空间卡：实时存储占用 + 文档/图片/音频/压缩包快捷入口</string>
+    <string name="widget_circle_desc">圆盘播放器（1x1）：圆形封面，点一下播放或暂停</string>
+    <string name="sc_audio_long">打开音频分类</string>
+    <string name="sc_audio_short">音频</string>
+    <string name="sc_image_long">打开图片分类</string>
+    <string name="sc_image_short">图片</string>
+    <string name="sc_doc_long">打开文档分类</string>
+    <string name="sc_doc_short">文档</string>
+    <string name="sc_zip_long">打开压缩包分类</string>
+    <string name="sc_zip_short">压缩包</string>
+    <string name="sc_dl_long">打开下载目录</string>
+    <string name="sc_dl_short">下载</string>
 </resources>

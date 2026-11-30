@@ -160,6 +160,10 @@
                 <data android:mimeType="application/x-7z-compressed" />
                 <data android:mimeType="application/vnd.android.package-archive" />
             </intent-filter>
+        
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <service
@@ -197,6 +201,18 @@
         </receiver>
 
         <receiver
+            android:name=".data.AudioWidgetCircleProvider"
+            android:exported="true"
+            android:label="罗根播放器（圆盘）">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/audio_widget_circle_info" />
+        </receiver>
+
+        <receiver
             android:name=".data.FileWidgetProvider"
             android:exported="true"
             android:label="罗根文件空间卡">
@@ -224,6 +240,14 @@
             android:name=".data.FtpService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".data.FtpQuickReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.luogen.filehub.FTP_TOGGLE" />
+            </intent-filter>
+        </receiver>
 
         <receiver
             android:name=".data.FtpStopReceiver"
