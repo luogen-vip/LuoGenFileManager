@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -383,5 +384,28 @@ fun InfoDialog(
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+    )
+}
+
+/** 压缩完成：只有一个弹窗，两个选择——看新包，或知道了 */
+@Composable
+fun ArchiveDoneDialog(msg: String, path: String, onView: () -> Unit, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        title = { Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.CheckCircle, null, tint = BrandBlue, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("压缩完成", fontSize = 16.sp)
+        } },
+        text = {
+            Column {
+                Text(msg, fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                Text(path, fontSize = 11.sp, color = TextDim, maxLines = 3)
+            }
+        },
+        confirmButton = { TextButton(onClick = onView) { Text("查看压缩包") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("知道了") } }
     )
 }

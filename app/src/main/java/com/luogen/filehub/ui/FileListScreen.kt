@@ -116,6 +116,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
     var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var encryptItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var encryptDone by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var archiveDone by remember { mutableStateOf<Pair<String, String>?>(null) }
     var archiveChoice by remember { mutableStateOf<FileItem?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var showRestoreDefaultConfirm by remember { mutableStateOf(false) }
@@ -826,17 +828,41 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         )
     }
 
+    archiveDone?.let { (msg, path) ->
+        ArchiveDoneDialog(
+            msg = msg,
+            path = path,
+            onView = {
+                archiveDone = null
+                nav.push(Screen.ArchiveView(path))
+            },
+            onDismiss = { archiveDone = null }
+        )
+    }
+
+    encryptDone?.let { (msg, dir) ->
+        EncryptDoneDialog(
+            msg = msg,
+            dir = dir,
+            onView = {
+                encryptDone = null
+                nav.push(Screen.Browse(dir))
+            },
+            onDismiss = { encryptDone = null }
+        )
+    }
+
     encryptItems?.let { list ->
         EncryptFilesDialog(
             items = list,
             onDismiss = { encryptItems = null },
-            onFinished = { msg ->
+            onFinished = { msg, dir ->
                 encryptItems = null
                 selected = emptySet()
-                toast = msg
                 AppState.markDataChanged()
                 AppState.countsDirty = true
                 force++
+                encryptDone = msg to dir
             }
         )
     }
@@ -846,15 +872,14 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             items = list,
             startDir = root,
             onDismiss = { compressItems = null },
-            onFinished = { msg ->
-                // 不在这里关弹窗：压缩完成弹窗要能点「查看压缩包」
+            onFinished = { msg, path ->
+                compressItems = null
                 selected = emptySet()
-                toast = msg
                 AppState.markDataChanged()
                 AppState.countsDirty = true
                 force++
-            },
-            onView = { p -> nav.push(Screen.ArchiveView(p)) }
+                archiveDone = msg to path
+            }
         )
     }
 

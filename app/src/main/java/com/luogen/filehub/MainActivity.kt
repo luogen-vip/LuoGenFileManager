@@ -292,6 +292,22 @@ fun AppRoot() {
     }
     AppNav(ctx, nav)
 
+    // 加密文件解密入口：任何页面点开 .lgc 都从这里要密码
+    com.luogen.filehub.ui.CryptUi.target?.let { t ->
+        com.luogen.filehub.ui.DecryptDialog(
+            item = t,
+            onDismiss = { com.luogen.filehub.ui.CryptUi.target = null },
+            onOpened = { f ->
+                com.luogen.filehub.ui.CryptUi.target = null
+                openItem(
+                    ctx, nav,
+                    com.luogen.filehub.model.FileItem(path = f.absolutePath, name = f.name, mime = ""),
+                    listOf()
+                )
+            }
+        )
+    }
+
     // 从别的 App 转进来的大文件要复制一份，复制期间给明确提示，别让人以为点了没反应
     AppState.externalBusy?.let { busyName ->
         Box(
