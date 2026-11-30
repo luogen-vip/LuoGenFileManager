@@ -100,7 +100,9 @@ fun BrowseScreen(
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
     var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var encryptItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var encryptDone by remember { mutableStateOf<Pair<String, String>?>(null) }
     var archiveChoice by remember { mutableStateOf<FileItem?>(null) }
+    var archiveDone by remember { mutableStateOf<Pair<String, String>?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var prog by remember { mutableStateOf<Prog?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -654,14 +656,38 @@ fun BrowseScreen(
             items = list,
             startDir = current.absolutePath,
             onDismiss = { compressItems = null },
-            onFinished = { msg ->
+            onFinished = { msg, path ->
+                compressItems = null
                 selected = emptySet()
-                toast = msg
                 refresh++
                 AppState.markDataChanged()
                 AppState.countsDirty = true
+                archiveDone = msg to path
+            }
+        )
+    }
+
+    archiveDone?.let { (msg, path) ->
+        ArchiveDoneDialog(
+            msg = msg,
+            path = path,
+            onView = {
+                archiveDone = null
+                nav.push(Screen.ArchiveView(path))
             },
-            onView = { p -> nav.push(Screen.ArchiveView(p)) }
+            onDismiss = { archiveDone = null }
+        )
+    }
+
+    encryptDone?.let { (msg, dir) ->
+        EncryptDoneDialog(
+            msg = msg,
+            dir = dir,
+            onView = {
+                encryptDone = null
+                nav.push(Screen.Browse(dir))
+            },
+            onDismiss = { encryptDone = null }
         )
     }
 
@@ -669,13 +695,13 @@ fun BrowseScreen(
         EncryptFilesDialog(
             items = list,
             onDismiss = { encryptItems = null },
-            onFinished = { msg ->
+            onFinished = { msg, dir ->
                 encryptItems = null
                 selected = emptySet()
-                toast = msg
                 refresh++
                 AppState.markDataChanged()
                 AppState.countsDirty = true
+                encryptDone = msg to dir
             }
         )
     }

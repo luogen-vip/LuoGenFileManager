@@ -131,6 +131,58 @@ object TypeDetect {
         "pylintrc", "flake8", "coveragerc"
     )
 
+
+    /** 各系统/设备专用的包、镜像、脚本类型（比通用表更细，先命中这里） */
+    private val SYSTEM_EXT: Map<String, String> = mapOf(
+        // 鸿蒙 HarmonyOS
+        "hap" to "鸿蒙安装包 · HAP", "hsp" to "鸿蒙共享包 · HSP", "har" to "鸿蒙共享包 · HAR",
+        "hpf" to "鸿蒙分包配置", "hml" to "鸿蒙页面标记 HML", "ets" to "ArkTS 源码",
+        // 安卓
+        "obb" to "安卓游戏数据包 · OBB", "vdex" to "安卓 VDEX 优化文件",
+        "odex" to "安卓 ODEX 优化文件", "oat" to "安卓 OAT 预编译文件",
+        "art" to "安卓 ART 镜像", "prof" to "安卓 ART 配置", "dm" to "安卓设备管理配置",
+        "apkm" to "APKM 拆分安装包", "apks" to "APKS 拆分安装包", "xapk" to "XAPK 拆分安装包",
+        // 苹果
+        "msix" to "Windows MSIX 安装包", "msixbundle" to "Windows MSIX 合集包",
+        "appx" to "Windows APPX 安装包", "appxbundle" to "Windows APPX 合集包",
+        "appinstaller" to "Windows 安装器描述", "ipsw" to "iOS/iPadOS 固件",
+        "xcarchive" to "Xcode 归档", "xcodeproj" to "Xcode 工程", "xcworkspace" to "Xcode 工作区",
+        "playground" to "Swift Playground", "framework" to "苹果 Framework",
+        "dylib" to "苹果动态库", "momd" to "Core Data 模型", "plist" to "苹果属性列表",
+        "entitlements" to "苹果权限描述", "storyboard" to "iOS 界面文件", "xib" to "iOS 界面文件",
+        "nib" to "iOS 编译界面", "scn" to "SceneKit 场景", "usdz" to "USDZ AR 模型",
+        // Windows
+        "vhdx" to "Hyper-V 虚拟硬盘", "vhd" to "虚拟硬盘 · VHD", "wim" to "Windows 映像 · WIM",
+        "esd" to "Windows 映像 · ESD", "swm" to "Windows 拆分映像", "cab" to "Windows 压缩包 · CAB",
+        "reg" to "注册表脚本", "ps1" to "PowerShell 脚本", "psm1" to "PowerShell 模块",
+        "bat" to "批处理脚本", "cmd" to "命令脚本", "vbs" to "VBScript 脚本", "wsf" to "Windows 脚本",
+        "hta" to "HTML 应用", "inf" to "驱动安装信息", "sys" to "Windows 驱动", "drv" to "设备驱动",
+        "cpl" to "控制面板项", "scr" to "屏幕保护程序", "theme" to "Windows 主题",
+        // Linux
+        "deb" to "Debian/Ubuntu 安装包", "rpm" to "RedHat 系安装包", "snap" to "Snap 包",
+        "flatpak" to "Flatpak 包", "appimage" to "AppImage 程序", "service" to "systemd 服务",
+        "desktop" to "Linux 桌面快捷方式", "rules" to "udev 规则",
+        // 虚拟机 / 磁盘镜像
+        "qcow2" to "QEMU 虚拟磁盘", "vmdk" to "VMware 虚拟磁盘", "vdi" to "VirtualBox 虚拟磁盘",
+        "ova" to "虚拟机导出包 · OVA", "ovf" to "虚拟机描述 · OVF", "raw" to "磁盘原始镜像",
+        "img" to "磁盘镜像 · IMG", "iso" to "光盘镜像 · ISO", "toast" to "macOS 光盘映像",
+        // 固件 / 刷机
+        "mbn" to "高通固件 · MBN", "elf" to "ELF 可执行/固件", "hex" to "Intel HEX 固件",
+        "fw" to "固件文件", "payload" to "OTA 载荷", "bin" to "二进制/固件",
+        // 邮件 / 日程 / 联系人
+        "eml" to "邮件文件 · EML", "msg" to "Outlook 邮件", "oft" to "Outlook 模板",
+        "pst" to "Outlook 数据文件", "ost" to "Outlook 离线数据", "mbox" to "邮件归档 · MBOX",
+        "ics" to "日历文件 · ICS", "vcf" to "联系人名片 · VCF",
+        // 字幕 / 播放列表
+        "m3u" to "播放列表 · M3U", "m3u8" to "HLS 播放列表", "pls" to "播放列表 · PLS",
+        "cue" to "音轨索引 · CUE", "ass" to "ASS 字幕", "ssa" to "SSA 字幕",
+        // 压缩/打包相关补充
+        "lz" to "Lzip 压缩包", "lzh" to "LHA 压缩包", "arj" to "ARJ 压缩包",
+        "zoo" to "Zoo 压缩包", "ace" to "ACE 压缩包", "rk" to "WinRK 压缩包",
+        "pak" to "游戏资源包 · PAK", "vpk" to "Source 引擎资源包", "wad" to "WAD 资源包",
+        "dat" to "数据文件 · DAT", "db" to "数据库文件", "sqlite" to "SQLite 数据库"
+    )
+
     fun catOf(fileName: String, mime: String = "", isDir: Boolean = false): Cat {
         if (isDir) return Cat.FILE
         val e = extOf(fileName)
@@ -1129,6 +1181,7 @@ object TypeDetect {
         COMPOUND_LABEL[e]?.let { return it }
         if (e == "ts" && isTsCode(mime)) return "TypeScript 源码"
         EXT_LABEL[e]?.let { return it }
+        SYSTEM_EXT[e]?.let { return it }
         moreLabel(e)?.let { return it }
         more2Label(e)?.let { return it }
         more3Label(e)?.let { return it }

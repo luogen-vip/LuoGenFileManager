@@ -409,7 +409,9 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
     var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var encryptItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var encryptDone by remember { mutableStateOf<Pair<String, String>?>(null) }
     var archiveChoice by remember { mutableStateOf<FileItem?>(null) }
+    var archiveDone by remember { mutableStateOf<Pair<String, String>?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var prog by remember { mutableStateOf<Prog?>(null) }
 
@@ -461,11 +463,15 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         delay(180)
         val r = withContext(Dispatchers.IO) {
             val media = try { repo.searchAll(q, 200) } catch (_: Throwable) { emptyList() }
-            // MediaStore 还没索引到（刚下载/刚改名）时，直接扫常用目录兜底，保证第一次就能搜到
-            if (media.isEmpty() || media.size < 3) {
-                val extra = try { repo.scanFallback(q, 200) } catch (_: Throwable) { emptyList() }
-                (media + extra).distinctBy { it.path }
-            } else media
+            // 刚生成/刚下载/刚改名的文件，媒体库还没索引（或索引成 0 字节）：
+            // 这时再扫一遍常用目录 + 查自己记过的加密文件索引，保证搜得到、大小也对
+            val needScan = media.isEmpty() || media.size < 3 || q.contains(".") || media.any { it.size <= 0L }
+            val extraScan = if (needScan) try { repo.scanFallback(q, 200) } catch (_: Throwable) { emptyList() } else emptyList()
+            val mine = try { com.luogen.filehub.data.CryptIndex.find(q) } catch (_: Throwable) { emptyList() }
+            (media + extraScan + mine).distinctBy { it.path }.map { it2 ->
+                val f = java.io.File(it2.path)
+                if (f.exists()) it2.copy(size = f.length(), modified = f.lastModified()) else it2
+            }
         }
         results = r
         searched = true
@@ -834,13 +840,37 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             items = list,
             startDir = rootPath,
             onDismiss = { compressItems = null },
-            onFinished = { msg ->
+            onFinished = { msg, path ->
+                compressItems = null
                 selected = emptySet()
                 selMode = false
-                toast = msg
                 refreshResults()
+                archiveDone = msg to path
+            }
+        )
+    }
+
+    archiveDone?.let { (msg, path) ->
+        ArchiveDoneDialog(
+            msg = msg,
+            path = path,
+            onView = {
+                archiveDone = null
+                nav.push(Screen.ArchiveView(path))
             },
-            onView = { p -> nav.push(Screen.ArchiveView(p)) }
+            onDismiss = { archiveDone = null }
+        )
+    }
+
+    encryptDone?.let { (msg, dir) ->
+        EncryptDoneDialog(
+            msg = msg,
+            dir = dir,
+            onView = {
+                encryptDone = null
+                nav.push(Screen.Browse(dir))
+            },
+            onDismiss = { encryptDone = null }
         )
     }
 
@@ -848,12 +878,12 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         EncryptFilesDialog(
             items = list,
             onDismiss = { encryptItems = null },
-            onFinished = { msg ->
+            onFinished = { msg, dir ->
                 encryptItems = null
                 selected = emptySet()
                 selMode = false
-                toast = msg
                 refreshResults()
+                encryptDone = msg to dir
             }
         )
     }
