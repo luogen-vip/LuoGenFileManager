@@ -120,6 +120,11 @@ object AudioHub {
 
     fun currentPath(): String? = playlist.getOrNull(index)
 
+    /** 小组件进度条用：播放器活着就取播放器里的实时位置，别等界面 tick */
+    fun livePosition(): Long = try { player?.currentPosition ?: position } catch (_: Throwable) { position }
+
+    fun liveDuration(): Long = try { player?.duration?.coerceAtLeast(0L) ?: duration } catch (_: Throwable) { duration }
+
     fun notifyCoverChanged() {
         coverTick++
         AudioWidgets.invalidate()
@@ -161,7 +166,15 @@ object AudioHub {
         } catch (_: Throwable) {}
         p.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                playing = isPlaying
+                // 切歌 / seek 的一瞬间 ExoPlayer 会短暂 isPlaying=false，
+                // 但只要 playWhenReady 还是 true、也没播完，就不是“暂停”，
+                // 这里继续按播放中算，卡片不会闪一下“已暂停”。
+                playing = if (isPlaying) {
+                    true
+                } else {
+                    p.playWhenReady && p.playbackState != Player.STATE_ENDED &&
+                        p.playbackState != Player.STATE_IDLE
+                }
                 saveState()
                 pushState()
                 refreshNotification()
@@ -534,10 +547,9 @@ object AudioHub {
         if (!force && sig == widgetSig) return
         widgetSig = sig
         try { AudioWidgets.update(ctx) } catch (_: Throwable) {}
-        try { AudioWidgets.requestSync(ctx) } catch (_: Throwable) {}
     }
 
-    /** 播放中每 700ms 对一次状态：任何一次切歌/暂停都能在一秒内同步到桌面卡片 */
+    /** 心跳：状态变了才全量刷新，状态没变只推进度条（全量刷新很重，会拖慢按钮响应） */
     private fun startWidgetBeat() {
         if (widgetRunning) return
         widgetRunning = true
@@ -547,12 +559,16 @@ object AudioHub {
             override fun run() {
                 if (!widgetRunning) return
                 try {
-                    if (appCtx != null) syncWidget()
+                    val c = appCtx
+                    if (c != null) {
+                        syncWidget()
+                        if (playing) AudioWidgets.updateProgress(c)
+                    }
                 } catch (_: Throwable) {}
-                h.postDelayed(this, 700)
+                h.postDelayed(this, 1000)
             }
         }
-        h.postDelayed(tick, 700)
+        h.postDelayed(tick, 1000)
     }
 
     /** 小组件左边的音量键：点一下立刻静音，再点一下恢复出声 */
@@ -790,11 +806,11 @@ class AudioFgService : Service() {
         loop = h
         val r = object : Runnable {
             override fun run() {
-                try { AudioWidgets.update(applicationContext) } catch (_: Throwable) {}
-                h.postDelayed(this, 900)
+                try { AudioWidgets.updateProgress(applicationContext) } catch (_: Throwable) {}
+                h.postDelayed(this, 2000)
             }
         }
-        h.postDelayed(r, 900)
+        h.postDelayed(r, 2000)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
