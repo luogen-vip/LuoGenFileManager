@@ -850,14 +850,20 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             }
         }
         NewDocDialog(
-            dir = docDir,
+            initialDir = docDir,
             onDismiss = { showNewDoc = false },
-            onCreate = { fullName ->
-                val f = FileOps.createFile(docDir, fullName)
+            onCreate = { fullName, targetDir ->
+                val f = FileOps.createFile(targetDir, fullName)
                 showNewDoc = false
                 if (f == null) {
                     toast = "创建失败：没有写入权限（请确认已授予「所有文件访问权限」）"
                 } else {
+                    // 通知系统媒体库，别的分类/搜索也能立刻看到这个新文件
+                    try {
+                        android.media.MediaScannerConnection.scanFile(
+                            ctx, arrayOf(f.absolutePath), null, null
+                        )
+                    } catch (_: Throwable) { }
                     val isDoc = TypeDetect.catOf(f.name) == Cat.DOC
                     AppState.markDataChanged()
                     AppState.countsDirty = true
@@ -868,6 +874,9 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                         Prefs.setSort(sortMode, asc)
                         force++
                         scope.launch {
+                            // 等媒体库把新文件收进去再刷一次，免得刚建完列表里还是旧的顺序
+                            kotlinx.coroutines.delay(450)
+                            force++
                             try { if (gridMode) gridState.animateScrollToItem(0) else listState.animateScrollToItem(0) } catch (_: Throwable) {}
                         }
                         toast = "已创建 ${f.name}"
