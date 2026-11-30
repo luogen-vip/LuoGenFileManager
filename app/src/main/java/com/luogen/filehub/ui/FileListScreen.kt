@@ -118,6 +118,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var encryptItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var encryptDone by remember { mutableStateOf<Pair<String, String>?>(null) }
     var archiveDone by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var showNewDoc by remember { mutableStateOf(false) }
+    var newDocTip by remember { mutableStateOf<Triple<String, String, Boolean>?>(null) }
     var archiveChoice by remember { mutableStateOf<FileItem?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var showRestoreDefaultConfirm by remember { mutableStateOf(false) }
@@ -335,15 +337,24 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             val curIndex = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
             val curOffset = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
             val atTop = curIndex == 0 && curOffset < 600
-            if (!atTop) {
-                SmallFloatingActionButton(
-                    onClick = {
-                        scope.launch {
-                            try { if (gridMode) gridState.animateScrollToItem(0) else listState.animateScrollToItem(0) } catch (_: Throwable) {}
-                        }
-                    },
-                    containerColor = SurfaceDark, contentColor = BrandBlue
-                ) { Icon(Icons.Filled.VerticalAlignTop, null) }
+            Column {
+                if (!atTop) {
+                    SmallFloatingActionButton(
+                        onClick = {
+                            scope.launch {
+                                try { if (gridMode) gridState.animateScrollToItem(0) else listState.animateScrollToItem(0) } catch (_: Throwable) {}
+                            }
+                        },
+                        containerColor = SurfaceDark, contentColor = BrandBlue
+                    ) { Icon(Icons.Filled.VerticalAlignTop, null) }
+                    Spacer(Modifier.height(8.dp))
+                }
+                // 只在文档分类里给「新建文件」：这里建出来就能直接编辑
+                if (cat == Cat.DOC && selected.isEmpty()) {
+                    SmallFloatingActionButton(onClick = { showNewDoc = true }) {
+                        Icon(Icons.Filled.NoteAdd, null)
+                    }
+                }
             }
         },
         topBar = {
@@ -825,6 +836,71 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     compressItems = listOf(item)
                 }) { Text("压缩成新包") }
             }
+        )
+    }
+
+    if (showNewDoc) {
+        val docDir = remember {
+            try {
+                File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOCUMENTS).absolutePath)
+                    .takeIf { it.exists() || it.mkdirs() }
+                    ?: File(android.os.Environment.getExternalStorageDirectory(), "Download")
+            } catch (_: Throwable) {
+                File(android.os.Environment.getExternalStorageDirectory(), "Download")
+            }
+        }
+        NewDocDialog(
+            dir = docDir,
+            onDismiss = { showNewDoc = false },
+            onCreate = { fullName ->
+                val f = FileOps.createFile(docDir, fullName)
+                showNewDoc = false
+                if (f == null) {
+                    toast = "创建失败：没有写入权限（请确认已授予「所有文件访问权限」）"
+                } else {
+                    val isDoc = TypeDetect.catOf(f.name) == Cat.DOC
+                    AppState.markDataChanged()
+                    AppState.countsDirty = true
+                    if (isDoc) {
+                        // 按时间排序，新建的就是最新的，直接出现在最上面
+                        sortMode = SortMode.TIME
+                        asc = false
+                        Prefs.setSort(sortMode, asc)
+                        force++
+                        scope.launch {
+                            try { if (gridMode) gridState.animateScrollToItem(0) else listState.animateScrollToItem(0) } catch (_: Throwable) {}
+                        }
+                        toast = "已创建 ${f.name}"
+                    } else {
+                        force++
+                        newDocTip = Triple(f.name, f.absolutePath, false)
+                    }
+                }
+            }
+        )
+    }
+
+    newDocTip?.let { (name, path, _) ->
+        AlertDialog(
+            onDismissRequest = { newDocTip = null },
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("已创建，但不在文档里") },
+            text = {
+                Column {
+                    Text("「$name」的后缀不属于文档格式，所以它不会出现在文档列表里。", fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Text("它会按类型出现在图片 / 视频 / 应用等对应分类，「我的文件」里也能找到。", fontSize = 12.sp, color = TextDim)
+                    Spacer(Modifier.height(6.dp))
+                    Text(path, fontSize = 10.sp, color = TextDim, maxLines = 3)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    newDocTip = null
+                    openItem(ctx, nav, FileItem(path = path, name = name, mime = ""), listOf())
+                }) { Text("去查看") }
+            },
+            dismissButton = { TextButton(onClick = { newDocTip = null }) { Text("知道了") } }
         )
     }
 
