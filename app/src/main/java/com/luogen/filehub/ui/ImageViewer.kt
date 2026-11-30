@@ -835,7 +835,6 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             startDir = rootPath,
             onDismiss = { compressItems = null },
             onFinished = { msg ->
-                compressItems = null
                 selected = emptySet()
                 selMode = false
                 toast = msg
