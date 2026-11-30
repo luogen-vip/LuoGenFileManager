@@ -148,6 +148,16 @@ object UninstallCenter {
         }
     }
 
+    /** 唯一真相：这个包现在还在不在系统里（不依赖任何弹窗/Toast/广播） */
+    fun isInstalled(ctx: Context, pkg: String): Boolean {
+        return try {
+            ctx.packageManager.getPackageInfo(pkg, 0)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /** 系统应用（没有更新过的内置应用）基本卸不掉，提前告诉用户，别等失败才知道 */
     fun isSystemApp(ctx: Context, pkg: String): Boolean {
         return try {
@@ -276,7 +286,20 @@ object UninstallCenter {
         if (!running) return
         if (pkg == currentPkg) {
             val name = currentLabel
-            results = results + Result(name, pkg, true)
+            val ctx = appCtx
+            // 先别急着记成功：等 350ms 再问系统“这个包还在不在”。
+            // 系统应用“卸载”常常只是卸掉更新、还原成出厂版本，包还在——那种不能算成功。
+            main.postDelayed({
+                val stillThere = ctx != null && isInstalled(ctx, pkg)
+                if (stillThere) {
+                    results = results + Result(
+                        name, pkg, false,
+                        "系统提示已卸载，但应用仍在（系统应用通常只能卸载更新，会还原成出厂版本）"
+                    )
+                } else {
+                    results = results + Result(name, pkg, true)
+                }
+            }, 350)
             currentPkg = null
             pendingLaunch = null
             cancelClickDog()
@@ -387,7 +410,30 @@ object UninstallCenter {
         if (!running) return
         val pkg = currentPkg ?: return
         val name = currentLabel
-        results = results + Result(name, pkg, false, reason)
+        val ctx = appCtx
+        // 反着也要核对：广播可能没来，但包其实已经没了，这种要按成功算
+        if (ctx != null && !isInstalled(ctx, pkg)) {
+            results = results + Result(name, pkg, true)
+            currentPkg = null
+            pendingLaunch = null
+            cancelClickDog()
+            doneCount += 1
+            cancelTimeout()
+            dismissMode = true
+            main.postDelayed({
+                dismissMode = false
+                if (running) next()
+            }, 500)
+            return
+        }
+        // 确认这个包确实还在，再把原因说得更准确
+        val stillThere = ctx != null && isInstalled(ctx, pkg)
+        val finalReason = if (stillThere && (reason.startsWith("点了卸载") || reason.startsWith("等待超时"))) {
+            "没有真正卸载：应用仍在（系统应用通常只能卸载更新、还原出厂版本）"
+        } else {
+            reason
+        }
+        results = results + Result(name, pkg, false, finalReason)
         currentPkg = null
         pendingLaunch = null
         expectedPackage = null
