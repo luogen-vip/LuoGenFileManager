@@ -16,4 +16,7 @@
     <string name="sc_zip_short">压缩包</string>
     <string name="sc_dl_long">打开下载目录</string>
     <string name="sc_dl_short">下载</string>
+
+    <string name="acc_uninstall_label">罗根文件管家 · 自动卸载</string>
+    <string name="acc_uninstall_desc">只在你在本应用里点了「自动卸载」时使用：帮你在系统的卸载弹窗里点「卸载 / 确定」，一个点完再点下一个。平时不会读取或操作屏幕上的任何内容。</string>
 </resources>
