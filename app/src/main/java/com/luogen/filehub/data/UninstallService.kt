@@ -66,6 +66,16 @@ class UninstallService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!UninstallCenter.autoRunning) return
+        // 有些 ROM 卸不掉系统应用时只弹一个 Toast（“系统应用无法卸载”），不弹任何页面：
+        // 无障碍能收到 Toast 事件，这里把原因接住，立刻判定失败，不会干等到超时
+        if (event != null && event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+            if (UninstallCenter.expectedPackage == null) return
+            val t = try { event.text?.joinToString(" ") ?: "" } catch (_: Throwable) { "" }
+            if (t.isNotBlank() && (failureCtx.any { t.contains(it) } || t.contains("失败") || t.contains("无法"))) {
+                UninstallCenter.noteFailed(t.trim().take(60))
+            }
+            return
+        }
         if (UninstallCenter.expectedPackage == null && !UninstallCenter.dismissMode) return
         val root = rootInActiveWindow ?: return
         val pkgName = root.packageName?.toString() ?: return
