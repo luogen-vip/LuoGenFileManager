@@ -49,12 +49,65 @@ object UninstallCenter {
     private var currentPkg: String? = null
     private var timeout: Runnable? = null
 
+    /** 无障碍权限实时状态（界面直接用这个，开关一动就变） */
+    var accEnabled by mutableStateOf(false)
+        private set
+
+    private var am: android.view.accessibility.AccessibilityManager? = null
+    private var watched = false
+    private val accListener =
+        android.view.accessibility.AccessibilityManager.AccessibilityStateChangeListener { refreshAcc() }
+
+    /** App 一起来就挂监听：无障碍开了/关了都是秒级感知，不靠用户去点刷新 */
+    fun watch(ctx: Context) {
+        appCtx = ctx.applicationContext
+        refreshAcc()
+        if (watched) return
+        try {
+            val c = ctx.applicationContext
+            val m = c.getSystemService(Context.ACCESSIBILITY_SERVICE)
+                as android.view.accessibility.AccessibilityManager
+            am = m
+            m.addAccessibilityStateChangeListener(accListener)
+            watched = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 重新读一次真实状态；返回当前是否开启 */
+    fun refreshAcc(): Boolean {
+        val c = appCtx ?: return accEnabled
+        val on = isAccessibilityEnabled(c)
+        if (on != accEnabled) accEnabled = on
+        if (!on && running && auto) stop("无障碍权限已关闭，已停止自动卸载")
+        return on
+    }
+
     /** 无障碍权限有没有真的开（用户随时可能去设置里关掉） */
     fun isAccessibilityEnabled(ctx: Context): Boolean {
+        // 1) 直接读系统设置里的已启用列表：比 AccessibilityManager 的缓存更即时
+        try {
+            val flat = android.content.ComponentName(ctx, UninstallService::class.java)
+                .flattenToString()
+            val short = android.content.ComponentName(ctx, UninstallService::class.java)
+                .flattenToShortString()
+            val s = android.provider.Settings.Secure.getString(
+                ctx.contentResolver,
+                android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: ""
+            if (s.isNotEmpty()) {
+                val hit = s.split(':').any { it.equals(flat, true) || it.equals(short, true) }
+                if (hit) return true
+                // 有些 ROM 存的是简写（包名/类名），再做一次包含判断
+                if (s.contains(UninstallService::class.java.name)) return true
+            }
+        } catch (_: Throwable) {
+        }
+        // 2) 再用 AccessibilityManager 兜底
         return try {
-            val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE)
+            val m = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE)
                 as android.view.accessibility.AccessibilityManager
-            am.getEnabledAccessibilityServiceList(
+            m.getEnabledAccessibilityServiceList(
                 android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK
             ).any { info ->
                 val si = info.resolveInfo?.serviceInfo ?: return@any false
