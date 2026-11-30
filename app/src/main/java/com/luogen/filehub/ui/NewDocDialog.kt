@@ -39,10 +39,12 @@ private val DOC_PRESETS = listOf(
  */
 @Composable
 fun NewDocDialog(
-    dir: File,
+    initialDir: File,
     onDismiss: () -> Unit,
-    onCreate: (String) -> Unit
+    onCreate: (String, File) -> Unit
 ) {
+    var dir by remember { mutableStateOf(initialDir) }
+    var picking by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var ext by remember { mutableStateOf("txt") }
     var err by remember { mutableStateOf<String?>(null) }
@@ -95,7 +97,16 @@ fun NewDocDialog(
                     fontSize = 11.sp, color = TextDim
                 )
                 Spacer(Modifier.height(6.dp))
-                Text("新文件建在 ${dir.absolutePath}", fontSize = 10.sp, color = TextDim, maxLines = 2)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "建到：${dir.absolutePath}",
+                        fontSize = 10.sp, color = TextDim, maxLines = 2,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { keyboard?.hide(); picking = true }) {
+                        Text("换文件夹", fontSize = 12.sp)
+                    }
+                }
                 err?.let {
                     Spacer(Modifier.height(8.dp))
                     Text(it, color = DangerRed, fontSize = 12.sp)
@@ -112,13 +123,25 @@ fun NewDocDialog(
                     n.contains('/') -> err = "文件名里不能有 /"
                     else -> {
                         keyboard?.hide()
-                        onCreate(n)
+                        onCreate(n, dir)
                     }
                 }
             }) { Text("创建") }
         },
         dismissButton = { TextButton(onClick = { keyboard?.hide(); onDismiss() }) { Text("取消") } }
     )
+
+    if (picking) {
+        DestPickerDialog(
+            title = "建到哪个文件夹",
+            startDir = dir.absolutePath,
+            onDismiss = { picking = false },
+            onPick = { picked ->
+                picking = false
+                dir = File(picked)
+            }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

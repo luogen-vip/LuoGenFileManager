@@ -156,7 +156,44 @@ class FileRepo(private val ctx: Context) {
     private val archiveFilter: (FileItem) -> Boolean = { !it.isDir && it.ext in TypeDetect.ARCHIVE_EXT && it.ext != "apk" }
     private val apkFilter: (FileItem) -> Boolean = { it.ext == "apk" }
 
-    fun docs(): List<FileItem> = allMediaFiles().filter(docFilter)
+    /**
+     * 刚新建/刚改名的文档，媒体库往往还没索引到（甚至一直是 0 字节），
+     * 所以文档分类除了媒体库，再直接扫一遍文档相关的几个目录，按磁盘真实时间/大小补齐。
+     */
+    fun localDocs(limit: Int = 600): List<FileItem> {
+        val root = Environment.getExternalStorageDirectory()
+        val out = ArrayList<FileItem>()
+        fun walk(d: File, depth: Int) {
+            if (out.size >= limit) return
+            val list = try { d.listFiles() } catch (_: Throwable) { null } ?: return
+            for (f in list) {
+                if (out.size >= limit) return
+                if (f.isDirectory) {
+                    if (depth < 3 && !f.name.startsWith(".")) walk(f, depth + 1)
+                } else if (f.name.substringAfterLast('.', "").lowercase() in TypeDetect.DOC_EXT) {
+                    out.add(
+                        FileItem(
+                            path = f.absolutePath, name = f.name, size = f.length(),
+                            modified = f.lastModified(), mime = ""
+                        )
+                    )
+                }
+            }
+        }
+        listOf("Documents", "Download", "Downloads").forEach { walk(File(root, it), 1) }
+        return out
+    }
+
+    fun docs(): List<FileItem> {
+        val media = allMediaFiles().filter(docFilter)
+        val local = try { localDocs() } catch (_: Throwable) { emptyList() }
+        val seen = HashSet<String>(media.size + local.size)
+        return (media + local).filter { seen.add(it.path) }
+            .mapNotNull { it2 ->
+                val f = File(it2.path)
+                if (f.isFile) it2.copy(size = f.length(), modified = f.lastModified()) else null
+            }
+    }
     fun archives(): List<FileItem> = allMediaFiles().filter(archiveFilter)
 
     /** 只查 .apk，避免每次刷新都把一万多条媒体记录全扫一遍；同时剔除已被删掉的文件 */
