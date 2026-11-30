@@ -45,6 +45,7 @@ class UninstallService : AccessibilityService() {
     private var lastWindowId = -1
     private var clicksInWindow = 0
     private var failureNotified = false
+    private var loop: Runnable? = null
 
     override fun onServiceConnected() {
         alive = true
@@ -56,6 +57,7 @@ class UninstallService : AccessibilityService() {
 
     override fun onDestroy() {
         alive = false
+        loop = null
         if (instance === this) instance = null
         pending?.let { main.removeCallbacks(it) }
         pending = null
@@ -74,7 +76,28 @@ class UninstallService : AccessibilityService() {
         val act = Runnable { tryClick() }
         pending = act
         // 弹窗动画/内容还没铺好时点是点空的，等它稳定
-        main.postDelayed(act, 620)
+        main.postDelayed(act, 260)
+        ensureLoop()
+    }
+
+    /** 光靠事件不可靠（有的页面不再发事件），这里 300ms 兜底看一眼，看到就点 */
+    private fun ensureLoop() {
+        if (loop != null) return
+        val h = main
+        val r = object : Runnable {
+            override fun run() {
+                if (!UninstallCenter.autoRunning ||
+                    (UninstallCenter.expectedPackage == null && !UninstallCenter.dismissMode)
+                ) {
+                    loop = null
+                    return
+                }
+                try { tryClick() } catch (_: Throwable) {}
+                h.postDelayed(this, 300)
+            }
+        }
+        loop = r
+        h.postDelayed(r, 300)
     }
 
     private fun isInstaller(p: String): Boolean =
@@ -95,8 +118,9 @@ class UninstallService : AccessibilityService() {
             failureNotified = false
         }
         if (clicksInWindow >= 2) return
+        UninstallCenter.noteDialogSeen()
         val now = System.currentTimeMillis()
-        if (now - lastClickAt < 700) return
+        if (now - lastClickAt < 500) return
 
         val texts = ArrayList<String>()
         collectTexts(root, texts, 600)

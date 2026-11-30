@@ -59,6 +59,25 @@ object UninstallCenter {
     private var currentPkg: String? = null
     private var timeout: Runnable? = null
 
+    /** 发起卸载的 Activity：从 Activity 发起才不会被系统的“后台启动限制”拦掉 */
+    private var activityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
+    private var pendingLaunch: Job? = null
+    private var retries = 0
+    /** 这一次的系统卸载弹窗到底有没有真的弹出来（无障碍服务看到窗口就置真） */
+    private var dialogSeen = false
+
+    /** 从 Dialog 里拿到的 Context 往往是被包了一层的，往上剥到 Activity */
+    private fun findActivity(c: Context?): android.app.Activity? {
+        var x = c
+        var guard = 0
+        while (x is android.content.ContextWrapper && guard < 10) {
+            if (x is android.app.Activity) return x
+            x = x.baseContext
+            guard++
+        }
+        return null
+    }
+
     /** 无障碍权限实时状态（界面直接用这个，开关一动就变） */
     var accEnabled by mutableStateOf(false)
         private set
@@ -152,6 +171,7 @@ object UninstallCenter {
     fun start(ctx: Context, jobs: List<Job>, autoMode: Boolean) {
         if (jobs.isEmpty() || running) return
         appCtx = ctx.applicationContext
+        activityRef = findActivity(ctx)?.let { java.lang.ref.WeakReference(it) }
         queue = ArrayList(jobs)
         auto = autoMode
         running = true
@@ -176,13 +196,25 @@ object UninstallCenter {
         dismissMode = false
         currentPkg = null
         currentLabel = ""
+        pendingLaunch = null
         cancelTimeout()
         unregister()
         if (reason != null) message = reason
     }
 
+    /** 无障碍服务看到系统卸载窗口了：说明这次弹窗成功了，不需要重发 */
+    fun noteDialogSeen() {
+        dialogSeen = true
+    }
+
     /** 无障碍服务点完一次，通知一下（目前只用来避免点了没反应时干等） */
     fun noteClicked() {}
+
+    /** 窗口焦点回来了（系统弹窗关掉、我们重新可见）：把被系统拦住的发起补上 */
+    fun onFocus(has: Boolean) {
+        if (!has) return
+        if (running && pendingLaunch != null) tryLaunch()
+    }
 
     private fun register(c: Context) {
         if (receiver != null) return
@@ -224,6 +256,7 @@ object UninstallCenter {
             val name = currentLabel
             results = results + Result(name, pkg, true)
             currentPkg = null
+            pendingLaunch = null
             doneCount += 1
             cancelTimeout()
             // 结果页（完成/下一步）顺手点掉：不挡路就更快，挡路时也能被清掉
@@ -250,13 +283,57 @@ object UninstallCenter {
             finish()
             return
         }
-        val c = appCtx ?: run { finish(); return }
+        if (appCtx == null) {
+            finish()
+            return
+        }
         dismissMode = false
         currentPkg = job.pkg
         currentLabel = job.label
         expectedPackage = if (auto) job.pkg else null
-        FileOps.uninstall(c, job.pkg)
+        dialogSeen = false
+        retries = 0
+        pendingLaunch = job
+        tryLaunch()
         scheduleTimeout(if (auto) 25_000L else 90_000L)
+    }
+
+    /**
+     * Android 10 以后，“看不见的界面”是没资格再拉起系统界面的：
+     * 上一个卸载弹窗还盖在上面、我们的界面没焦点时直接 startActivity，会被系统默默吃掉，
+     * 表现就是“这个应用压根没弹出来”。所以这里等焦点回来再发，最多等 1.2 秒兜底。
+     */
+    private fun tryLaunch() {
+        val job = pendingLaunch ?: return
+        if (!running || currentPkg != job.pkg) return
+        val act = activityRef?.get()
+        if (act != null && !act.hasWindowFocus()) {
+            main.postDelayed({
+                if (pendingLaunch === job && running) forceLaunch(job)
+            }, 1200)
+            return
+        }
+        forceLaunch(job)
+    }
+
+    private fun forceLaunch(job: Job) {
+        if (pendingLaunch !== job) return
+        pendingLaunch = null
+        val ctx = activityRef?.get() ?: appCtx ?: return
+        FileOps.uninstall(ctx, job.pkg)
+        if (auto) scheduleSeenCheck(job)
+    }
+
+    /** 发了之后 2 秒还没看到弹窗：说明被系统拦了，重发，最多 2 次 */
+    private fun scheduleSeenCheck(job: Job) {
+        main.postDelayed({
+            if (!running || currentPkg != job.pkg) return@postDelayed
+            if (dialogSeen) return@postDelayed
+            if (retries >= 2) return@postDelayed
+            retries++
+            pendingLaunch = job
+            forceLaunch(job)
+        }, 2000L)
     }
 
     private fun scheduleTimeout(ms: Long) {
@@ -288,6 +365,7 @@ object UninstallCenter {
         val name = currentLabel
         results = results + Result(name, pkg, false, reason)
         currentPkg = null
+        pendingLaunch = null
         expectedPackage = null
         doneCount += 1
         cancelTimeout()
