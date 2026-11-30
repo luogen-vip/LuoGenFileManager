@@ -1124,6 +1124,8 @@ object TypeDetect {
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
         splitVolumeLabel(name)?.let { return it }
+        // 后缀有歧义 / 被改名的：先按文件头与包内结构再判断一次
+        com.luogen.filehub.data.Ambiguous.label(e, file)?.let { return it }
         COMPOUND_LABEL[e]?.let { return it }
         if (e == "ts" && isTsCode(mime)) return "TypeScript 源码"
         EXT_LABEL[e]?.let { return it }

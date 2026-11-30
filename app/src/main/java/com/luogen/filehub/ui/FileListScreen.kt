@@ -847,7 +847,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             startDir = root,
             onDismiss = { compressItems = null },
             onFinished = { msg ->
-                compressItems = null
+                // 不在这里关弹窗：压缩完成弹窗要能点「查看压缩包」
                 selected = emptySet()
                 toast = msg
                 AppState.markDataChanged()

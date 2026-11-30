@@ -655,7 +655,6 @@ fun BrowseScreen(
             startDir = current.absolutePath,
             onDismiss = { compressItems = null },
             onFinished = { msg ->
-                compressItems = null
                 selected = emptySet()
                 toast = msg
                 refresh++
