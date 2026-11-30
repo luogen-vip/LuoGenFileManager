@@ -55,7 +55,8 @@ object AudioWidgets {
             val mgr = AppWidgetManager.getInstance(ctx)
             val big = mgr.getAppWidgetIds(ComponentName(ctx, AudioWidgetProvider::class.java))
             val small = mgr.getAppWidgetIds(ComponentName(ctx, AudioWidgetSmallProvider::class.java))
-            if (big.isEmpty() && small.isEmpty()) return
+            val square = mgr.getAppWidgetIds(ComponentName(ctx, AudioWidgetSquareProvider::class.java))
+            if (big.isEmpty() && small.isEmpty() && square.isEmpty()) return
 
             val path = try { AudioHub.currentPath() } catch (_: Throwable) { null }
             val playing = try { AudioHub.playing } catch (_: Throwable) { false }
@@ -73,13 +74,18 @@ object AudioWidgets {
 
             if (big.isNotEmpty()) {
                 val rv = RemoteViews(ctx.packageName, R.layout.widget_media)
-                bind(ctx, rv, title, sub, art, playing, shuffleOn, repeatMode, small = false)
+                bind(ctx, rv, title, sub, art, playing, shuffleOn, repeatMode, kind = 0)
                 mgr.updateAppWidget(big, rv)
             }
             if (small.isNotEmpty()) {
                 val rv = RemoteViews(ctx.packageName, R.layout.widget_media_small)
-                bind(ctx, rv, title, sub, art, playing, shuffleOn, repeatMode, small = true)
+                bind(ctx, rv, title, sub, art, playing, shuffleOn, repeatMode, kind = 1)
                 mgr.updateAppWidget(small, rv)
+            }
+            if (square.isNotEmpty()) {
+                val rv = RemoteViews(ctx.packageName, R.layout.widget_media_square)
+                bind(ctx, rv, title, sub, art, playing, shuffleOn, repeatMode, kind = 2)
+                mgr.updateAppWidget(square, rv)
             }
         } catch (_: Throwable) {
         }
@@ -94,10 +100,11 @@ object AudioWidgets {
         playing: Boolean,
         shuffleOn: Boolean,
         repeatMode: Int,
-        small: Boolean
+        kind: Int
     ) {
+        val small = kind == 1
         rv.setTextViewText(R.id.widget_title, title)
-        if (!small) rv.setTextViewText(R.id.widget_sub, sub)
+        if (kind == 0) rv.setTextViewText(R.id.widget_sub, sub)
         if (art != null) rv.setImageViewBitmap(R.id.widget_cover, art)
         else rv.setImageViewResource(R.id.widget_cover, R.drawable.ic_cover_default)
 
@@ -119,13 +126,18 @@ object AudioWidgets {
         rv.setOnClickPendingIntent(R.id.widget_cover, openPi)
         rv.setOnClickPendingIntent(R.id.widget_title, openPi)
 
-        if (!small) {
-            rv.setOnClickPendingIntent(R.id.widget_shuffle, action(ctx, "shuffle", 4))
-            rv.setOnClickPendingIntent(R.id.widget_repeat, action(ctx, "repeat", 5))
+        if (kind == 0) {
+            rv.setOnClickPendingIntent(R.id.widget_volume, action(ctx, "volume", 6))
             rv.setImageViewResource(
-                R.id.widget_shuffle,
-                if (shuffleOn) R.drawable.ic_shuffle_on else R.drawable.ic_shuffle_off
+                R.id.widget_volume,
+                when (try { AudioHub.volumeLevel() } catch (_: Throwable) { 0 }) {
+                    1 -> R.drawable.ic_volume_mid
+                    2 -> R.drawable.ic_volume_low
+                    3 -> R.drawable.ic_volume_mute
+                    else -> R.drawable.ic_volume_high
+                }
             )
+            rv.setOnClickPendingIntent(R.id.widget_repeat, action(ctx, "repeat", 5))
             rv.setImageViewResource(
                 R.id.widget_repeat,
                 when (repeatMode) {

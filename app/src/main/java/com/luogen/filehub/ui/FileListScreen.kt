@@ -594,8 +594,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     ) {
                         if (grouped.isNotEmpty()) {
                             grouped.forEach { g ->
-                                item(span = { GridItemSpan(3) }) { DayHeader(g.day, g.list.size) }
-                                items(count = g.list.size, key = { idx -> g.list[idx].key }) { idx ->
+                                item(span = { GridItemSpan(3) }, contentType = "header") { DayHeader(g.day, g.list.size) }
+                                items(count = g.list.size, key = { idx -> g.list[idx].key }, contentType = { "cell" }) { idx ->
                                     val it0 = g.list[idx]
                                     GridCell(
                                         item = it0,
@@ -610,7 +610,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                 }
                             }
                         } else {
-                            items(count = display.size, key = { idx -> display[idx].key }) { idx ->
+                            items(count = display.size, key = { idx -> display[idx].key }, contentType = { "cell" }) { idx ->
                                 val it0 = display[idx]
                                 GridCell(
                                     item = it0,
@@ -630,8 +630,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                         if (grouped.isNotEmpty()) {
                             grouped.forEach { g ->
-                                item { DayHeader(g.day, g.list.size) }
-                                items(count = g.list.size, key = { idx -> g.list[idx].key }) { idx ->
+                                item(contentType = "header") { DayHeader(g.day, g.list.size) }
+                                items(count = g.list.size, key = { idx -> g.list[idx].key }, contentType = { "cell" }) { idx ->
                                     val it0 = g.list[idx]
                                     ListCell(
                                         ctx = ctx, nav = nav, item = it0, siblings = display, cat = cat, appTab = appTab,
@@ -650,7 +650,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                 }
                             }
                         } else {
-                            items(count = display.size, key = { idx -> display[idx].key }) { idx ->
+                            items(count = display.size, key = { idx -> display[idx].key }, contentType = { "cell" }) { idx ->
                                 val it0 = display[idx]
                                 ListCell(
                                     ctx = ctx, nav = nav, item = it0, siblings = display, cat = cat, appTab = appTab,

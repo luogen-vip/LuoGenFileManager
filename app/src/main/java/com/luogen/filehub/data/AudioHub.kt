@@ -62,6 +62,10 @@ object AudioHub {
         private set
     private var startedService = false
     private var restored = false
+    /** 小组件状态签名 + 心跳：切歌/换封面后，桌面卡片立刻跟着变 */
+    private var widgetSig = ""
+    private var widgetBeat: android.os.Handler? = null
+    private var widgetRunning = false
 
     private fun audioSp(): android.content.SharedPreferences? =
         appCtx?.getSharedPreferences("lgfm_audio_state", Context.MODE_PRIVATE)
@@ -203,6 +207,7 @@ object AudioHub {
         }
         restoreState(p)
         pushState()
+        startWidgetBeat()
         return p
     }
 
@@ -502,8 +507,11 @@ object AudioHub {
 
     fun tick() {
         val p = player ?: return
-        position = p.currentPosition
-        duration = p.duration.coerceAtLeast(0)
+        // 只有真的走了 250ms 以上才写状态，避免每秒都触发整页重组（滑动时的“抽一下”）
+        val np = p.currentPosition
+        if (kotlin.math.abs(np - position) >= 250 || np == 0L) position = np
+        val nd = p.duration.coerceAtLeast(0)
+        if (nd != duration) duration = nd
     }
 
     fun stopAndClear() {
@@ -519,7 +527,68 @@ object AudioHub {
         startedService = false
     }
 
+    /** 把当前状态推到桌面小组件；签名没变就跳过，避免无意义的刷新 */
+    private fun syncWidget(force: Boolean = false) {
+        val ctx = appCtx ?: return
+        val sig = "${currentPath()}|$playing|$shuffleOn|$repeatMode|$coverTick|${playlist.size}"
+        if (!force && sig == widgetSig) return
+        widgetSig = sig
+        try { AudioWidgets.update(ctx) } catch (_: Throwable) {}
+    }
+
+    /** 播放中每 700ms 对一次状态：任何一次切歌/暂停都能在一秒内同步到桌面卡片 */
+    private fun startWidgetBeat() {
+        if (widgetRunning) return
+        widgetRunning = true
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        widgetBeat = h
+        val tick = object : Runnable {
+            override fun run() {
+                if (!widgetRunning) return
+                try {
+                    if (appCtx != null) syncWidget()
+                } catch (_: Throwable) {}
+                h.postDelayed(this, 700)
+            }
+        }
+        h.postDelayed(tick, 700)
+    }
+
+    /** 小组件左边的音量键：100% → 60% → 30% → 静音 → 100% 循环 */
+    fun cycleVolume(): Int {
+        val p = player ?: return 0
+        val steps = floatArrayOf(1f, 0.6f, 0.3f, 0f)
+        val cur = p.volume
+        var idx = 0
+        var best = Float.MAX_VALUE
+        steps.forEachIndexed { i, v ->
+            val d = kotlin.math.abs(v - cur)
+            if (d < best) { best = d; idx = i }
+        }
+        val next = steps[(idx + 1) % steps.size]
+        p.volume = next
+        widgetSig = ""
+        pushState()
+        refreshNotification()
+        return when {
+            next == 0f -> 3
+            next <= 0.3f -> 2
+            next <= 0.6f -> 1
+            else -> 0
+        }
+    }
+
+    fun volumeLevel(): Int = when {
+        player == null -> 0
+        player!!.volume == 0f -> 3
+        player!!.volume <= 0.3f -> 2
+        player!!.volume <= 0.6f -> 1
+        else -> 0
+    }
+
     private fun pushState() {
+        // 任何状态变化都顺手推一次小组件（签名相同会跳过）
+        try { syncWidget() } catch (_: Throwable) {}
         val s = session ?: return
         val p = player ?: return
         try {
@@ -688,8 +757,12 @@ object AudioHub {
             "toggle" -> toggle()
             "shuffle" -> cycleShuffle()
             "repeat" -> cycleRepeat()
+            "volume" -> cycleVolume()
             "stop" -> stopAndClear()
         }
+        // 小组件点完立刻回写，图标/歌名/封面同一帧更新
+        widgetSig = ""
+        syncWidget(force = true)
     }
 }
 

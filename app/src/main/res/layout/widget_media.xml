@@ -63,14 +63,14 @@
         android:gravity="center_vertical">
 
         <ImageButton
-            android:id="@+id/widget_shuffle"
+            android:id="@+id/widget_volume"
             android:layout_width="0dp"
             android:layout_height="38dp"
             android:layout_weight="1"
             android:background="@android:color/transparent"
             android:scaleType="centerInside"
-            android:src="@drawable/ic_shuffle_off"
-            android:contentDescription="随机播放" />
+            android:src="@drawable/ic_volume_high"
+            android:contentDescription="音量" />
 
         <ImageButton
             android:id="@+id/widget_prev"

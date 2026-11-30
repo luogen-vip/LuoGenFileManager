@@ -45,7 +45,7 @@ fun MiniPlayerBar(nav: NavStack) {
     LaunchedEffect(Unit) {
         while (true) {
             AudioHub.tick()
-            delay(700)
+            delay(1000)
         }
     }
     val path = AudioHub.currentPath() ?: return

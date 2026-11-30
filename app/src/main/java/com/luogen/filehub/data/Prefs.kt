@@ -7,6 +7,9 @@ import org.json.JSONObject
 
 object Prefs {
     private lateinit var sp: SharedPreferences
+    /** 给后台刷新（小组件等）用的应用上下文 */
+    var appCtx: Context? = null
+        private set
 
     const val KEY_VAULT_CREDS = "vault_creds"
 
@@ -35,6 +38,7 @@ object Prefs {
     }
 
     fun init(c: Context) {
+        appCtx = c.applicationContext
         if (!::sp.isInitialized) {
             sp = c.applicationContext.getSharedPreferences("lgfm", Context.MODE_PRIVATE)
         }
