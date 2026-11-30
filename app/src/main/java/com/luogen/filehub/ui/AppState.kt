@@ -31,6 +31,8 @@ object AppState {
     /** 单个文件内容变了（改大小/改时间）：只更新缓存里这一条，不整表重扫 */
     var fileVersion by mutableStateOf(0)
     var ftpOpenRequested by mutableStateOf(false)
+    /** 从小组件点分类入口时，要打开的页面 */
+    var catOpenRequested by mutableStateOf<String?>(null)
 
     /** 正在从别的 App 接收文件（复制到缓存）时显示的名字，只用来做提示 */
     var externalBusy by mutableStateOf<String?>(null)
@@ -158,9 +160,13 @@ object AppState {
 
     fun cached(key: String): List<FileItem>? = lists[key]
     fun cachedAge(key: String): Long = System.currentTimeMillis() - (listsAt[key] ?: 0L)
+    /** 过期但还留着旧数据的 key：界面继续显示旧内容，后台拿到新数据再替换，不闪空 */
+    private val staleKeys = HashSet<String>()
+
     fun put(key: String, data: List<FileItem>) {
         lists[key] = data
         listsAt[key] = System.currentTimeMillis()
+        staleKeys.remove(key)
     }
     fun drop(vararg keys: String) {
         keys.forEach { lists.remove(it); listsAt.remove(it) }
@@ -169,6 +175,7 @@ object AppState {
     fun dropAllLists() {
         lists.clear()
         listsAt.clear()
+        staleKeys.clear()
     }
 
     /**
@@ -196,10 +203,15 @@ object AppState {
         // 新建/复制/移动/改名/删除后，本地目录兜底扫描也必须失效，
         // 否则 10 秒缓存里还是旧内容，新文件要等缓存过期才出现
         try { com.luogen.filehub.data.LocalScan.invalidate() } catch (_: Throwable) {}
-        dropAllLists()
+        // 注意：不 dropAllLists()——留旧数据继续显示，避免返回列表时先闪一帧空白再填回来
+        staleKeys.addAll(lists.keys)
         countsDirty = true
         cleanDirty = true
         dataVersion++
+        // 文件空间卡（剩余空间/已用比例）跟着刷新
+        try {
+            Prefs.appCtx?.let { c -> com.luogen.filehub.data.FileWidgets.update(c) }
+        } catch (_: Throwable) {}
     }
 
     /** 有缓存先返回缓存（秒开），过期则在后台刷新 */
@@ -210,7 +222,7 @@ object AppState {
         block: suspend () -> List<FileItem>
     ): Pair<List<FileItem>, Boolean> {
         val old = cached(key)
-        val fresh = old != null && cachedAge(key) < ttlMs
+        val fresh = old != null && cachedAge(key) < ttlMs && !staleKeys.contains(key)
         if (!force && fresh) return old to false
         val data = withContext(Dispatchers.IO) {
             try { block() } catch (_: Throwable) { old ?: emptyList() }

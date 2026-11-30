@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         if (intent?.getBooleanExtra("open_audio", false) == true) AppState.audioOpenRequested = true
         if (intent?.getBooleanExtra("open_ftp", false) == true) AppState.ftpOpenRequested = true
+        intent?.getStringExtra("open_cat")?.let { AppState.catOpenRequested = it }
         super.onCreate(savedInstanceState)
         Prefs.init(this)
         // 文件变化监听：下载/删除/移动/新建后界面立刻刷新，不靠手动刷新或杀后台
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (intent.getBooleanExtra("open_audio", false)) AppState.audioOpenRequested = true
         if (intent.getBooleanExtra("open_ftp", false)) AppState.ftpOpenRequested = true
+        intent.getStringExtra("open_cat")?.let { AppState.catOpenRequested = it }
         val req = externalReqOf(intent)
         if (req != null) {
             try { AppState.nav.popToHome() } catch (_: Throwable) {}
@@ -266,6 +268,18 @@ fun AppRoot() {
         if (AppState.ftpOpenRequested) {
             AppState.ftpOpenRequested = false
             try { nav.push(Screen.Ftp) } catch (_: Throwable) {}
+        }
+    }
+    LaunchedEffect(AppState.catOpenRequested) {
+        val name = AppState.catOpenRequested
+        if (name != null) {
+            AppState.catOpenRequested = null
+            catByName(name)?.let { c ->
+                try {
+                    AppState.nav.popToHome()
+                    AppState.nav.push(Screen.CatList(c))
+                } catch (_: Throwable) {}
+            }
         }
     }
     LaunchedEffect(AppState.audioOpenRequested) {
