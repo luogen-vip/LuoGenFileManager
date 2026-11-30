@@ -120,16 +120,23 @@ object FileOps {
         return ok
     }
 
+    /** 最近一次移入回收站的失败原因（全成功时为 null） */
+    var lastTrashError: String? = null
+        private set
+
     fun deleteToTrash(ctx: Context, items: List<FileItem>): Int {
         var ok = 0
+        var err: String? = null
         items.forEach { item ->
-            val f = File(item.path)
-            if (!f.exists()) return@forEach
-            if (TrashStore.moveToTrash(ctx, f)) {
+            val r = TrashStore.moveToTrash(ctx, File(item.path))
+            if (r == null) {
                 ok++
                 Prefs.removeFav(item.path)
+            } else if (err == null) {
+                err = r
             }
         }
+        lastTrashError = err
         return ok
     }
 
@@ -284,6 +291,43 @@ object FileOps {
     }
 
     /** 安装 APK：未开启“安装未知应用”时先跳设置 */
+    /** 安装 APK；成功返回 null，失败返回原因（人话），不再一律说“请授权” */
+    fun installApkWhy(ctx: Context, path: String): String? {
+        val f = File(path)
+        if (PathGuardCheck.locked(path)) {
+            return if (f.canRead())
+                "这是系统里正在使用的安装包，应用本身已经装好了，不能直接安装。想重装或备份，请用「提取安装包」复制一份到 Download。"
+            else
+                "这个安装包在系统安装目录里，本应用读不到，装不了。想重装请用「提取安装包」。"
+        }
+        if (!f.exists()) return "这个安装包已经不在了（可能被移动或删除）"
+        if (!f.canRead()) return "没有读取这个安装包的权限，装不了"
+        if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+            try {
+                ctx.startActivity(
+                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Throwable) {}
+            return "已跳转授权，请允许安装未知应用后再点一次"
+        }
+        val uri = try {
+            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+        } catch (_: Throwable) {
+            return "这个位置的文件没法交给系统安装器（不在可共享范围内）。把它复制到 Download 后再装。"
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            ctx.startActivity(intent)
+            null
+        } catch (_: Throwable) {
+            "系统安装器没响应（可能没有可用的安装程序）"
+        }
+    }
+
     fun installApk(ctx: Context, path: String): Boolean {
         val f = File(path)
         if (!f.exists()) return false
