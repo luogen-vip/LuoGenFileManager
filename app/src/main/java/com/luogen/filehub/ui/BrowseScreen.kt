@@ -132,11 +132,16 @@ fun BrowseScreen(
     // 同一个文件夹复用同一个滚动状态对象：返回时位置不偏不跳
     val listState = remember(scrollKey) { AppState.listStateOf(scrollKey) }
     var firstSortEffect by remember { mutableStateOf(true) }
+    var prevQuery by remember { mutableStateOf(query) }
     LaunchedEffect(sortMode, asc, query) {
         if (firstSortEffect) {
             firstSortEffect = false
+            prevQuery = query
             return@LaunchedEffect
         }
+        val cleared = query.isBlank() && prevQuery.isNotBlank()
+        prevQuery = query
+        if (cleared) return@LaunchedEffect
         try { listState.scrollToItem(0) } catch (_: Throwable) {}
     }
 

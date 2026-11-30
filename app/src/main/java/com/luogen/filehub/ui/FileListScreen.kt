@@ -316,13 +316,19 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         }
     }
 
-    // 换排序 / 搜索 / 切换已安装·安装包才回顶
+    // 换排序 / 开始一次新搜索 / 切换已安装·安装包才回顶；
+    // 把搜索框擦干净不算——那时要回到分类列表原来停留的位置
     var firstSortEffect by remember { mutableStateOf(true) }
+    var prevQuery by remember { mutableStateOf(query) }
     LaunchedEffect(sortMode, asc, query, appTab, gridMode) {
         if (firstSortEffect) {
             firstSortEffect = false
+            prevQuery = query
             return@LaunchedEffect
         }
+        val cleared = query.isBlank() && prevQuery.isNotBlank()
+        prevQuery = query
+        if (cleared) return@LaunchedEffect
         try { listState.scrollToItem(0) } catch (_: Throwable) {}
         try { gridState.scrollToItem(0) } catch (_: Throwable) {}
     }
