@@ -38,7 +38,8 @@ fun CompressDialog(
     items: List<FileItem>,
     startDir: String,
     onDismiss: () -> Unit,
-    onFinished: (String) -> Unit
+    onFinished: (String) -> Unit,
+    onView: (String) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     var format by remember { mutableStateOf("zip") }
@@ -50,6 +51,8 @@ fun CompressDialog(
     var err by remember { mutableStateOf<String?>(null) }
     var showDest by remember { mutableStateOf(false) }
     var prog by remember { mutableStateOf<Prog?>(null) }
+    var doneMsg by remember { mutableStateOf<String?>(null) }
+    var donePath by remember { mutableStateOf("") }
 
     val canEncrypt = format == "zip"
     LaunchedEffect(format) { if (!canEncrypt) encrypt = false else Unit }
@@ -76,8 +79,9 @@ fun CompressDialog(
             }
             prog = null
             if (r.ok) {
+                doneMsg = r.message.ifBlank { "压缩完成" }
+                donePath = out.absolutePath
                 onFinished(r.message)
-                onDismiss()
             } else {
                 err = r.message
             }
@@ -228,6 +232,32 @@ fun CompressDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
+
+    doneMsg?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { doneMsg = null; onDismiss() },
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("压缩完成") },
+            text = {
+                Column {
+                    Text(msg, fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(donePath, fontSize = 11.sp, color = TextDim)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val p = donePath
+                    doneMsg = null
+                    onView(p)
+                    onDismiss()
+                }) { Text("查看压缩包") }
+            },
+            dismissButton = {
+                TextButton(onClick = { doneMsg = null; onDismiss() }) { Text("知道了") }
+            }
+        )
+    }
 
     if (showDest) {
         DestPickerDialog(

@@ -132,6 +132,28 @@ fun BatchRenameDialog(
     )
 }
 
+/** 目录列表小缓存：复制/移动的目标选择器第一次打开也不再现场扫盘 */
+object DirCache {
+    private val map = java.util.concurrent.ConcurrentHashMap<String, List<java.io.File>>()
+
+    fun peek(path: String): List<java.io.File>? = map[path]
+
+    fun list(path: String): List<java.io.File> =
+        map.getOrPut(path) { read(java.io.File(path)) }
+
+    private fun read(dir: java.io.File): List<java.io.File> =
+        (dir.listFiles() ?: emptyArray())
+            .filter { it.isDirectory && !it.name.startsWith(".") }
+            .sortedBy { it.name.lowercase() }
+
+    fun invalidate(path: String) { map.remove(path) }
+
+    /** 后台预热几个最常用目录，弹窗直接有数据 */
+    fun prewarm(paths: List<String>) {
+        paths.forEach { p -> if (map[p] == null) runCatching { map[p] = read(java.io.File(p)) } }
+    }
+}
+
 @Composable
 fun DestPickerDialog(
     title: String,
@@ -143,16 +165,14 @@ fun DestPickerDialog(
     onPick: (String) -> Unit
 ) {
     var current by remember { mutableStateOf(java.io.File(startDir)) }
-    var dirs by remember { mutableStateOf(listOf<java.io.File>()) }
+    var dirs by remember { mutableStateOf(DirCache.peek(startDir) ?: emptyList()) }
     var newFolder by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
 
     LaunchedEffect(current) {
-        // 目录列表放后台读，避免弹窗卡一下
+        // 先在后台读缓存/磁盘，读到就立刻显示，弹窗不等它
         dirs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            (current.listFiles() ?: emptyArray())
-                .filter { it.isDirectory && !it.name.startsWith(".") }
-                .sortedBy { it.name.lowercase() }
+            DirCache.list(current.absolutePath)
         }
     }
 

@@ -56,6 +56,12 @@ import java.io.File
 
 data class Prog(val title: String, val progress: Float?, val msg: String)
 
+internal fun isArchiveFile(item: FileItem): Boolean =
+    item.path.substringAfterLast('.', "").lowercase() in setOf(
+        "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "xz", "txz", "zst", "tzst",
+        "lz4", "tlz4", "br", "tbr", "iso", "cab", "jar", "apk", "xapk", "wim", "esd", "cpio", "ar", "lzma", "z"
+    )
+
 internal data class ActionSpec(val label: String, val icon: ImageVector, val run: () -> Unit)
 
 private data class DayGroup(val day: String, val list: List<FileItem>)
@@ -109,6 +115,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var showDelete by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
     var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var encryptItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var archiveChoice by remember { mutableStateOf<FileItem?>(null) }
     var showRestoreConfirm by remember { mutableStateOf(false) }
     var showRestoreDefaultConfirm by remember { mutableStateOf(false) }
@@ -521,13 +528,14 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             selected = emptySet()
                         },
                         ActionSpec(
-                            if (cat == Cat.ARCHIVE && selItems.size == 1) "解压 / 压缩" else "压缩",
+                            if (selItems.size == 1 && isArchiveFile(selItems[0])) "解压 / 压缩" else "压缩",
                             Icons.Filled.FolderZip
                         ) {
-                            // 只选了一个压缩包：既可能想看内容，也可能想再压一层；选多个（哪怕都是压缩包）就是压缩
-                            if (cat == Cat.ARCHIVE && selItems.size == 1) archiveChoice = selItems[0]
+                            // 只选了一个压缩包（不管在哪个分类、哪个文件夹）：先问是查看内容还是再压一层
+                            if (selItems.size == 1 && isArchiveFile(selItems[0])) archiveChoice = selItems[0]
                             else compressItems = selItems
                         },
+                        ActionSpec("加密文件", Icons.Filled.Lock) { encryptItems = selItems },
                         ActionSpec("恢复默认名", Icons.Filled.SettingsBackupRestore) { showRestoreDefaultConfirm = true },
                         ActionSpec("详情", Icons.Filled.Info) {
                             if (selItems.size == 1) showInfo = selItems[0] else toast = "只能看单个文件详情"
@@ -818,6 +826,21 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         )
     }
 
+    encryptItems?.let { list ->
+        EncryptFilesDialog(
+            items = list,
+            onDismiss = { encryptItems = null },
+            onFinished = { msg ->
+                encryptItems = null
+                selected = emptySet()
+                toast = msg
+                AppState.markDataChanged()
+                AppState.countsDirty = true
+                force++
+            }
+        )
+    }
+
     compressItems?.let { list ->
         CompressDialog(
             items = list,
@@ -830,7 +853,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 AppState.markDataChanged()
                 AppState.countsDirty = true
                 force++
-            }
+            },
+            onView = { p -> nav.push(Screen.ArchiveView(p)) }
         )
     }
 

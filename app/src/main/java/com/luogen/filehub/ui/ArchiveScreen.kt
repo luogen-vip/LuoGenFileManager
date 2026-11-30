@@ -50,6 +50,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     var toast by remember { mutableStateOf<String?>(null) }
     var filter by remember(path) { mutableStateOf(AppState.archiveFilter(path)) }
     var pendingEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
+    var nestedEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var doneDir by remember { mutableStateOf<String?>(null) }
     var doneMsg by remember { mutableStateOf("") }
 
@@ -168,6 +169,44 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
             } else if (r != null) {
                 toast = r.message
             }
+        }
+    }
+
+    // 包中包：内层压缩包先解到缓存，再作为新的压缩包页面打开；如果内层也加密，会在新页面再要一次密码
+    fun openNested(entry: ArchiveEntry) {
+        if (entry.encrypted && password == null) {
+            askPassword(entry.name, false) { retryAfterPwd = null; openNested(entry) }
+            return
+        }
+        scope.launch {
+            prog = Prog("正在解出内层压缩包", null, entry.name)
+            var pwdIssue: Throwable? = null
+            val out = withContext(Dispatchers.IO) {
+                try {
+                    val dir = File(ctx.cacheDir, "nested/" + System.currentTimeMillis())
+                    dir.mkdirs()
+                    val r = ArchiveUtil.extractOne(file, entry.name, dir, password)
+                    if (!r.ok) throw IllegalStateException(r.message)
+                    val safe = entry.name.substringAfterLast('/')
+                    val made = File(dir, entry.name)
+                    when {
+                        made.isFile -> made
+                        File(dir, safe).isFile -> File(dir, safe)
+                        else -> dir.listFiles()?.firstOrNull { it.isFile }
+                    }
+                } catch (t: Throwable) {
+                    pwdIssue = t
+                    null
+                }
+            }
+            prog = null
+            val issue = pwdIssue
+            if (issue != null) {
+                if (!handlePwd(issue) { openNested(entry) }) toast = "打开失败：${issue.message ?: "未知错误"}"
+                return@launch
+            }
+            if (out != null) nav.push(Screen.ArchiveView(out.absolutePath))
+            else toast = "没能解出这个内层压缩包"
         }
     }
 
@@ -311,7 +350,11 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                             Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (!e.isDir) pendingEntry = e
+                                    if (!e.isDir) {
+                                        if (isArchiveFile(FileItem(path = e.name, name = e.name.substringAfterLast('/'), mime = "")))
+                                            nestedEntry = e
+                                        else pendingEntry = e
+                                    }
                                 }
                                 .padding(horizontal = 14.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -357,6 +400,29 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 showDest = false
                 extractAll(dest)
             }
+        )
+    }
+
+    nestedEntry?.let { e ->
+        AlertDialog(
+            onDismissRequest = { nestedEntry = null },
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("压缩包里的压缩包") },
+            text = {
+                Text(
+                    "「${e.name.substringAfterLast('/')}」本身也是个压缩包。要在应用里直接打开它吗？" +
+                        "里面如果还加密，会再让你输一次密码。",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val entry = e
+                    nestedEntry = null
+                    openNested(entry)
+                }) { Text("打开这个压缩包") }
+            },
+            dismissButton = { TextButton(onClick = { nestedEntry = null }) { Text("取消") } }
         )
     }
 
