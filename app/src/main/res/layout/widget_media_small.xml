@@ -4,17 +4,18 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="horizontal"
-    android:background="@drawable/bg_widget_card"
-    android:padding="8dp"
+    android:background="@drawable/bg_widget_card_light"
+    android:paddingLeft="10dp"
+    android:paddingRight="6dp"
     android:gravity="center_vertical">
 
     <ImageView
         android:id="@+id/widget_cover"
-        android:layout_width="42dp"
-        android:layout_height="42dp"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
         android:scaleType="centerCrop"
-        android:src="@drawable/ic_cover_placeholder"
-        android:contentDescription="@null" />
+        android:src="@drawable/ic_cover_default"
+        android:contentDescription="封面" />
 
     <TextView
         android:id="@+id/widget_title"
@@ -26,33 +27,36 @@
         android:ellipsize="end"
         android:textSize="12sp"
         android:textStyle="bold"
-        android:textColor="#FFFFFFFF"
+        android:textColor="#101828"
         android:text="罗根文件管家" />
 
     <ImageButton
         android:id="@+id/widget_prev"
-        android:layout_width="36dp"
-        android:layout_height="36dp"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
         android:background="@android:color/transparent"
         android:scaleType="centerInside"
-        android:src="@android:drawable/ic_media_previous"
+        android:padding="6dp"
+        android:src="@drawable/ic_prev"
         android:contentDescription="上一曲" />
 
     <ImageButton
         android:id="@+id/widget_toggle"
-        android:layout_width="36dp"
-        android:layout_height="36dp"
-        android:background="@android:color/transparent"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:background="@drawable/bg_widget_play"
         android:scaleType="centerInside"
-        android:src="@android:drawable/ic_media_play"
+        android:padding="7dp"
+        android:src="@drawable/ic_play"
         android:contentDescription="播放或暂停" />
 
     <ImageButton
         android:id="@+id/widget_next"
-        android:layout_width="36dp"
-        android:layout_height="36dp"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
         android:background="@android:color/transparent"
         android:scaleType="centerInside"
-        android:src="@android:drawable/ic_media_next"
+        android:padding="6dp"
+        android:src="@drawable/ic_next"
         android:contentDescription="下一曲" />
 </LinearLayout>

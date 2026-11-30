@@ -4,8 +4,11 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:orientation="vertical"
-    android:background="@drawable/bg_widget_card"
-    android:padding="12dp">
+    android:background="@drawable/bg_widget_card_light"
+    android:paddingLeft="14dp"
+    android:paddingRight="14dp"
+    android:paddingTop="12dp"
+    android:paddingBottom="8dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -16,11 +19,11 @@
 
         <ImageView
             android:id="@+id/widget_cover"
-            android:layout_width="60dp"
-            android:layout_height="60dp"
+            android:layout_width="62dp"
+            android:layout_height="62dp"
             android:scaleType="centerCrop"
-            android:src="@drawable/ic_cover_placeholder"
-            android:contentDescription="@null" />
+            android:src="@drawable/ic_cover_default"
+            android:contentDescription="封面" />
 
         <LinearLayout
             android:layout_width="0dp"
@@ -35,21 +38,21 @@
                 android:layout_height="wrap_content"
                 android:maxLines="1"
                 android:ellipsize="end"
-                android:textSize="14sp"
+                android:textSize="15sp"
                 android:textStyle="bold"
-                android:textColor="#FFFFFFFF"
+                android:textColor="#101828"
                 android:text="罗根文件管家" />
 
             <TextView
                 android:id="@+id/widget_sub"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
                 android:maxLines="1"
                 android:ellipsize="end"
                 android:textSize="11sp"
-                android:textColor="#B3FFFFFF"
-                android:text="还没有播放" />
+                android:textColor="#6B778C"
+                android:text="点播放，放全部歌曲" />
         </LinearLayout>
     </LinearLayout>
 
@@ -62,51 +65,58 @@
         <ImageButton
             android:id="@+id/widget_shuffle"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="38dp"
             android:layout_weight="1"
             android:background="@android:color/transparent"
             android:scaleType="centerInside"
-            android:src="@android:drawable/ic_menu_sort_by_size"
+            android:src="@drawable/ic_shuffle_off"
             android:contentDescription="随机播放" />
 
         <ImageButton
             android:id="@+id/widget_prev"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="38dp"
             android:layout_weight="1"
             android:background="@android:color/transparent"
             android:scaleType="centerInside"
-            android:src="@android:drawable/ic_media_previous"
+            android:src="@drawable/ic_prev"
             android:contentDescription="上一曲" />
 
-        <ImageButton
-            android:id="@+id/widget_toggle"
+        <FrameLayout
             android:layout_width="0dp"
-            android:layout_height="34dp"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:scaleType="centerInside"
-            android:src="@android:drawable/ic_media_play"
-            android:contentDescription="播放或暂停" />
+            android:layout_height="38dp"
+            android:layout_weight="1.2">
+
+            <ImageButton
+                android:id="@+id/widget_toggle"
+                android:layout_width="38dp"
+                android:layout_height="38dp"
+                android:layout_gravity="center"
+                android:background="@drawable/bg_widget_play"
+                android:scaleType="centerInside"
+                android:padding="7dp"
+                android:src="@drawable/ic_play"
+                android:contentDescription="播放或暂停" />
+        </FrameLayout>
 
         <ImageButton
             android:id="@+id/widget_next"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="38dp"
             android:layout_weight="1"
             android:background="@android:color/transparent"
             android:scaleType="centerInside"
-            android:src="@android:drawable/ic_media_next"
+            android:src="@drawable/ic_next"
             android:contentDescription="下一曲" />
 
         <ImageButton
             android:id="@+id/widget_repeat"
             android:layout_width="0dp"
-            android:layout_height="34dp"
+            android:layout_height="38dp"
             android:layout_weight="1"
             android:background="@android:color/transparent"
             android:scaleType="centerInside"
-            android:src="@android:drawable/ic_menu_rotate"
+            android:src="@drawable/ic_repeat_off"
             android:contentDescription="循环方式" />
     </LinearLayout>
 </LinearLayout>

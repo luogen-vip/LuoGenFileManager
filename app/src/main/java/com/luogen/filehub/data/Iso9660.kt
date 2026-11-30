@@ -21,8 +21,38 @@ class Iso9660(private val file: File) {
     private var rootLba = 0L
     private var rootLen = 0L
 
+    /** 镜像起点偏移：.iso 是 0；.img / .nrg / 带引导头的光盘镜像里 ISO 结构可能往后偏 */
+    private val base: Long = detectBase(file) ?: 0L
+
     init {
+        if (detectBase(file) == null) throw IllegalArgumentException("不是有效的 ISO/光盘镜像")
         parseVolume()
+    }
+
+    companion object {
+        /** 在文件里找 ISO9660 的卷描述符（第 16 扇区的 "CD001"），找不到返回 null */
+        fun detectBase(file: File): Long? {
+            try {
+                RandomAccessFile(file, "r").use { f ->
+                    val len = f.length()
+                    if (len < 17L * 2048) return null
+                    // 先看标准位置
+                    val head = ByteArray(6)
+                    f.seek(16L * 2048 + 1)
+                    if (f.read(head) == 5 && String(head, 0, 5, Charsets.US_ASCII) == "CD001") return 0L
+                    // 再扫前 8MB 里每个 2048 扇区边界（.img 带 MBR/引导头的情况）
+                    val limit = minOf(len - 17L * 2048, 8L * 1024 * 1024)
+                    var off = 2048L
+                    while (off <= limit) {
+                        f.seek(off + 16L * 2048 + 1)
+                        if (f.read(head) == 5 && String(head, 0, 5, Charsets.US_ASCII) == "CD001") return off
+                        off += 2048
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            return null
+        }
     }
 
     private fun u8(b: Byte): Int = b.toInt() and 0xFF
@@ -35,7 +65,7 @@ class Iso9660(private val file: File) {
         var jolietSet = false
         for (s in 16..32) {
             val buf = ByteArray(sectorSize)
-            raf.seek(s.toLong() * sectorSize)
+            raf.seek(base + s.toLong() * sectorSize)
             val n = raf.read(buf)
             if (n < sectorSize) break
             val type = u8(buf[0])
@@ -61,7 +91,7 @@ class Iso9660(private val file: File) {
 
     private fun readDirData(lba: Long, len: Long): ByteArray {
         val out = ByteArray(len.toInt().coerceAtLeast(0))
-        raf.seek(lba * sectorSize)
+        raf.seek(base + lba * sectorSize)
         var read = 0
         while (read < out.size) {
             val n = raf.read(out, read, out.size - read)
@@ -136,7 +166,7 @@ class Iso9660(private val file: File) {
     }
 
     fun extractTo(entry: IsoEntry, target: File) {
-        raf.seek(entry.lba * sectorSize)
+        raf.seek(base + entry.lba * sectorSize)
         FileOutputStream(target).use { fos ->
             var left = entry.dataLen
             val buf = ByteArray(64 * 1024)

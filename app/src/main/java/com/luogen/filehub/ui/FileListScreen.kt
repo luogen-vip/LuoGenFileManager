@@ -59,7 +59,8 @@ data class Prog(val title: String, val progress: Float?, val msg: String)
 internal fun isArchiveFile(item: FileItem): Boolean =
     item.path.substringAfterLast('.', "").lowercase() in setOf(
         "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "xz", "txz", "zst", "tzst",
-        "lz4", "tlz4", "br", "tbr", "iso", "cab", "jar", "apk", "xapk", "wim", "esd", "cpio", "ar", "lzma", "z"
+        "lz4", "tlz4", "br", "tbr", "iso", "img", "udf", "cue", "nrg", "toast", "cdr", "dmg",
+        "cab", "jar", "apk", "xapk", "wim", "esd", "cpio", "ar", "lzma", "z"
     )
 
 internal data class ActionSpec(val label: String, val icon: ImageVector, val run: () -> Unit)

@@ -7,17 +7,21 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.view.View
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import android.widget.RemoteViews
 import com.luogen.filehub.ui.MainActivity
 import com.luogen.filehub.R
 import java.io.File
 
 /**
- * 桌面播放器小组件：上一曲 / 播放暂停 / 下一曲 / 随机 / 循环。
- * 状态全部取自 AudioHub，点击走同一个 AudioActionReceiver，
- * 所以小组件、系统通知、App 内播放器三处永远同步。
+ * 桌面播放器小组件：随机 / 上一曲 / 播放暂停 / 下一曲 / 循环。
+ * 状态全部来自 AudioHub，点击统一走 AudioActionReceiver，
+ * 所以桌面小组件、通知栏、App 内播放器三处状态永远一致。
+ * 没在播歌时点播放，会自动把音频分类里的歌全部排进队列开播。
  */
 class AudioWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
@@ -52,25 +56,29 @@ object AudioWidgets {
             val big = mgr.getAppWidgetIds(ComponentName(ctx, AudioWidgetProvider::class.java))
             val small = mgr.getAppWidgetIds(ComponentName(ctx, AudioWidgetSmallProvider::class.java))
             if (big.isEmpty() && small.isEmpty()) return
+
             val path = try { AudioHub.currentPath() } catch (_: Throwable) { null }
-            val title = path?.let { File(it).name } ?: "罗根文件管家"
-            val sub = when {
-                path == null -> "还没有播放"
-                AudioHub.playing -> "正在播放 · 罗根文件管家"
-                else -> "已暂停 · 罗根文件管家"
-            }
-            val art = path?.let { cover(ctx, it) }
+            val playing = try { AudioHub.playing } catch (_: Throwable) { false }
             val shuffleOn = try { AudioHub.shuffleOn } catch (_: Throwable) { false }
             val repeatMode = try { AudioHub.repeatMode } catch (_: Throwable) { 0 }
+            val count = try { AudioHub.playlist.size } catch (_: Throwable) { 0 }
+
+            val title = path?.let { File(it).name } ?: "罗根文件管家"
+            val sub = when {
+                path == null -> "点播放，放全部歌曲"
+                playing -> "正在播放 · 共 $count 首"
+                else -> "已暂停 · 共 $count 首"
+            }
+            val art = path?.let { cover(ctx, it) }
 
             if (big.isNotEmpty()) {
                 val rv = RemoteViews(ctx.packageName, R.layout.widget_media)
-                bind(ctx, rv, title, sub, art, shuffleOn, repeatMode, small = false)
+                bind(ctx, rv, title, sub, art, playing, shuffleOn, repeatMode, small = false)
                 mgr.updateAppWidget(big, rv)
             }
             if (small.isNotEmpty()) {
                 val rv = RemoteViews(ctx.packageName, R.layout.widget_media_small)
-                bind(ctx, rv, title, sub, art, shuffleOn, repeatMode, small = true)
+                bind(ctx, rv, title, sub, art, playing, shuffleOn, repeatMode, small = true)
                 mgr.updateAppWidget(small, rv)
             }
         } catch (_: Throwable) {
@@ -83,6 +91,7 @@ object AudioWidgets {
         title: String,
         sub: String,
         art: Bitmap?,
+        playing: Boolean,
         shuffleOn: Boolean,
         repeatMode: Int,
         small: Boolean
@@ -90,49 +99,39 @@ object AudioWidgets {
         rv.setTextViewText(R.id.widget_title, title)
         if (!small) rv.setTextViewText(R.id.widget_sub, sub)
         if (art != null) rv.setImageViewBitmap(R.id.widget_cover, art)
-        else rv.setImageViewResource(R.id.widget_cover, R.drawable.ic_cover_placeholder)
+        else rv.setImageViewResource(R.id.widget_cover, R.drawable.ic_cover_default)
 
         rv.setImageViewResource(
             R.id.widget_toggle,
-            if (try { AudioHub.playing } catch (_: Throwable) { false })
-                android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+            if (playing) R.drawable.ic_pause else R.drawable.ic_play
         )
-
         rv.setOnClickPendingIntent(R.id.widget_toggle, action(ctx, "toggle", 1))
         rv.setOnClickPendingIntent(R.id.widget_prev, action(ctx, "prev", 2))
         rv.setOnClickPendingIntent(R.id.widget_next, action(ctx, "next", 3))
 
-        // 点封面/标题直接进 App 的播放页
+        // 点封面 / 歌名：直接进 App 的播放页看封面和进度
         val open = Intent(ctx, MainActivity::class.java)
             .putExtra("open_audio", true)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        rv.setOnClickPendingIntent(
-            R.id.widget_cover,
-            PendingIntent.getActivity(ctx, 21, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val openPi = PendingIntent.getActivity(
+            ctx, 21, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        rv.setOnClickPendingIntent(
-            R.id.widget_title,
-            PendingIntent.getActivity(ctx, 22, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        )
+        rv.setOnClickPendingIntent(R.id.widget_cover, openPi)
+        rv.setOnClickPendingIntent(R.id.widget_title, openPi)
 
         if (!small) {
             rv.setOnClickPendingIntent(R.id.widget_shuffle, action(ctx, "shuffle", 4))
             rv.setOnClickPendingIntent(R.id.widget_repeat, action(ctx, "repeat", 5))
-            rv.setViewVisibility(
-                R.id.widget_shuffle,
-                if (shuffleOn) View.VISIBLE else View.VISIBLE
-            )
-            // 开了的状态换成实心一点的图标，一眼能看出来
             rv.setImageViewResource(
                 R.id.widget_shuffle,
-                if (shuffleOn) android.R.drawable.ic_menu_compass else android.R.drawable.ic_menu_sort_by_size
+                if (shuffleOn) R.drawable.ic_shuffle_on else R.drawable.ic_shuffle_off
             )
             rv.setImageViewResource(
                 R.id.widget_repeat,
                 when (repeatMode) {
-                    1 -> android.R.drawable.ic_menu_revert      // 单曲循环
-                    2 -> android.R.drawable.ic_menu_sort_by_size // 随机
-                    else -> android.R.drawable.ic_menu_rotate    // 顺序
+                    1 -> R.drawable.ic_repeat_one
+                    2 -> R.drawable.ic_shuffle_on
+                    else -> R.drawable.ic_repeat_off
                 }
             )
         }
@@ -146,33 +145,36 @@ object AudioWidgets {
         )
     }
 
-    /** 封面：从音频文件里取内嵌封面，取不到返回 null（界面显示默认封面） */
+    /** 封面：优先 App 里设置的自定义封面，再退回音频内嵌封面；圆角裁一下 */
     private fun cover(ctx: Context, path: String): Bitmap? {
-        coverCache[path]?.let { return it }
-        if (coverCache.containsKey(path)) return null
-        var bmp: Bitmap? = null
-        try {
-            val mmr = android.media.MediaMetadataRetriever()
-            mmr.setDataSource(path)
-            bmp = mmr.embeddedPicture?.let { bytes ->
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            }
-            mmr.release()
+        if (coverCache.containsKey(path)) return coverCache[path]
+        val raw = try { AudioHub.coverBitmap(ctx, path, 320) } catch (_: Throwable) { null }
+        val out = raw?.let { round(it, 26f) }
+        coverCache[path] = out
+        if (coverCache.size > 10) {
+            coverCache.keys.take(3).forEach { coverCache.remove(it) }
+        }
+        return out
+    }
+
+    private fun round(src: Bitmap, radius: Float): Bitmap {
+        return try {
+            val size = minOf(src.width, src.height)
+            val sq = if (src.width == src.height) src
+            else Bitmap.createBitmap(src, (src.width - size) / 2, (src.height - size) / 2, size, size)
+            val out = Bitmap.createBitmap(sq.width, sq.height, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.shader = BitmapShader(sq, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            c.drawRoundRect(RectF(0f, 0f, sq.width.toFloat(), sq.height.toFloat()), radius, radius, p)
+            out
         } catch (_: Throwable) {
+            src
         }
-        val scaled = try {
-            bmp?.let { b ->
-                val max = 320
-                if (b.width > max || b.height > max) {
-                    val r = max.toFloat() / maxOf(b.width, b.height)
-                    Bitmap.createScaledBitmap(b, (b.width * r).toInt(), (b.height * r).toInt(), true)
-                } else b
-            }
-        } catch (_: Throwable) { bmp }
-        coverCache[path] = scaled
-        if (coverCache.size > 12) {
-            coverCache.keys.take(4).forEach { coverCache.remove(it) }
-        }
-        return scaled
+    }
+
+    /** 换封面后清缓存，让下一次刷新用新图 */
+    fun invalidate() {
+        coverCache.clear()
     }
 }
