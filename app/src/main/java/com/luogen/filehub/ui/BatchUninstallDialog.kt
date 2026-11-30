@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -56,18 +57,19 @@ fun BatchUninstallDialog(
 ) {
     val ctx = LocalContext.current
     var step by remember { mutableStateOf(Step.CHOOSE) }
-    var accOn by remember { mutableStateOf(false) }
+    // 清单可以逐个撇掉：不想卸的那个点右边的 × 就行，不用把整个弹窗取消重选
+    val remaining = remember(apps) { androidx.compose.runtime.mutableStateListOf<FileItem>().apply { addAll(apps) } }
 
-    // 从系统设置回来、或者用户中途关掉无障碍，这里都能感知到
+    // 无障碍状态：UninstallCenter 挂了系统监听 + 这里再补一层 300ms 轮询，开关一动就生效
+    val accOn = UninstallCenter.accEnabled
     LaunchedEffect(step) {
-        if (step == Step.PERM || step == Step.RUN) {
+        if (step == Step.PERM) {
             while (true) {
-                accOn = UninstallCenter.isAccessibilityEnabled(ctx)
-                if (step == Step.PERM && accOn) {
+                if (UninstallCenter.refreshAcc()) {
                     step = Step.CONFIRM
                     break
                 }
-                delay(500)
+                delay(300)
             }
         }
     }
@@ -75,12 +77,16 @@ fun BatchUninstallDialog(
     // 卸载跑完自动切到“已完成”
     LaunchedEffect(step) {
         if (step == Step.RUN) {
-            while (UninstallCenter.running) delay(300)
+            while (UninstallCenter.running) {
+                // 跑的时候也一直盯着无障碍开关：用户去设置里关掉，这里立刻停
+                if (UninstallCenter.auto) UninstallCenter.refreshAcc()
+                delay(300)
+            }
             step = Step.DONE
         }
     }
 
-    val jobs = remember(apps) { apps.map { UninstallCenter.Job(it.packageName, it.label.ifEmpty { it.name }) } }
+    val jobs = remaining.map { UninstallCenter.Job(it.packageName, it.label.ifEmpty { it.name }) }
 
     AlertDialog(
         onDismissRequest = { if (step != Step.RUN) onDismiss() },
@@ -88,9 +94,9 @@ fun BatchUninstallDialog(
         title = {
             Text(
                 when (step) {
-                    Step.CHOOSE -> "卸载 ${apps.size} 个应用"
+                    Step.CHOOSE -> if (remaining.isEmpty()) "没有要卸载的应用" else "卸载 ${remaining.size} 个应用"
                     Step.PERM -> "需要无障碍权限"
-                    Step.CONFIRM -> "确认开始卸载？"
+                    Step.CONFIRM -> "确认开始卸载 ${remaining.size} 个？"
                     Step.RUN -> "正在卸载"
                     Step.DONE -> "卸载结果"
                 }
@@ -99,15 +105,14 @@ fun BatchUninstallDialog(
         text = {
             when (step) {
                 Step.CHOOSE -> Column {
-                    if (apps.size > 1) {
-                        Text(
-                            "请确认下面的应用是不是你要卸载的，卸载后数据会一起清除、无法恢复。",
-                            fontSize = 12.sp,
-                            color = Color(0xFF6B778C)
-                        )
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    AppList(apps)
+                    Text(
+                        if (remaining.isEmpty()) "已经把要卸载的应用都撇掉了。"
+                        else "请确认下面的应用是不是你要卸载的，卸载后数据会一起清除、无法恢复。不想卸的点右边 × 去掉。",
+                        fontSize = 12.sp,
+                        color = Color(0xFF6B778C)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    AppList(remaining) { item -> remaining.removeAll { it.key == item.key } }
                 }
 
                 Step.PERM -> Column {
@@ -123,9 +128,9 @@ fun BatchUninstallDialog(
                 }
 
                 Step.CONFIRM -> Column {
-                    Text("确定要开始卸载下面这 ${apps.size} 个应用吗？卸载后无法恢复。", fontSize = 13.sp)
+                    Text("确定要开始卸载下面这 ${remaining.size} 个应用吗？卸载后无法恢复。", fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
-                    AppList(apps)
+                    AppList(remaining) { item -> remaining.removeAll { it.key == item.key } }
                 }
 
                 Step.RUN -> Column {
@@ -166,25 +171,28 @@ fun BatchUninstallDialog(
         },
         confirmButton = {
             when (step) {
-                Step.CHOOSE -> TextButton(onClick = {
-                    if (UninstallCenter.isAccessibilityEnabled(ctx)) step = Step.CONFIRM else step = Step.PERM
-                }) { Text("自动卸载") }
+                Step.CHOOSE -> TextButton(enabled = remaining.isNotEmpty(), onClick = {
+                    if (remaining.isEmpty()) return@TextButton
+                    if (UninstallCenter.refreshAcc()) step = Step.CONFIRM else step = Step.PERM
+                }) { Text("自动卸载", color = if (remaining.isEmpty()) Color(0xFFB6BECD) else Color(0xFF2563EB)) }
                 Step.PERM -> TextButton(onClick = { UninstallCenter.openAccessibilitySettings(ctx) }) { Text("去开启") }
-                Step.CONFIRM -> TextButton(onClick = {
+                Step.CONFIRM -> TextButton(enabled = remaining.isNotEmpty(), onClick = {
+                    if (remaining.isEmpty()) return@TextButton
                     UninstallCenter.start(ctx, jobs, true)
                     step = Step.RUN
-                }) { Text("开始卸载", color = Color(0xFFDC2626)) }
+                }) { Text("开始卸载", color = if (remaining.isEmpty()) Color(0xFFB6BECD) else Color(0xFFDC2626)) }
                 Step.RUN -> TextButton(onClick = { UninstallCenter.stop("已手动停止") }) { Text("停止") }
                 Step.DONE -> TextButton(onClick = { onDismiss(); onFinished() }) { Text("完成") }
             }
         },
         dismissButton = {
             when (step) {
-                Step.CHOOSE -> TextButton(onClick = {
+                Step.CHOOSE -> TextButton(enabled = remaining.isNotEmpty(), onClick = {
+                    if (remaining.isEmpty()) return@TextButton
                     UninstallCenter.start(ctx, jobs, false)
                     step = Step.RUN
                 }) {
-                    Text("手动逐个卸", color = Color(0xFF2563EB))
+                    Text("手动逐个卸", color = if (remaining.isEmpty()) Color(0xFFB6BECD) else Color(0xFF2563EB))
                 }
                 Step.PERM -> TextButton(onClick = { onDismiss() }) { Text("稍后") }
                 Step.CONFIRM -> TextButton(onClick = { onDismiss() }) { Text("取消") }
@@ -198,16 +206,16 @@ fun BatchUninstallDialog(
 private enum class Step { CHOOSE, PERM, CONFIRM, RUN, DONE }
 
 @Composable
-private fun AppList(apps: List<FileItem>) {
+private fun AppList(apps: List<FileItem>, onRemove: ((FileItem) -> Unit)? = null) {
     Column(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(apps, key = { it.key }) { a -> AppRow(a) }
+            items(apps, key = { it.key }) { a -> AppRow(a, onRemove) }
         }
     }
 }
 
 @Composable
-private fun AppRow(item: FileItem) {
+private fun AppRow(item: FileItem, onRemove: ((FileItem) -> Unit)? = null) {
     val ctx = LocalContext.current
     var bmp by remember(item.key) { mutableStateOf(AppIcons.peek(item)) }
     LaunchedEffect(item.key) {
@@ -235,7 +243,7 @@ private fun AppRow(item: FileItem) {
             }
         }
         Spacer(Modifier.width(9.dp))
-        Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.weight(1f)) {
             Text(
                 item.label.ifEmpty { item.name },
                 fontSize = 13.sp,
@@ -251,6 +259,19 @@ private fun AppRow(item: FileItem) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = Color(0xFF8A93A6)
+                )
+            }
+        }
+        if (onRemove != null) {
+            androidx.compose.material3.IconButton(
+                onClick = { onRemove(item) },
+                modifier = Modifier.size(30.dp)
+            ) {
+                Icon(
+                    androidx.compose.material.icons.Icons.Filled.Close,
+                    contentDescription = "不卸载这个",
+                    tint = Color(0xFF98A2B3),
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
