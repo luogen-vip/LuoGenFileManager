@@ -135,6 +135,8 @@ fun NewDocDialog(
         DestPickerDialog(
             title = "建到哪个文件夹",
             startDir = dir.absolutePath,
+            // 不能一路点到 /storage 之上，最多到内部存储根目录
+            rootLimit = android.os.Environment.getExternalStorageDirectory().absolutePath,
             onDismiss = { picking = false },
             onPick = { picked ->
                 picking = false
