@@ -130,12 +130,15 @@ object FtpManager {
             lastError = null
             acquireLocks(ctx)
             refreshNotification()
+            // 快捷方式标签跟着真实状态走：开着就是「关闭 FTP」
+            QuickShortcuts.refresh(ctx)
             null
         } catch (t: Throwable) {
             server = null
             running = false
             address = ""
             lastError = "端口 ${cfg.port} 开启失败：${t.message ?: t.javaClass.simpleName}"
+            QuickShortcuts.refresh(ctx)
             lastError
         }
     }
@@ -151,6 +154,8 @@ object FtpManager {
         releaseLocks()
         appCtx?.let { c ->
             try { c.getSystemService(NotificationManager::class.java).cancel(1003) } catch (_: Throwable) {}
+            // 关掉之后快捷方式立刻变回「开启 FTP」（通知栏关、App 内关都走这里）
+            try { QuickShortcuts.refresh(c) } catch (_: Throwable) {}
         }
     }
 

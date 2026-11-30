@@ -28,6 +28,10 @@ class FtpQuickActivity : Activity() {
                 ).show()
             }
             QuickShortcuts.refresh(this)
+            // 服务是异步起的，立刻刷一次可能还是旧状态；再补两次，确保标签跟真实状态一致
+            val h = android.os.Handler(android.os.Looper.getMainLooper())
+            h.postDelayed({ try { QuickShortcuts.refresh(this) } catch (_: Throwable) {} }, 600)
+            h.postDelayed({ try { QuickShortcuts.refresh(this) } catch (_: Throwable) {} }, 1600)
         } catch (t: Throwable) {
             try { Toast.makeText(this, "操作失败：${t.message}", Toast.LENGTH_SHORT).show() } catch (_: Throwable) {}
         }
