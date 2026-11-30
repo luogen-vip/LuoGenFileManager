@@ -17,6 +17,7 @@ import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.widget.RemoteViews
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -587,6 +588,51 @@ object AudioHub {
                         .setMediaSession(session?.sessionToken)
                         .setShowActionsInCompactView(1, 2, 3)
                 )
+            // 自绘一条：随机 / 上一曲 / 播放暂停 / 下一曲 / 循环，五个按钮平分整行，
+            // 不再出现“右边一大片空白”
+            try {
+                val rv = RemoteViews(ctx.packageName, R.layout.notif_media)
+                rv.setTextViewText(R.id.notif_title, File(path).name)
+                rv.setTextViewText(
+                    R.id.notif_sub,
+                    if (playing) "正在播放 · 罗根文件管家" else "已暂停 · 罗根文件管家"
+                )
+                if (art != null) rv.setImageViewBitmap(R.id.notif_cover, art)
+                else rv.setImageViewResource(R.id.notif_cover, R.drawable.ic_cover_placeholder)
+                rv.setImageViewResource(
+                    R.id.notif_toggle,
+                    if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+                )
+                rv.setImageViewResource(
+                    R.id.notif_shuffle,
+                    if (shuffleOn) android.R.drawable.ic_menu_compass else android.R.drawable.ic_menu_sort_by_size
+                )
+                rv.setImageViewResource(
+                    R.id.notif_repeat,
+                    when (repeatMode) {
+                        1 -> android.R.drawable.ic_menu_revert
+                        2 -> android.R.drawable.ic_menu_sort_by_size
+                        else -> android.R.drawable.ic_menu_rotate
+                    }
+                )
+                fun cv(code: String, req: Int) {
+                    val i = Intent(ctx, AudioActionReceiver::class.java).setAction(code)
+                    val pi = PendingIntent.getBroadcast(
+                        ctx, 300 + req, i,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    val id = when (code) {
+                        "shuffle" -> R.id.notif_shuffle
+                        "prev" -> R.id.notif_prev
+                        "toggle" -> R.id.notif_toggle
+                        "next" -> R.id.notif_next
+                        else -> R.id.notif_repeat
+                    }
+                    rv.setOnClickPendingIntent(id, pi)
+                }
+                cv("shuffle", 1); cv("prev", 2); cv("toggle", 3); cv("next", 4); cv("repeat", 5)
+                builder.setCustomContentView(rv)
+            } catch (_: Throwable) {}
             builder.build()
         } catch (_: Throwable) {
             null
@@ -595,6 +641,8 @@ object AudioHub {
 
     fun refreshNotification() {
         val ctx = appCtx ?: return
+        // 桌面小组件和通知栏共用同一份状态，一起刷新
+        try { AudioWidgets.update(ctx) } catch (_: Throwable) {}
         val n = buildNotification() ?: return
         try {
             ctx.getSystemService(NotificationManager::class.java).notify(1001, n)
