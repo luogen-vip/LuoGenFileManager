@@ -226,6 +226,23 @@ fun AppRoot() {
         if (granted) { AppState.invalidateCounts(); AppState.dropAllLists() }
     }
 
+    // 预热目录缓存，复制/移动选择目标文件夹时第一次打开也快
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val ext = android.os.Environment.getExternalStorageDirectory().absolutePath
+            val common = mutableListOf(ext, "/storage")
+            listOf(
+                android.os.Environment.DIRECTORY_DOWNLOADS,
+                android.os.Environment.DIRECTORY_DCIM,
+                android.os.Environment.DIRECTORY_PICTURES,
+                android.os.Environment.DIRECTORY_MOVIES,
+                android.os.Environment.DIRECTORY_MUSIC,
+                android.os.Environment.DIRECTORY_DOCUMENTS
+            ).forEach { common.add("$ext/$it") }
+            com.luogen.filehub.ui.DirCache.prewarm(common)
+        }
+    }
+
     var showPerm by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         kotlinx.coroutines.delay(500)
@@ -490,6 +507,11 @@ private fun routeToScreen(route: String): Screen? {
 
 /** 统一的“打开文件”入口：按类型跳对应查看器 */
 fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileItem, siblings: List<com.luogen.filehub.model.FileItem>) {
+    // 本应用加密的单文件：先要密码，解开到缓存再走正常打开流程
+    if (com.luogen.filehub.data.FileCrypt.isEncrypted(item.name)) {
+        com.luogen.filehub.ui.CryptUi.target = item
+        return
+    }
     val file = File(item.path)
     if (!file.exists()) {
         android.widget.Toast.makeText(ctx, "文件不存在或已被移动：${item.name}", android.widget.Toast.LENGTH_LONG).show()

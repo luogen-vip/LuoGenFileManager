@@ -1,0 +1,176 @@
+package com.luogen.filehub.data
+
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.CipherInputStream
+import javax.crypto.CipherOutputStream
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+/** 单文件加密：.lgc 容器，AES-256-GCM + PBKDF2-SHA256（12 万次） */
+object FileCrypt {
+
+    const val EXT = "lgc"
+    private const val MAGIC = "LGC1"
+    private const val VERSION = 1
+    private const val ITER = 120_000
+    private const val SALT = 16
+    private const val IV = 12
+    private const val CHECK = 16
+    private const val HEADER = 4 + 1 + SALT + IV + 4 + CHECK
+
+    class BadPassword : Exception("密码不正确，再试一次")
+    class Broken(message: String) : Exception(message)
+
+    fun isEncrypted(name: String): Boolean = name.endsWith(".lgc", true)
+    fun innerName(name: String): String = if (isEncrypted(name)) name.dropLast(4) else name
+
+    private fun keyOf(pwd: String, salt: ByteArray, iter: Int): ByteArray {
+        val spec = PBEKeySpec(pwd.toCharArray(), salt, iter, 256)
+        val f = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val k = f.generateSecret(spec).encoded
+        spec.clearPassword()
+        return k
+    }
+
+    private fun checkOf(key: ByteArray): ByteArray {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(key)
+        md.update("luogen-filehub".toByteArray())
+        return md.digest().copyOf(CHECK)
+    }
+
+    fun encrypt(src: File, out: File, pwd: String, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
+        val salt = ByteArray(SALT).also { SecureRandom().nextBytes(it) }
+        val iv = ByteArray(IV).also { SecureRandom().nextBytes(it) }
+        val key = keyOf(pwd, salt, ITER)
+        out.parentFile?.mkdirs()
+        FileOutputStream(out).use { fos ->
+            fos.write(MAGIC.toByteArray())
+            fos.write(VERSION)
+            fos.write(salt)
+            fos.write(iv)
+            fos.write(intBytes(ITER))
+            fos.write(checkOf(key))
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+            CipherOutputStream(fos, cipher).use { cos ->
+                FileInputStream(src).use { ins ->
+                    val buf = ByteArray(128 * 1024)
+                    var done = 0L
+                    val total = src.length()
+                    while (true) {
+                        val r = ins.read(buf)
+                        if (r <= 0) break
+                        cos.write(buf, 0, r)
+                        done += r
+                        onProgress(done, total)
+                    }
+                }
+            }
+            key.fill(0)
+        }
+    }
+
+    fun verify(src: File, pwd: String): Boolean = try {
+        val h = readHeader(src)
+        val key = keyOf(pwd, h.salt, h.iter)
+        val ok = MessageDigest.isEqual(checkOf(key), h.check)
+        key.fill(0)
+        ok
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun decrypt(src: File, out: File, pwd: String, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
+        val h = readHeader(src)
+        val key = keyOf(pwd, h.salt, h.iter)
+        if (!MessageDigest.isEqual(checkOf(key), h.check)) {
+            key.fill(0)
+            throw BadPassword()
+        }
+        out.parentFile?.mkdirs()
+        try {
+            FileInputStream(src).use { fis ->
+                skipFully(fis, HEADER.toLong())
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, h.iv))
+                FileOutputStream(out).use { fos ->
+                    CipherInputStream(fis, cipher).use { cis ->
+                        val buf = ByteArray(128 * 1024)
+                        var done = 0L
+                        val total = (src.length() - HEADER).coerceAtLeast(0)
+                        while (true) {
+                            val r = cis.read(buf)
+                            if (r <= 0) break
+                            fos.write(buf, 0, r)
+                            done += r
+                            onProgress(done, total)
+                        }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { out.delete() }
+            if (t is BadPassword) throw t
+            throw BadPassword()
+        } finally {
+            key.fill(0)
+        }
+    }
+
+    /** 解到临时目录，用来预览 */
+    fun decryptToTemp(src: File, cacheDir: File, pwd: String): File {
+        val name = innerName(src.name).ifBlank { "decrypted" }
+        val dir = File(cacheDir, "decrypted")
+        dir.mkdirs()
+        val out = File(dir, name)
+        decrypt(src, out, pwd)
+        return out
+    }
+
+    private class Header(val salt: ByteArray, val iv: ByteArray, val iter: Int, val check: ByteArray)
+
+    private fun readHeader(src: File): Header {
+        FileInputStream(src).use { fis ->
+            val head = ByteArray(HEADER)
+            var read = 0
+            while (read < HEADER) {
+                val r = fis.read(head, read, HEADER - read)
+                if (r <= 0) throw Broken("文件不完整")
+                read += r
+            }
+            if (String(head, 0, 4) != MAGIC) throw Broken("不是本应用加密的文件")
+            var p = 5
+            val salt = head.copyOfRange(p, p + SALT); p += SALT
+            val iv = head.copyOfRange(p, p + IV); p += IV
+            val iter = ((head[p].toInt() and 0xFF) shl 24) or ((head[p + 1].toInt() and 0xFF) shl 16) or
+                ((head[p + 2].toInt() and 0xFF) shl 8) or (head[p + 3].toInt() and 0xFF)
+            val check = head.copyOfRange(p + 4, p + 4 + CHECK)
+            return Header(salt, iv, iter, check)
+        }
+    }
+
+    private fun intBytes(v: Int) = byteArrayOf(
+        (v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte()
+    )
+
+    private fun skipFully(ins: InputStream, n: Long) {
+        var left = n
+        while (left > 0) {
+            val s = ins.skip(left)
+            if (s <= 0) {
+                if (ins.read() < 0) break
+                left--
+            } else left -= s
+        }
+    }
+}

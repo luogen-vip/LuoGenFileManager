@@ -99,6 +99,8 @@ fun BrowseScreen(
     var showMove by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
     var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var encryptItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var archiveChoice by remember { mutableStateOf<FileItem?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var prog by remember { mutableStateOf<Prog?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -399,7 +401,14 @@ fun BrowseScreen(
                             toast = "已更新收藏"
                             selected = emptySet()
                         },
-                        ActionSpec("压缩", Icons.Filled.FolderZip) { compressItems = selItems },
+                        ActionSpec(
+                            if (selItems.size == 1 && isArchiveFile(selItems[0])) "解压 / 压缩" else "压缩",
+                            Icons.Filled.FolderZip
+                        ) {
+                            if (selItems.size == 1 && isArchiveFile(selItems[0])) archiveChoice = selItems[0]
+                            else compressItems = selItems
+                        },
+                        ActionSpec("加密文件", Icons.Filled.Lock) { encryptItems = selItems },
                         ActionSpec("详情", Icons.Filled.Info) { if (selItems.size == 1) showInfo = selItems[0] }
                     )
                 )
@@ -652,6 +661,43 @@ fun BrowseScreen(
                 refresh++
                 AppState.markDataChanged()
                 AppState.countsDirty = true
+            },
+            onView = { p -> nav.push(Screen.ArchiveView(p)) }
+        )
+    }
+
+    encryptItems?.let { list ->
+        EncryptFilesDialog(
+            items = list,
+            onDismiss = { encryptItems = null },
+            onFinished = { msg ->
+                encryptItems = null
+                selected = emptySet()
+                toast = msg
+                refresh++
+                AppState.markDataChanged()
+                AppState.countsDirty = true
+            }
+        )
+    }
+
+    archiveChoice?.let { item ->
+        AlertDialog(
+            onDismissRequest = { archiveChoice = null },
+            shape = RoundedCornerShape(22.dp),
+            title = { Text(item.name, fontSize = 15.sp, maxLines = 2) },
+            text = { Text("这个压缩包要做什么？", fontSize = 13.sp) },
+            confirmButton = {
+                TextButton(onClick = {
+                    archiveChoice = null
+                    nav.push(Screen.ArchiveView(item.path))
+                }) { Text("查看 / 解压内容") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    archiveChoice = null
+                    compressItems = listOf(item)
+                }) { Text("压缩成新包") }
             }
         )
     }

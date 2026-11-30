@@ -289,7 +289,14 @@ object ArchiveUtil {
     }
 
     private fun listRar(file: File, password: String?): ArchiveResult {
-        // junrar 先来（它处理的老 RAR4 一直没问题，不动它）；
+        // 官方 unrar 优先：RAR4/RAR5/加密文件名(-hp) 都靠它
+        if (Unrar.available()) {
+            val es = Unrar.list(file, password)
+            if (es.isNotEmpty() || password != null) {
+                return ArchiveResult(true, entries = es, count = es.size)
+            }
+        }
+        // 兜底：junrar 先来（它处理的老 RAR4 一直没问题，不动它）；
         // RAR5、加密文件名这些 junrar 直说 UnsupportedRarV5，再交给 libarchive 兜底
         var firstErr: Throwable? = null
         try {
@@ -359,6 +366,17 @@ object ArchiveUtil {
     }
 
     private fun verifyRar(file: File, pwd: String): Boolean? {
+        if (Unrar.available()) {
+            return try {
+                Unrar.list(file, pwd)
+                true
+            } catch (t: Throwable) {
+                when (t) {
+                    is ArchiveWrongPassword, is ArchivePasswordRequired -> false
+                    else -> null
+                }
+            }
+        }
         if (!LibArchive.available()) return null
         return LibArchive.verify(file, pwd)
     }
@@ -872,6 +890,10 @@ object ArchiveUtil {
                     try { zf.close() } catch (_: Throwable) {}
                 }
                 ArchiveResult(true, "已解压 $entryName", count = 1)
+            } else if (e in RARLIKE && Unrar.available()) {
+                val n = extractRarOne(file, entryName, destDir, password)
+                if (n < 0) return ArchiveResult(false, "压缩包里没有这个文件")
+                ArchiveResult(true, "已解压 $entryName", count = n)
             } else {
                 extract(file, destDir, password = password)
             }
@@ -1219,10 +1241,21 @@ object ArchiveUtil {
         }
     }
 
+    private fun extractRarOne(file: File, entryName: String, dest: File, password: String?): Int {
+        if (!Unrar.available()) return -1
+        return Unrar.extract(file, dest, password, entryName, null)
+    }
+
     private fun extractRar(
         file: File, dest: File, total: Long, done: LongArray,
         onProgress: (Long, Long, String) -> Unit, password: String? = null
     ): Int {
+        if (Unrar.available()) {
+            return Unrar.extract(file, dest, password, null) { bytes, name ->
+                done[0] = bytes
+                onProgress(done[0], total, name)
+            }
+        }
         var firstErr: Throwable? = null
         try {
             return Junrar.extract(file, dest, password) { name, bytes ->
