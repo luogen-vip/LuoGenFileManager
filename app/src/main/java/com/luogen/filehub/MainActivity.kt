@@ -52,6 +52,8 @@ class MainActivity : ComponentActivity() {
         intent?.getStringExtra("open_cat")?.let { AppState.catOpenRequested = it }
         super.onCreate(savedInstanceState)
         Prefs.init(this)
+        try { com.luogen.filehub.data.FileWidgets.update(this); com.luogen.filehub.data.FileWidgets.schedule(this) } catch (_: Throwable) {}
+        try { com.luogen.filehub.data.QuickShortcuts.refresh(this) } catch (_: Throwable) {}
         // 文件变化监听：下载/删除/移动/新建后界面立刻刷新，不靠手动刷新或杀后台
         try {
             com.luogen.filehub.data.MediaWatcher.start(this) {
@@ -108,6 +110,8 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {}
         // 在别的 App 下载/删除/移动后回到本 App：立刻清缓存重读
         try { AppState.markDataChanged() } catch (_: Throwable) {}
+        // FTP 开关状态变了，长按菜单里的那条快捷方式要跟着变
+        try { com.luogen.filehub.data.QuickShortcuts.refresh(this) } catch (_: Throwable) {}
         // 兜底：万一 onCreate 那一下没接到（系统重建、intent 被后置等），回到前台时再认一次
         try {
             val req = externalReqOf(intent)

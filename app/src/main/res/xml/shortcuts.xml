@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="cat_audio"
+        android:enabled="true"
+        android:icon="@drawable/ic_cat_audio"
+        android:shortcutShortLabel="@string/sc_audio_short"
+        android:shortcutLongLabel="@string/sc_audio_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.luogen.filehub"
+            android:targetClass="com.luogen.filehub.ui.MainActivity">
+            <extra android:name="open_cat" android:value="AUDIO" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="cat_image"
+        android:enabled="true"
+        android:icon="@drawable/ic_cat_image"
+        android:shortcutShortLabel="@string/sc_image_short"
+        android:shortcutLongLabel="@string/sc_image_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.luogen.filehub"
+            android:targetClass="com.luogen.filehub.ui.MainActivity">
+            <extra android:name="open_cat" android:value="IMAGE" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="cat_doc"
+        android:enabled="true"
+        android:icon="@drawable/ic_cat_doc"
+        android:shortcutShortLabel="@string/sc_doc_short"
+        android:shortcutLongLabel="@string/sc_doc_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.luogen.filehub"
+            android:targetClass="com.luogen.filehub.ui.MainActivity">
+            <extra android:name="open_cat" android:value="DOC" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="cat_zip"
+        android:enabled="true"
+        android:icon="@drawable/ic_cat_zip"
+        android:shortcutShortLabel="@string/sc_zip_short"
+        android:shortcutLongLabel="@string/sc_zip_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.luogen.filehub"
+            android:targetClass="com.luogen.filehub.ui.MainActivity">
+            <extra android:name="open_cat" android:value="ARCHIVE" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="cat_download"
+        android:enabled="true"
+        android:icon="@drawable/ic_cat_zip"
+        android:shortcutShortLabel="@string/sc_dl_short"
+        android:shortcutLongLabel="@string/sc_dl_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.luogen.filehub"
+            android:targetClass="com.luogen.filehub.ui.MainActivity">
+            <extra android:name="open_cat" android:value="DOWNLOAD" />
+        </intent>
+    </shortcut>
+</shortcuts>

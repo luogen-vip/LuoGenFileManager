@@ -534,6 +534,7 @@ object AudioHub {
         if (!force && sig == widgetSig) return
         widgetSig = sig
         try { AudioWidgets.update(ctx) } catch (_: Throwable) {}
+        try { AudioWidgets.requestSync(ctx) } catch (_: Throwable) {}
     }
 
     /** 播放中每 700ms 对一次状态：任何一次切歌/暂停都能在一秒内同步到桌面卡片 */
@@ -774,7 +775,12 @@ private object NotificationManagerCompatSafe {
 
 class AudioActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
+        val c = context?.applicationContext ?: return
+        // 进程可能已经被系统回收：先把播放器拉回来，再执行动作，
+        // 否则会“点了没反应”（这是之前暂停后点小组件失效的根因）
+        try { AudioHub.ensure(c) } catch (_: Throwable) {}
         AudioHub.handleAction(intent?.action)
+        try { AudioWidgets.update(c) } catch (_: Throwable) {}
     }
 }
 
@@ -782,10 +788,26 @@ class AudioActionReceiver : BroadcastReceiver() {
 class AudioFgService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
+    /** 服务活着就一直把播放状态同步到桌面小组件，界面退到后台也不会停在旧歌上 */
+    private var loop: android.os.Handler? = null
+    private fun startWidgetLoop() {
+        if (loop != null) return
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        loop = h
+        val r = object : Runnable {
+            override fun run() {
+                try { AudioWidgets.update(applicationContext) } catch (_: Throwable) {}
+                h.postDelayed(this, 900)
+            }
+        }
+        h.postDelayed(r, 900)
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         try {
             val ctx = applicationContext
             AudioHub.ensure(ctx)
+            startWidgetLoop()
             // 直接复用同一个媒体通知（带上一曲/播放暂停/下一曲），不再额外弹一条“音频播放中”
             val n = AudioHub.buildNotification()
             if (n != null) {
