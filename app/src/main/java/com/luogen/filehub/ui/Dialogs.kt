@@ -165,7 +165,23 @@ fun DestPickerDialog(
     onDismiss: () -> Unit,
     onPick: (String) -> Unit
 ) {
+    // 没显式指定边界时，按「所在存储卷的根」当边界：内部存储最多到 /storage/emulated/0，
+    // U盘/SD 卡最多到它自己的根，绝不让人一路点到 /storage 那层空目录
+    fun volumeRootOf(path: String): String? {
+        volumes.forEach { v ->
+            if (path == v.path || path.startsWith(v.path.trimEnd('/') + "/")) return v.path
+        }
+        val ext = android.os.Environment.getExternalStorageDirectory().absolutePath
+        if (path == ext || path.startsWith(ext.trimEnd('/') + "/")) return ext
+        if (path.startsWith("/storage/")) {
+            val parts = path.trim('/').split('/')
+            if (parts.size >= 2) return "/storage/" + parts[1]
+        }
+        return null
+    }
+
     var current by remember { mutableStateOf(java.io.File(startDir)) }
+    val limit: String? = rootLimit ?: volumeRootOf(startDir)
     var dirs by remember { mutableStateOf(DirCache.peek(startDir) ?: emptyList()) }
     var newFolder by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -202,7 +218,7 @@ fun DestPickerDialog(
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val parent = current.parentFile
-                    val canUp = parent != null && (rootLimit == null || current.absolutePath != rootLimit)
+                    val canUp = parent != null && current.absolutePath != (limit ?: volumeRootOf(current.absolutePath))
                     TextButton(onClick = {
                         if (canUp) parent?.let { current = it }
                     }, enabled = canUp) { Text("上一层") }
