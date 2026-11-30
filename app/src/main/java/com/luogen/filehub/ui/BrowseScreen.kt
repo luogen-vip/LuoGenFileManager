@@ -458,7 +458,7 @@ fun BrowseScreen(
                                     selected.isNotEmpty() -> toggleSel(selected, item.key) { selected = it }
                                     item.isDir -> goTo(File(item.path))
                                     item.path.endsWith(".apk", true) -> {
-                                        if (!FileOps.installApk(ctx, item.path)) toast = "请在系统里允许安装未知应用"
+                                        FileOps.installApkWhy(ctx, item.path)?.let { toast = it }
                                     }
                                     else -> openItem(ctx, nav, item, display)
                                 }
@@ -496,7 +496,7 @@ fun BrowseScreen(
                                         })
                                         DropdownMenuItem(text = { Text("移入回收站") }, onClick = {
                                             menu = false
-                                            toast = if (FileOps.deleteToTrash(ctx, listOf(item)) > 0) "已移入回收站" else "失败"
+                                            toast = if (FileOps.deleteToTrash(ctx, listOf(item)) > 0) "已移入回收站" else (FileOps.lastTrashError ?: "移入失败")
                                             AppState.markDataChanged()
                                         })
                                         if (current.absolutePath != rootPath && current.parentFile != null) {

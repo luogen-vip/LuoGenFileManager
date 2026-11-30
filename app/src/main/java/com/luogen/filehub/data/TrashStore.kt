@@ -75,18 +75,49 @@ object TrashStore {
         try { metaFile(ctx).writeText(arr.toString()) } catch (_: Exception) {}
     }
 
-    /** 把文件移入回收站 */
-    fun moveToTrash(ctx: Context, src: File): Boolean {
-        if (!src.exists()) return false
+    /** 把文件移入回收站；成功返回 null，失败返回原因（人话） */
+    fun moveToTrash(ctx: Context, src: File): String? {
+        val path = src.absolutePath
+        if (PathGuardCheck.locked(path)) return PathGuardCheck.reason(path)
+        if (!src.exists()) return "文件已经不在了（可能刚被别处删掉）"
         val list = list(ctx).toMutableList()
         val id = "t_" + System.currentTimeMillis() + "_" + (Math.random() * 1000).toInt() + (if (src.isDirectory) ".dir" else ".bin")
         val target = File(dir(ctx), id)
         val size = if (src.isDirectory) 0L else src.length()
+        var copyErr = ""
         val moved = try {
-            if (src.renameTo(target)) true
-            else copyRecursive(src, target).also { if (it) deleteRecursive(src) }
-        } catch (_: Throwable) { false }
-        if (!moved) return false
+            when {
+                src.renameTo(target) -> true
+                else -> {
+                    val copied = copyRecursive(src, target)
+                    if (copied) {
+                        // 复制成功还得真删掉源文件，删不掉就不能算“已移入”
+                        deleteRecursive(src)
+                        !src.exists()
+                    } else {
+                        copyErr = "系统不让读取或写入（权限不足）"
+                        false
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            copyErr = t.message ?: "权限不足"
+            false
+        }
+        if (!moved) {
+            // 清掉可能残留的半成品，别留下一条“假回收站记录”
+            try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
+            return if (copyErr.isNotEmpty()) "移不进去：$copyErr" else "移不进去：系统拒绝写入（可能没有权限或文件被占用）"
+        }
+        // 再核对一遍：源文件真的没了、回收站里真的有了、大小对得上
+        if (src.exists()) {
+            try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
+            return "移不进去：源文件还在（系统拒绝删除，可能没有权限）"
+        }
+        if (!target.exists() || (!src.isDirectory && target.length() != size)) {
+            try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
+            return "移不进去：复制结果不完整（可能存储空间不足）"
+        }
         list.add(
             Entry(
                 id = id, name = src.name, origPath = src.absolutePath,
@@ -94,7 +125,7 @@ object TrashStore {
             )
         )
         save(ctx, list)
-        return true
+        return null
     }
 
     private fun copyRecursive(src: File, dst: File): Boolean = try {
@@ -122,6 +153,7 @@ object TrashStore {
             return "回收站里的文件已经不在了"
         }
         val dest = File(entry.origPath)
+        if (PathGuardCheck.locked(entry.origPath)) return PathGuardCheck.reason(entry.origPath)
         val parent = dest.parentFile
         if (parent == null) return "原路径无效：${entry.origPath}"
         try { parent.mkdirs() } catch (_: Throwable) {}
@@ -149,6 +181,9 @@ object TrashStore {
         } catch (t: Throwable) {
             err = t.message ?: t.javaClass.simpleName
             false
+        }
+        if (ok && !target.exists()) {
+            return "还原失败：写入后没找到该文件（可能没有该位置写入权限）"
         }
         if (ok) {
             removeMeta(ctx, entry.id)
@@ -227,4 +262,29 @@ object TrashStore {
     }
 
     fun totalSize(ctx: Context): Long = list(ctx).sumOf { if (it.isDir) 0L else it.size }
+}
+
+/** TrashStore 用的轻量系统目录判定（与 ui/PathGuard 同一套规则，避免数据层依赖界面层） */
+object PathGuardCheck {
+    private val roots = listOf(
+        "/data/app", "/data/data", "/data/user", "/data/dalvik-cache", "/data/misc",
+        "/data/local", "/data/adb", "/data/system", "/data/tombstones",
+        "/system", "/system_ext", "/product", "/vendor", "/odm", "/apex", "/root"
+    )
+    fun locked(path: String): Boolean {
+        val p = path.trim().lowercase()
+        if (p.isEmpty()) return false
+        return roots.any { p == it || p.startsWith("$it/") }
+    }
+    fun reason(path: String): String {
+        val p = path.trim().lowercase()
+        return when {
+            p.startsWith("/data/app") ->
+                "这是系统安装目录里的安装包（安装后由系统保管），只有系统能读写：本应用打不开、也删不掉。想把应用移除，请到「应用 → 已安装」点它的「卸载」。"
+            p.startsWith("/data/") ->
+                "这是应用的私有目录（/data/…），系统不允许本应用读取，所以打不开也删不掉。"
+            else ->
+                "这是系统分区里的文件，普通应用没有读写权限，打不开也删不掉。"
+        }
+    }
 }

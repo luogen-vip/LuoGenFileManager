@@ -771,7 +771,11 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             "已彻底删除 $ok 项"
                         } else {
                             val ok = FileOps.deleteToTrash(ctx, list)
-                            "已移入回收站：$ok 项"
+                            when {
+                                ok == list.size -> "已移入回收站：$ok 项"
+                                ok == 0 -> "移入失败：" + (FileOps.lastTrashError ?: "没有成功")
+                                else -> "已移入 $ok 项，${list.size - ok} 项失败：" + (FileOps.lastTrashError ?: "权限不足")
+                            }
                         }
                     }
                 }
@@ -1071,7 +1075,7 @@ private fun openByCat(
     }
     if (cat == Cat.APP) {
         if (appTab == 1) {
-            if (!FileOps.installApk(ctx, item.path)) toast("已跳转授权，请允许安装未知应用后再点一次")
+            FileOps.installApkWhy(ctx, item.path)?.let { toast(it) }
         } else {
             FileOps.launchApp(ctx, item.packageName)?.let { toast(it) }
         }
@@ -1231,12 +1235,12 @@ private fun ListCell(
                     } else if (cat == Cat.APP && appTab == 1) {
                         DropdownMenuItem(text = { Text("安装") }, onClick = {
                             menu = false
-                            if (!FileOps.installApk(ctx, item.path)) onMsg("请允许安装未知应用")
+                            FileOps.installApkWhy(ctx, item.path)?.let { onMsg(it) }
                         })
                         DropdownMenuItem(text = { Text("分享") }, onClick = { menu = false; FileOps.share(ctx, listOf(item)) })
                         DropdownMenuItem(text = { Text("移入回收站") }, onClick = {
                             menu = false
-                            onMsg(if (FileOps.deleteToTrash(ctx, listOf(item)) > 0) "已移入回收站" else "操作失败")
+                            onMsg(if (FileOps.deleteToTrash(ctx, listOf(item)) > 0) "已移入回收站" else (FileOps.lastTrashError ?: "移入失败"))
                             onRefresh()
                         })
                     }
@@ -1286,7 +1290,7 @@ private fun ListCell(
                         })
                         DropdownMenuItem(text = { Text("移入回收站") }, onClick = {
                             menu = false
-                            onMsg(if (FileOps.deleteToTrash(ctx, listOf(item)) > 0) "已移入回收站" else "操作失败")
+                            onMsg(if (FileOps.deleteToTrash(ctx, listOf(item)) > 0) "已移入回收站" else (FileOps.lastTrashError ?: "移入失败"))
                             onRefresh()
                         })
                     }

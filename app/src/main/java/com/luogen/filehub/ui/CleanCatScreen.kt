@@ -213,8 +213,7 @@ fun CleanCatScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                 list.forEach { s -> entries.firstOrNull { it.id == s.id }?.let { VaultStore.delete(ctx, it); ok++ } }
                             }
                             else -> list.forEach { s ->
-                                if (s.isDir) { FileOps.deleteToTrash(ctx, listOf(s)); ok++ }
-                                else if (FileOps.deleteToTrash(ctx, listOf(s)) > 0) ok++
+                                if (FileOps.deleteToTrash(ctx, listOf(s)) > 0) ok++
                             }
                         }
                     }

@@ -27,6 +27,36 @@ import com.luogen.filehub.model.toSizeText
 import java.io.File
 import java.net.URLDecoder
 
+/**
+ * 系统目录守门员：/data/app（已安装应用的 apk）、/data/data 私有目录、系统分区……
+ * 这些地方普通应用一律读写不了。提前认出来，就不用等操作失败才解释。
+ */
+object PathGuard {
+    private val roots = listOf(
+        "/data/app", "/data/data", "/data/user", "/data/dalvik-cache", "/data/misc",
+        "/data/local", "/data/adb", "/data/system", "/data/tombstones",
+        "/system", "/system_ext", "/product", "/vendor", "/odm", "/apex", "/root"
+    )
+
+    fun isLocked(path: String): Boolean {
+        val p = path.trim().lowercase()
+        if (p.isEmpty()) return false
+        return roots.any { p == it || p.startsWith("$it/") }
+    }
+
+    fun reason(path: String): String {
+        val p = path.trim().lowercase()
+        return when {
+            p.startsWith("/data/app") ->
+                "这是系统安装目录里的安装包（安装后由系统保管），只有系统能读写：本应用打不开、也删不掉。想把应用移除，请到「应用 → 已安装」点它的「卸载」。"
+            p.startsWith("/data/") ->
+                "这是应用的私有目录（/data/…），系统不允许本应用读取，所以打不开也删不掉。"
+            else ->
+                "这是系统分区里的文件，普通应用没有读写权限，打不开也删不掉。想清理对应功能，请用「清理」里的系统项。"
+        }
+    }
+}
+
 /** 把用户粘贴的绝对路径/相对路径解析成真实文件；支持 file:// 和 /sdcard 前缀 */
 object PathJump {
     fun looksLikePath(raw: String): Boolean {
@@ -99,6 +129,9 @@ object PathProbe {
         val cands = PathJump.candidates(raw)
         if (cands.isEmpty()) return Result(NONE)
         val head = cands.first()
+        if (PathGuard.isLocked(head.absolutePath)) {
+            return Result(LOCKED, head, emptyList(), PathGuard.reason(head.absolutePath))
+        }
         val target = cands.firstOrNull { it.exists() }
         if (target == null) {
             val p = head.absolutePath.lowercase()
@@ -155,9 +188,15 @@ fun PathHintBar(text: String, modifier: Modifier = Modifier) {
 fun PathJumpBar(nav: NavStack, query: String, cat: Cat, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val target = remember(query) { PathJump.resolve(ctx, query) } ?: return
+    // 系统目录（/data/app 等）不显示“按路径打开”，改由下方提示条解释原因
+    if (PathGuard.isLocked(target.absolutePath)) return
     var pending by remember { mutableStateOf<FileItem?>(null) }
 
     fun open(f: File) {
+        if (PathGuard.isLocked(f.absolutePath)) {
+            android.widget.Toast.makeText(ctx, PathGuard.reason(f.absolutePath), android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         if (f.isDirectory) {
             nav.push(Screen.Browse(f.absolutePath))
         } else {
