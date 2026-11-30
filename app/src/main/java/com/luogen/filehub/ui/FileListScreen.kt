@@ -126,6 +126,14 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
 
     val root = android.os.Environment.getExternalStorageDirectory().absolutePath
 
+    /** 新建/删除这类明确的变化：先就地改当前列表，界面立刻是新状态，再顺手更新缓存 */
+    fun patchLocal(add: List<FileItem> = emptyList(), remove: Set<String> = emptySet()) {
+        var nl = items.filterNot { it.path in remove }
+        if (add.isNotEmpty()) nl = (add + nl).distinctBy { it.path }
+        items = nl
+        AppState.put(cacheKey, nl)
+    }
+
     // 返回键：勾选 → 清搜索词回到分类内容 → 再按才退出
     BackHandler(enabled = selected.isNotEmpty() || query.isNotBlank()) {
         if (selected.isNotEmpty()) selected = emptySet()
@@ -880,7 +888,16 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                         )
                     } catch (_: Throwable) { }
                     val isDoc = TypeDetect.catOf(f.name) == Cat.DOC
-                    AppState.markDataChanged()
+                    com.luogen.filehub.data.LocalScan.invalidate()
+                    // 新文件马上进列表，不用退出再进
+                    patchLocal(
+                        add = listOf(
+                            FileItem(
+                                path = f.absolutePath, name = f.name, size = f.length(),
+                                modified = f.lastModified(), mime = TypeDetect.mimeOf(f.name)
+                            )
+                        )
+                    )
                     AppState.countsDirty = true
                     if (isDoc) {
                         // 按时间排序，新建的就是最新的，直接出现在最上面
