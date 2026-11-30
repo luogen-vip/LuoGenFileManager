@@ -10,29 +10,44 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * 只干一件事的无障碍服务：批量卸载时，帮你在系统卸载弹窗里点「卸载 / 确定」。
+ * 批量卸载的“手”：在系统卸载弹窗里替用户点按钮。
  *
- * 几条硬规矩（都是用户明确要求的）：
- * 1. 只在“我们正在批量卸载、且当前这个包正处于弹窗等待中”时动手，平时完全不碰屏幕；
- * 2. 弹窗出来之后等 600ms 再点，避免弹窗还没出现就点空；
- * 3. 只认安装器（packageinstaller）窗口，绝不点我们自己 App 的对话框；
- * 4. 同一个窗口只点一次，避免连点误触；
- * 5. 只点「卸载 / 确定 / 删除 / OK / 继续」，绝不点「取消 / 保留」。
+ * 不同厂商的弹窗文字完全不一样（卸载/删除/移除/确定/确认/OK/完成/下一步/继续…），
+ * 所以这里不是“认死一个词”，而是三级判断：
+ *   1) 先看整个页面的上下文（有没有“卸载/删除/移除/Uninstall…”这类字样），
+ *      没有卸载语境的页面一律不碰——避免在权限、支付、安装这类弹窗上乱点；
+ *   2) 再给页面里每个按钮打分：专有动词（卸载/删除/移除）最高分，
+ *      通用动词（确定/确认/继续/OK）只有在页面确实是卸载语境时才给分；
+ *   3) 分数相同就挑“更靠右下”的那个——中文系统的确认键基本都在右侧/下方。
+ *
+ * 另外还处理一种情况：有些 ROM 卸完一个会停在一个“完成/下一步”的结果页，
+ * 不点它就不弹下一个。这种由 dismissMode 处理，只点“完成/下一步/关闭/确定”，
+ * 绝不点“卸载”。
  */
 class UninstallService : AccessibilityService() {
 
     companion object {
         @Volatile
         var alive = false
+
+        @Volatile
+        var instance: UninstallService? = null
+    }
+
+    /** 外部主动催一次（有些 ROM 的结果页不会再发事件，光等事件会漏点） */
+    fun kick() {
+        try { tryClick() } catch (_: Throwable) {}
     }
 
     private val main = Handler(Looper.getMainLooper())
     private var pending: Runnable? = null
-    private var clickedWindowId = -1
     private var lastClickAt = 0L
+    private var lastWindowId = -1
+    private var clicksInWindow = 0
 
     override fun onServiceConnected() {
         alive = true
+        instance = this
         super.onServiceConnected()
     }
 
@@ -40,6 +55,7 @@ class UninstallService : AccessibilityService() {
 
     override fun onDestroy() {
         alive = false
+        if (instance === this) instance = null
         pending?.let { main.removeCallbacks(it) }
         pending = null
         super.onDestroy()
@@ -47,18 +63,17 @@ class UninstallService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (!UninstallCenter.autoRunning) return
-        val expected = UninstallCenter.expectedPackage ?: return
+        if (UninstallCenter.expectedPackage == null && !UninstallCenter.dismissMode) return
         val root = rootInActiveWindow ?: return
         val pkgName = root.packageName?.toString() ?: return
         if (pkgName == packageName) return
         if (!isInstaller(pkgName)) return
-        // 这个窗口已经点过了，等它消失/换下一个
-        if (root.windowId == clickedWindowId) return
+        if (root.windowId == lastWindowId && clicksInWindow >= 2) return
         pending?.let { main.removeCallbacks(it) }
-        val act = Runnable { clickConfirm(expected) }
+        val act = Runnable { tryClick() }
         pending = act
         // 弹窗动画/内容还没铺好时点是点空的，等它稳定
-        main.postDelayed(act, 600)
+        main.postDelayed(act, 620)
     }
 
     private fun isInstaller(p: String): Boolean =
@@ -66,18 +81,34 @@ class UninstallService : AccessibilityService() {
             p.contains("package.installer") ||
             p.contains("package_installer")
 
-    private fun clickConfirm(expected: String) {
+    private fun tryClick() {
         if (!UninstallCenter.autoRunning) return
-        if (UninstallCenter.expectedPackage != expected) return
+        if (UninstallCenter.expectedPackage == null && !UninstallCenter.dismissMode) return
         val root = rootInActiveWindow ?: return
         val pkgName = root.packageName?.toString() ?: return
         if (pkgName == packageName || !isInstaller(pkgName)) return
-        if (root.windowId == clickedWindowId) return
-        val target = findConfirm(root) ?: return
+
+        if (root.windowId != lastWindowId) {
+            lastWindowId = root.windowId
+            clicksInWindow = 0
+        }
+        if (clicksInWindow >= 2) return
         val now = System.currentTimeMillis()
-        if (now - lastClickAt < 800) return
+        if (now - lastClickAt < 700) return
+
+        val texts = ArrayList<String>()
+        collectTexts(root, texts, 600)
+        val all = texts.joinToString(" ").lowercase()
+        val label = UninstallCenter.currentLabel
+
+        val target = if (UninstallCenter.dismissMode) {
+            pickDismiss(root, all)
+        } else {
+            pickConfirm(root, all, label)
+        } ?: return
+
         lastClickAt = now
-        clickedWindowId = root.windowId
+        clicksInWindow++
         var node: AccessibilityNodeInfo? = target
         var guard = 0
         while (node != null && guard < 6) {
@@ -94,6 +125,134 @@ class UninstallService : AccessibilityService() {
         UninstallCenter.noteClicked()
     }
 
+    // ---------------- 判断 ----------------
+
+    private val uninstallCtx = listOf("卸载", "删除", "移除", "uninstall", "delete", "remove")
+    private val installCtx = listOf("正在安装", "安装应用", "安装包", "更新应用", "升级", "install", "update")
+    private val doneCtx = listOf(
+        "已卸载", "卸载完成", "卸载成功", "删除成功", "删除完成", "已删除", "已移除", "uninstalled"
+    )
+    private val cancelWords = listOf("取消", "保留", "保留数据", "稍后", "cancel", "keep")
+
+    /** 专用动词：基本只出现在卸载流程里，权重最高 */
+    private val strongWords = listOf(
+        "卸载", "删除", "移除", "卸载应用", "确认卸载", "确定卸载", "立即卸载", "马上卸载",
+        "删除应用", "移除应用", "继续卸载", "卸载并删除", "uninstall", "delete", "remove"
+    )
+
+    /** 通用动词：只有页面确实处在卸载语境里才认可 */
+    private val weakWords = listOf(
+        "确定", "确认", "继续", "下一步", "下一个", "好的", "好", "是", "ok", "okay", "yes", "next"
+    )
+
+    private data class Cand(val node: AccessibilityNodeInfo, val score: Int)
+
+    private fun pickConfirm(
+        root: AccessibilityNodeInfo,
+        all: String,
+        label: String
+    ): AccessibilityNodeInfo? {
+        val hasUninstall = uninstallCtx.any { all.contains(it) }
+        val hasDone = doneCtx.any { all.contains(it) }
+        val looksInstall = installCtx.any { all.contains(it) }
+        // 完全没有卸载语境，又像安装/更新页面：一律不点
+        if (!hasUninstall && !hasDone) return null
+        if (!hasUninstall && looksInstall) return null
+        val labelHit = label.isNotBlank() && all.contains(label.lowercase())
+
+        val cands = ArrayList<Cand>()
+        walk(root) { n ->
+            val t = labelOf(n)
+            if (t != null && t.length <= 12) {
+                val low = t.lowercase()
+                if (cancelWords.none { low == it || low.contains(it) }) {
+                    var score = 0
+                    if (strongWords.any { low == it }) score = 100
+                    else if (strongWords.any { low.contains(it) }) score = 70
+                    else if (weakWords.any { low == it }) score = if (hasUninstall) 45 else 0
+                    else if (weakWords.any { low.contains(it) }) score = if (hasUninstall) 30 else 0
+                    if (score > 0) {
+                        if (n.isClickable) score += 8
+                        if (labelHit) score += 10
+                        cands.add(Cand(n, score))
+                    }
+                }
+            }
+        }
+        return best(cands)
+    }
+
+    private fun pickDismiss(root: AccessibilityNodeInfo, all: String): AccessibilityNodeInfo? {
+        val hasDone = doneCtx.any { all.contains(it) }
+        // 只在“看起来是结果页”时点，避免把还没点确认的卸载弹窗点掉
+        if (!hasDone && !all.contains("完成") && !all.contains("成功")) return null
+        val dismissWords = listOf(
+            "完成", "完成卸载", "好的", "我知道了", "知道了", "关闭", "确定", "确认",
+            "下一步", "下一个", "继续", "ok", "done", "next", "continue", "close"
+        )
+        val cands = ArrayList<Cand>()
+        walk(root) { n ->
+            val t = labelOf(n)
+            if (t != null && t.length <= 8) {
+                val low = t.lowercase()
+                if (cancelWords.none { low == it } &&
+                    !"卸载".equals(low) && !"删除".equals(low)
+                ) {
+                    var score = 0
+                    if (dismissWords.any { low == it }) score = 80
+                    else if (dismissWords.any { low.contains(it) }) score = 40
+                    if (score > 0) {
+                        if (n.isClickable) score += 6
+                        cands.add(Cand(n, score))
+                    }
+                }
+            }
+        }
+        return best(cands)
+    }
+
+    /** 分数优先；同分取更靠右下（中文系统确认键在右/下） */
+    private fun best(cands: List<Cand>): AccessibilityNodeInfo? {
+        if (cands.isEmpty()) return null
+        val r = Rect()
+        return cands.sortedWith(
+            compareByDescending<Cand> { it.score }
+                .thenByDescending { c -> runCatching { c.node.getBoundsInScreen(r); r.centerY() }.getOrDefault(0) }
+                .thenByDescending { c -> runCatching { c.node.getBoundsInScreen(r); r.centerX() }.getOrDefault(0) }
+        ).firstOrNull()?.node
+    }
+
+    private fun labelOf(n: AccessibilityNodeInfo): String? {
+        val t = n.text?.toString()?.trim().orEmpty()
+        if (t.isNotEmpty()) return t
+        val d = n.contentDescription?.toString()?.trim().orEmpty()
+        return if (d.isNotEmpty()) d else null
+    }
+
+    private fun collectTexts(root: AccessibilityNodeInfo, out: MutableList<String>, limit: Int) {
+        walk(root) { n ->
+            if (out.size >= limit) return@walk
+            val t = n.text?.toString()?.trim()
+            if (!t.isNullOrEmpty()) out.add(t)
+            val d = n.contentDescription?.toString()?.trim()
+            if (!d.isNullOrEmpty()) out.add(d)
+        }
+    }
+
+    private fun walk(root: AccessibilityNodeInfo, visit: (AccessibilityNodeInfo) -> Unit) {
+        val q = ArrayDeque<AccessibilityNodeInfo>()
+        q.add(root)
+        var visited = 0
+        while (q.isNotEmpty() && visited < 800) {
+            val n = q.removeFirst()
+            visited++
+            try { visit(n) } catch (_: Throwable) {}
+            for (i in 0 until n.childCount) {
+                try { n.getChild(i)?.let { q.add(it) } } catch (_: Throwable) {}
+            }
+        }
+    }
+
     /** 无障碍点击失败时，按坐标补一击（部分 ROM 的弹窗按钮不吃 ACTION_CLICK） */
     private fun tapCenter(node: AccessibilityNodeInfo) {
         try {
@@ -107,37 +266,5 @@ class UninstallService : AccessibilityService() {
             dispatchGesture(g, null, null)
         } catch (_: Throwable) {
         }
-    }
-
-    private fun findConfirm(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val confirm = listOf("卸载", "确定", "删除", "继续", "OK", "Uninstall")
-        val cancel = listOf("取消", "保留", "Cancel", "Keep")
-        val exact = ArrayList<AccessibilityNodeInfo>()
-        val loose = ArrayList<AccessibilityNodeInfo>()
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var visited = 0
-        while (queue.isNotEmpty() && visited < 500) {
-            val n = queue.removeFirst()
-            visited++
-            val t = n.text?.toString()?.trim().orEmpty()
-            val d = n.contentDescription?.toString()?.trim().orEmpty()
-            val label = if (t.isNotEmpty()) t else d
-            if (label.isNotEmpty() && label.length <= 8) {
-                val bad = cancel.any { label == it }
-                if (!bad) {
-                    if (confirm.any { label == it }) exact.add(n)
-                    else if (confirm.any { label.contains(it) }) loose.add(n)
-                }
-            }
-            for (i in 0 until n.childCount) {
-                try { n.getChild(i)?.let { queue.add(it) } } catch (_: Throwable) {}
-            }
-        }
-        // 先找能直接点的「卸载 / 确定」，其次找文字完全一致的，最后才退到包含匹配
-        exact.firstOrNull { it.isClickable }?.let { return it }
-        exact.firstOrNull()?.let { return it }
-        loose.firstOrNull { it.isClickable }?.let { return it }
-        return loose.firstOrNull()
     }
 }

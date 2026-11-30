@@ -40,6 +40,10 @@ object UninstallCenter {
     var expectedPackage: String? = null
         private set
 
+    /** 卸完一个、有些 ROM 会停在“完成/下一步”结果页：这段时间只点关闭类按钮，绝不再点卸载 */
+    var dismissMode by mutableStateOf(false)
+        private set
+
     val autoRunning: Boolean get() = running && auto
 
     private val main = Handler(Looper.getMainLooper())
@@ -138,6 +142,7 @@ object UninstallCenter {
         message = null
         currentPkg = null
         expectedPackage = null
+        dismissMode = false
         register(appCtx ?: return)
         next()
     }
@@ -149,6 +154,7 @@ object UninstallCenter {
         }
         running = false
         expectedPackage = null
+        dismissMode = false
         currentPkg = null
         currentLabel = ""
         cancelTimeout()
@@ -199,8 +205,16 @@ object UninstallCenter {
             currentPkg = null
             doneCount += 1
             cancelTimeout()
-            // 给系统一点时间收尾，再弹下一个弹窗，避免“弹太快没反应”
-            main.postDelayed({ if (running) next() }, 800)
+            // 有的 ROM 卸完会停在一个“完成 / 下一步”的结果页，不点它就不弹下一个：
+            // 先给无障碍服务 1.5 秒去把结果页点掉，再弹下一个
+            dismissMode = true
+            // 结果页有时不会再触发无障碍事件，主动催两次点“完成/下一步”
+            main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 450)
+            main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 1000)
+            main.postDelayed({
+                dismissMode = false
+                if (running) next()
+            }, 1500)
             return
         }
         // 用户自己顺手在别处卸掉了其中一个，从队列里剔掉就行
@@ -218,6 +232,7 @@ object UninstallCenter {
             return
         }
         val c = appCtx ?: run { finish(); return }
+        dismissMode = false
         currentPkg = job.pkg
         currentLabel = job.label
         expectedPackage = if (auto) job.pkg else null
