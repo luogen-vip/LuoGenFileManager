@@ -186,6 +186,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                 origin.clear()
                 dirty = false
                 justSaved = true
+                com.luogen.filehub.ui.AppState.patchFile(file.absolutePath)
                 if (!stay) editMode = false
                 val back = r.getOrNull()
                 toast = when (back) {

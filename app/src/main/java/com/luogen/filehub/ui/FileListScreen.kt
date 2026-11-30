@@ -140,7 +140,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         val alwaysFresh = cat == Cat.FAV || cat == Cat.TRASH || cat == Cat.DOWNLOAD || cat == Cat.APP
         if (alwaysFresh) AppState.drop(cacheKey)
         if (AppState.cached(cacheKey) == null) loading = true
-        val pair = AppState.load(cacheKey, force = force > 0 || alwaysFresh, ttlMs = 3 * 60 * 1000L) {
+        val pair = AppState.load(cacheKey, force = force > 0 || alwaysFresh, ttlMs = 15 * 60 * 1000L) {
             when (cat) {
                 Cat.TRASH -> TrashStore.list(ctx).map { it.toItem(ctx) }
                 Cat.APP -> if (appTab == 0) repo.installedApps()
@@ -148,8 +148,23 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 else -> repo.load(cat)
             }
         }
-        items = pair.first
+        // 媒体库偶尔把新文件记成 0 字节：列表里遇到就按磁盘真实大小补上
+        items = withContext(Dispatchers.IO) {
+            pair.first.map { it2 ->
+                if (!it2.isDir && it2.size <= 0L) {
+                    val f = File(it2.path)
+                    if (f.isFile) it2.copy(size = f.length(), modified = f.lastModified()) else it2
+                } else it2
+            }
+        }
         loading = false
+    }
+
+    // 文件被编辑保存后：只把这条的大小/时间换成真实值，不重新扫描
+    LaunchedEffect(AppState.fileVersion) {
+        if (AppState.fileVersion > 0) {
+            AppState.cached(cacheKey)?.let { items = it }
+        }
     }
 
     // 搜索框里贴真实路径：文件=显示这个文件，文件夹=把它里面的内容全列出来

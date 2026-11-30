@@ -28,6 +28,8 @@ object AppState {
     /** 点通知栏/首页迷你播放器时要打开的播放页 */
     var audioOpenRequested by mutableStateOf(false)
     var dataVersion by mutableStateOf(0)
+    /** 单个文件内容变了（改大小/改时间）：只更新缓存里这一条，不整表重扫 */
+    var fileVersion by mutableStateOf(0)
     var ftpOpenRequested by mutableStateOf(false)
 
     /** 正在从别的 App 接收文件（复制到缓存）时显示的名字，只用来做提示 */
@@ -157,6 +159,26 @@ object AppState {
     fun dropAllLists() {
         lists.clear()
         listsAt.clear()
+    }
+
+    /**
+     * 某个文件被编辑/保存后调用：只把各缓存列表里这一条的大小和时间换成磁盘真实值，
+     * 不清缓存、不触发重新扫描，返回列表时立刻就是新大小。
+     */
+    fun patchFile(path: String) {
+        val f = java.io.File(path)
+        val size = if (f.isFile) f.length() else 0L
+        val mt = if (f.exists()) f.lastModified() else 0L
+        for (key in lists.keys.toList()) {
+            val l = lists[key] ?: continue
+            var hit = false
+            val nl = l.map { it2 ->
+                if (it2.path == path) { hit = true; it2.copy(size = size, modified = mt) } else it2
+            }
+            if (hit) lists[key] = nl
+        }
+        try { com.luogen.filehub.data.LocalScan.invalidate() } catch (_: Throwable) {}
+        fileVersion++
     }
 
     /** 任何增删改/收藏/回收站操作后调用：清列表缓存 + 首页计数待刷新 */
