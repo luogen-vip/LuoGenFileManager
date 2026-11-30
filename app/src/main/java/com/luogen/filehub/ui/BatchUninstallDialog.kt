@@ -111,6 +111,15 @@ fun BatchUninstallDialog(
                         fontSize = 12.sp,
                         color = Color(0xFF6B778C)
                     )
+                    val sysCount = remaining.count { UninstallCenter.isSystemApp(ctx, it.packageName) }
+                    if (sysCount > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "其中 $sysCount 个是系统应用，系统可能不允许卸载，失败时会告诉你原因。",
+                            fontSize = 11.sp,
+                            color = Color(0xFFD97706)
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     AppList(remaining) { item -> remaining.removeAll { it.key == item.key } }
                 }
@@ -162,10 +171,37 @@ fun BatchUninstallDialog(
                     )
                 }
 
-                Step.DONE -> Column {
+                Step.DONE -> Column(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                     Text(UninstallCenter.message ?: "已结束", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.height(6.dp))
-                    Text("卸载完成的应用会从「已安装应用」里消失。", fontSize = 12.sp, color = Color(0xFF6B778C))
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(UninstallCenter.results, key = { it.pkg + it.label }) { r ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                                Text(
+                                    if (r.ok) "✓" else "✕",
+                                    fontSize = 13.sp,
+                                    color = if (r.ok) Color(0xFF16A34A) else Color(0xFFDC2626),
+                                    modifier = Modifier.width(20.dp)
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        r.label.ifEmpty { r.pkg },
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = Color(0xFF101828)
+                                    )
+                                    if (!r.ok) {
+                                        Text(
+                                            r.reason.ifEmpty { "卸载失败" },
+                                            fontSize = 11.sp,
+                                            color = Color(0xFFDC2626)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         },
@@ -252,14 +288,32 @@ private fun AppRow(item: FileItem, onRemove: ((FileItem) -> Unit)? = null) {
                 overflow = TextOverflow.Ellipsis,
                 color = Color(0xFF101828)
             )
-            if (item.packageName.isNotEmpty()) {
-                Text(
-                    item.packageName,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = Color(0xFF8A93A6)
-                )
+            val sys = remember(item.packageName) {
+                item.packageName.isNotEmpty() && UninstallCenter.isSystemApp(ctx, item.packageName)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (item.packageName.isNotEmpty()) {
+                    Text(
+                        item.packageName,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = Color(0xFF8A93A6),
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+                if (sys) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "系统应用",
+                        fontSize = 9.sp,
+                        color = Color(0xFFD97706),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xFFFFF4E5))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
             }
         }
         if (onRemove != null) {

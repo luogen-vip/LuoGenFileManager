@@ -44,6 +44,7 @@ class UninstallService : AccessibilityService() {
     private var lastClickAt = 0L
     private var lastWindowId = -1
     private var clicksInWindow = 0
+    private var failureNotified = false
 
     override fun onServiceConnected() {
         alive = true
@@ -91,6 +92,7 @@ class UninstallService : AccessibilityService() {
         if (root.windowId != lastWindowId) {
             lastWindowId = root.windowId
             clicksInWindow = 0
+            failureNotified = false
         }
         if (clicksInWindow >= 2) return
         val now = System.currentTimeMillis()
@@ -101,10 +103,12 @@ class UninstallService : AccessibilityService() {
         val all = texts.joinToString(" ").lowercase()
         val label = UninstallCenter.currentLabel
 
-        val target = if (UninstallCenter.dismissMode) {
-            pickDismiss(root, all)
-        } else {
-            pickConfirm(root, all, label)
+        // 一页一页地判断类型：失败页 / 结果页 / 确认页
+        val isFailure = failureCtx.any { all.contains(it) }
+        val isResult = doneCtx.any { all.contains(it) }
+        val target = when {
+            isFailure || isResult -> pickDismiss(root, all)
+            else -> pickConfirm(root, all, label)
         } ?: return
 
         lastClickAt = now
@@ -123,6 +127,10 @@ class UninstallService : AccessibilityService() {
         }
         if (!ok) tapCenter(target)
         UninstallCenter.noteClicked()
+        if (isFailure && !failureNotified) {
+            failureNotified = true
+            UninstallCenter.noteFailed(failureReason(texts))
+        }
     }
 
     // ---------------- 判断 ----------------
@@ -131,6 +139,10 @@ class UninstallService : AccessibilityService() {
     private val installCtx = listOf("正在安装", "安装应用", "安装包", "更新应用", "升级", "install", "update")
     private val doneCtx = listOf(
         "已卸载", "卸载完成", "卸载成功", "删除成功", "删除完成", "已删除", "已移除", "uninstalled"
+    )
+    private val failureCtx = listOf(
+        "卸载失败", "无法卸载", "不能卸载", "无法删除", "不能删除", "删除失败", "操作失败",
+        "系统应用", "系统程序", "未卸载", "failed", "cannot uninstall"
     )
     private val cancelWords = listOf("取消", "保留", "保留数据", "稍后", "cancel", "keep")
 
@@ -184,8 +196,9 @@ class UninstallService : AccessibilityService() {
 
     private fun pickDismiss(root: AccessibilityNodeInfo, all: String): AccessibilityNodeInfo? {
         val hasDone = doneCtx.any { all.contains(it) }
-        // 只在“看起来是结果页”时点，避免把还没点确认的卸载弹窗点掉
-        if (!hasDone && !all.contains("完成") && !all.contains("成功")) return null
+        val hasFail = failureCtx.any { all.contains(it) }
+        // 只在“结果页 / 失败页”上点，避免把还没点确认的卸载弹窗点掉
+        if (!hasDone && !hasFail && !all.contains("完成") && !all.contains("成功")) return null
         val dismissWords = listOf(
             "完成", "完成卸载", "好的", "我知道了", "知道了", "关闭", "确定", "确认",
             "下一步", "下一个", "继续", "ok", "done", "next", "continue", "close"
@@ -220,6 +233,17 @@ class UninstallService : AccessibilityService() {
                 .thenByDescending { c -> runCatching { c.node.getBoundsInScreen(r); r.centerY() }.getOrDefault(0) }
                 .thenByDescending { c -> runCatching { c.node.getBoundsInScreen(r); r.centerX() }.getOrDefault(0) }
         ).firstOrNull()?.node
+    }
+
+    /** 从失败页里挑一句最能说明原因的话，给用户看 */
+    private fun failureReason(texts: List<String>): String {
+        val keys = listOf("无法卸载", "不能卸载", "卸载失败", "无法删除", "删除失败", "系统应用", "系统程序", "操作失败", "未卸载")
+        // 优先找“长的、带原因的”那句，而不是标题
+        val hit = texts
+            .filter { t -> keys.any { t.contains(it) } }
+            .maxByOrNull { it.length }
+        val raw = (hit ?: texts.maxByOrNull { it.length } ?: "").trim()
+        return if (raw.isEmpty()) "系统拒绝卸载（可能是系统应用）" else raw.take(60)
     }
 
     private fun labelOf(n: AccessibilityNodeInfo): String? {

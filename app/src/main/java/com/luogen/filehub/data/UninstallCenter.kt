@@ -22,6 +22,12 @@ object UninstallCenter {
 
     data class Job(val pkg: String, val label: String)
 
+    /** 每个应用的结果：成功的没有原因，失败的写清楚为什么 */
+    data class Result(val label: String, val pkg: String, val ok: Boolean, val reason: String = "")
+
+    var results by mutableStateOf<List<Result>>(emptyList())
+        private set
+
     var running by mutableStateOf(false)
         private set
     var auto by mutableStateOf(false)
@@ -122,6 +128,18 @@ object UninstallCenter {
         }
     }
 
+    /** 系统应用（没有更新过的内置应用）基本卸不掉，提前告诉用户，别等失败才知道 */
+    fun isSystemApp(ctx: Context, pkg: String): Boolean {
+        return try {
+            val ai = ctx.packageManager.getApplicationInfo(pkg, 0)
+            val sys = (ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+            val updated = (ai.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+            sys && !updated
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun openAccessibilitySettings(ctx: Context) {
         try {
             val i = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
@@ -139,6 +157,7 @@ object UninstallCenter {
         running = true
         total = jobs.size
         doneCount = 0
+        results = emptyList()
         message = null
         currentPkg = null
         expectedPackage = null
@@ -202,19 +221,19 @@ object UninstallCenter {
     private fun onRemoved(pkg: String) {
         if (!running) return
         if (pkg == currentPkg) {
+            val name = currentLabel
+            results = results + Result(name, pkg, true)
             currentPkg = null
             doneCount += 1
             cancelTimeout()
-            // 有的 ROM 卸完会停在一个“完成 / 下一步”的结果页，不点它就不弹下一个：
-            // 先给无障碍服务 1.5 秒去把结果页点掉，再弹下一个
+            // 结果页（完成/下一步）顺手点掉：不挡路就更快，挡路时也能被清掉
             dismissMode = true
-            // 结果页有时不会再触发无障碍事件，主动催两次点“完成/下一步”
-            main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 450)
-            main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 1000)
+            main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 320)
+            // 不等结果页点完，立刻进入下一个：能自动弹的 ROM 走最快那条路
             main.postDelayed({
                 dismissMode = false
                 if (running) next()
-            }, 1500)
+            }, 420)
             return
         }
         // 用户自己顺手在别处卸掉了其中一个，从队列里剔掉就行
@@ -244,13 +263,14 @@ object UninstallCenter {
         cancelTimeout()
         val r = Runnable {
             if (!running) return@Runnable
-            // 自动模式中途被关掉无障碍，也要给个明确说明
+            // 自动模式中途被关掉无障碍，这种是全局问题，直接停
             val c = appCtx
             if (auto && c != null && !isAccessibilityEnabled(c)) {
                 stop("无障碍权限被关闭，已停止自动卸载")
-            } else {
-                stop("等待超时，已停止（可能取消了卸载）")
+                return@Runnable
             }
+            // 单个应用卡住（比如系统应用卸不掉、弹窗没弹出来）：记失败，继续下一个，不卡整批
+            noteFailed("等待超时：系统没有完成卸载（可能是系统应用或弹窗被拦截）")
         }
         timeout = r
         main.postDelayed(r, ms)
@@ -261,10 +281,34 @@ object UninstallCenter {
         timeout = null
     }
 
+    /** 无障碍服务在失败页上告诉我们“这个卸不掉”，记下来并继续下一个 */
+    fun noteFailed(reason: String) {
+        if (!running) return
+        val pkg = currentPkg ?: return
+        val name = currentLabel
+        results = results + Result(name, pkg, false, reason)
+        currentPkg = null
+        expectedPackage = null
+        doneCount += 1
+        cancelTimeout()
+        dismissMode = true
+        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 260)
+        main.postDelayed({
+            dismissMode = false
+            if (running) next()
+        }, 700)
+    }
+
     private fun finish() {
-        val n = doneCount
+        val ok = results.count { it.ok }
+        val bad = results.count { !it.ok }
         stop(null)
-        message = if (n > 0) "已卸载 $n 个应用" else "没有应用被卸载"
+        message = when {
+            results.isEmpty() -> "没有应用被处理"
+            bad == 0 -> "已卸载 $ok 个应用"
+            ok == 0 -> "全部失败：$bad 个都没卸掉，原因见下面的列表"
+            else -> "成功 $ok 个，失败 $bad 个（原因见下面的列表）"
+        }
         currentLabel = ""
     }
 }
