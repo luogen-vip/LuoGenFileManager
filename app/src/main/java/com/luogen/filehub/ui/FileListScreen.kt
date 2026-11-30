@@ -278,14 +278,19 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     val gridState: LazyGridState = remember(listKey) {
         LazyGridState(AppState.scrollOf(listKey), AppState.scrollOffsetOf(listKey))
     }
+    // 还没恢复完位置之前不许写回：列表刚建出来是空的，index 会瞬间变成 0，
+    // 一写回就把上次的位置冲掉了（返回后回到顶部就是这个原因）
+    var pendingScroll by remember(listKey) { mutableStateOf(AppState.scrollOf(listKey)) }
     LaunchedEffect(listState) {
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.collect {
-            AppState.keepScroll(listKey, it.first, it.second)
+            if (pendingScroll > 0) return@collect
+            if (!loading && items.isNotEmpty()) AppState.keepScroll(listKey, it.first, it.second)
         }
     }
     LaunchedEffect(gridState) {
         snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }.collect {
-            AppState.keepScroll(listKey, it.first, it.second)
+            if (pendingScroll > 0) return@collect
+            if (!loading && items.isNotEmpty()) AppState.keepScroll(listKey, it.first, it.second)
         }
     }
     // 实时性：媒体库变化（改名/下载/删除）与安装/卸载应用都触发静默刷新
@@ -350,6 +355,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 try { listState.scrollToItem(saved.coerceAtMost(max), off) } catch (_: Throwable) {}
                 try { gridState.scrollToItem(saved.coerceAtMost(max), off) } catch (_: Throwable) {}
             }
+            pendingScroll = 0
         }
     }
 

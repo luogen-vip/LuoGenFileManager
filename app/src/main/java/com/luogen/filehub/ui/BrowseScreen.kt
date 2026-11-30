@@ -135,6 +135,8 @@ fun BrowseScreen(
             AppState.scrollOffsetOf(scrollKey)
         )
     }
+    // 位置没恢复完之前不写回，避免空列表那一下的 0 把记录冲掉
+    var pendingScroll by remember(scrollKey) { mutableStateOf(AppState.scrollOf(scrollKey)) }
     var firstSortEffect by remember { mutableStateOf(true) }
     LaunchedEffect(sortMode, asc, query) {
         if (firstSortEffect) {
@@ -224,7 +226,8 @@ fun BrowseScreen(
                 kotlinx.coroutines.yield()
                 listState.scrollToItem(saved.coerceIn(0, (loaded.size - 1).coerceAtLeast(0)), off)
             }
-        } catch (_: Throwable) {}
+            pendingScroll = 0
+        } catch (_: Throwable) { pendingScroll = 0 }
     }
     // 当前文件夹有增删改名时自动刷新，不用手动点刷新
     DisposableEffect(current.absolutePath) {
@@ -244,6 +247,7 @@ fun BrowseScreen(
 
     LaunchedEffect(scrollKey) {
         snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.collect {
+            if (pendingScroll > 0) return@collect
             // 加载中/空列表时 index 会瞬间变成 0，不能拿它覆盖已保存的位置
             if (!loading && (items.isNotEmpty() || pathItems.isNotEmpty())) AppState.keepScroll(scrollKey, it.first, it.second)
         }
