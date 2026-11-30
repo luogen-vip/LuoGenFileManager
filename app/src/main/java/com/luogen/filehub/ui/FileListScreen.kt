@@ -114,6 +114,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var showCopy by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
+    var batchUninstall by remember { mutableStateOf<List<FileItem>?>(null) }
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
     var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var encryptItems by remember { mutableStateOf<List<FileItem>?>(null) }
@@ -508,7 +509,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     )
                     isAppInstalled -> listOf(
                         ActionSpec("卸载", Icons.Filled.Delete) {
-                            selItems.forEach { FileOps.uninstall(ctx, it.packageName) }
+                            // 不再一个个直接弹：先列出勾选的应用确认，再选自手动/自动
+                            val apps = selItems.filter { it.packageName.isNotEmpty() }
+                            if (apps.isEmpty()) toast = "没拿到这些应用的包名"
+                            else batchUninstall = apps
                         },
                         ActionSpec("提取安装包", Icons.Filled.SaveAlt) { extractApks(selItems) },
                         ActionSpec("应用信息", Icons.Filled.Info) {
@@ -990,6 +994,20 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             },
             onDismiss = { showInfo = null },
             folderToMeasure = if (isFolder(item)) File(item.path) else null
+        )
+    }
+
+    batchUninstall?.let { apps ->
+        BatchUninstallDialog(
+            apps = apps,
+            onDismiss = { batchUninstall = null },
+            onFinished = {
+                batchUninstall = null
+                selected = emptySet()
+                AppState.markDataChanged()
+                AppState.countsDirty = true
+                force++
+            }
         )
     }
 

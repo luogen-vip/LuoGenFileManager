@@ -1,0 +1,202 @@
+package com.luogen.filehub.data
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
+
+/**
+ * 批量卸载的“总指挥”：
+ * - 一个一个丢系统卸载弹窗（ACTION_DELETE），卸掉一个再弹下一个；
+ * - 自动模式时告诉无障碍服务“现在该点哪个包”，让服务去点弹窗里的「卸载」；
+ * - 状态全部是 Compose 状态，界面直接显示进度。
+ */
+object UninstallCenter {
+
+    data class Job(val pkg: String, val label: String)
+
+    var running by mutableStateOf(false)
+        private set
+    var auto by mutableStateOf(false)
+        private set
+    var total by mutableStateOf(0)
+        private set
+    var doneCount by mutableStateOf(0)
+        private set
+    var currentLabel by mutableStateOf("")
+        private set
+    /** 结束后给用户的一句话，比如「已卸载 5 个应用」 */
+    var message by mutableStateOf<String?>(null)
+        private set
+
+    /** 无障碍服务用：只对这一个包名弹出来的系统卸载弹窗动手 */
+    var expectedPackage: String? = null
+        private set
+
+    val autoRunning: Boolean get() = running && auto
+
+    private val main = Handler(Looper.getMainLooper())
+    private var queue = ArrayList<Job>()
+    private var appCtx: Context? = null
+    private var receiver: BroadcastReceiver? = null
+    private var currentPkg: String? = null
+    private var timeout: Runnable? = null
+
+    /** 无障碍权限有没有真的开（用户随时可能去设置里关掉） */
+    fun isAccessibilityEnabled(ctx: Context): Boolean {
+        return try {
+            val am = ctx.getSystemService(Context.ACCESSIBILITY_SERVICE)
+                as android.view.accessibility.AccessibilityManager
+            am.getEnabledAccessibilityServiceList(
+                android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK
+            ).any { info ->
+                val si = info.resolveInfo?.serviceInfo ?: return@any false
+                si.packageName == ctx.packageName && si.name == UninstallService::class.java.name
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun openAccessibilitySettings(ctx: Context) {
+        try {
+            val i = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+        } catch (_: Throwable) {
+        }
+    }
+
+    fun start(ctx: Context, jobs: List<Job>, autoMode: Boolean) {
+        if (jobs.isEmpty() || running) return
+        appCtx = ctx.applicationContext
+        queue = ArrayList(jobs)
+        auto = autoMode
+        running = true
+        total = jobs.size
+        doneCount = 0
+        message = null
+        currentPkg = null
+        expectedPackage = null
+        register(appCtx ?: return)
+        next()
+    }
+
+    fun stop(reason: String? = null) {
+        if (!running) {
+            if (reason != null) message = reason
+            return
+        }
+        running = false
+        expectedPackage = null
+        currentPkg = null
+        currentLabel = ""
+        cancelTimeout()
+        unregister()
+        if (reason != null) message = reason
+    }
+
+    /** 无障碍服务点完一次，通知一下（目前只用来避免点了没反应时干等） */
+    fun noteClicked() {}
+
+    private fun register(c: Context) {
+        if (receiver != null) return
+        val r = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val action = intent?.action ?: return
+                if (action != Intent.ACTION_PACKAGE_REMOVED && action != Intent.ACTION_PACKAGE_FULLY_REMOVED) return
+                val pkg = intent.data?.schemeSpecificPart ?: return
+                if (intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)) return
+                onRemoved(pkg)
+            }
+        }
+        receiver = r
+        try {
+            val f = IntentFilter().apply {
+                addAction(Intent.ACTION_PACKAGE_REMOVED)
+                addAction(Intent.ACTION_PACKAGE_FULLY_REMOVED)
+                addDataScheme("package")
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                c.registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                ContextCompat.registerReceiver(c, r, f, ContextCompat.RECEIVER_NOT_EXPORTED)
+            }
+        } catch (_: Throwable) {
+            receiver = null
+        }
+    }
+
+    private fun unregister() {
+        val r = receiver ?: return
+        receiver = null
+        try { appCtx?.unregisterReceiver(r) } catch (_: Throwable) {}
+    }
+
+    private fun onRemoved(pkg: String) {
+        if (!running) return
+        if (pkg == currentPkg) {
+            currentPkg = null
+            doneCount += 1
+            cancelTimeout()
+            // 给系统一点时间收尾，再弹下一个弹窗，避免“弹太快没反应”
+            main.postDelayed({ if (running) next() }, 800)
+            return
+        }
+        // 用户自己顺手在别处卸掉了其中一个，从队列里剔掉就行
+        val idx = queue.indexOfFirst { it.pkg == pkg }
+        if (idx >= 0) {
+            queue.removeAt(idx)
+            total = (total - 1).coerceAtLeast(doneCount)
+        }
+    }
+
+    private fun next() {
+        val job = queue.removeFirstOrNull()
+        if (job == null) {
+            finish()
+            return
+        }
+        val c = appCtx ?: run { finish(); return }
+        currentPkg = job.pkg
+        currentLabel = job.label
+        expectedPackage = if (auto) job.pkg else null
+        FileOps.uninstall(c, job.pkg)
+        scheduleTimeout(if (auto) 25_000L else 90_000L)
+    }
+
+    private fun scheduleTimeout(ms: Long) {
+        cancelTimeout()
+        val r = Runnable {
+            if (!running) return@Runnable
+            // 自动模式中途被关掉无障碍，也要给个明确说明
+            val c = appCtx
+            if (auto && c != null && !isAccessibilityEnabled(c)) {
+                stop("无障碍权限被关闭，已停止自动卸载")
+            } else {
+                stop("等待超时，已停止（可能取消了卸载）")
+            }
+        }
+        timeout = r
+        main.postDelayed(r, ms)
+    }
+
+    private fun cancelTimeout() {
+        timeout?.let { main.removeCallbacks(it) }
+        timeout = null
+    }
+
+    private fun finish() {
+        val n = doneCount
+        stop(null)
+        message = if (n > 0) "已卸载 $n 个应用" else "没有应用被卸载"
+        currentLabel = ""
+    }
+}
