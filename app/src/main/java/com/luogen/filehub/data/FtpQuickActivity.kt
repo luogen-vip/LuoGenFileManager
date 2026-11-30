@@ -1,0 +1,37 @@
+package com.luogen.filehub.data
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.widget.Toast
+
+/**
+ * 长按图标里的「开启 FTP / 关闭 FTP」快捷方式落到这里：
+ * 不打开主界面，只在后台把服务开/关，弹一句提示就自己关掉。
+ * （快捷方式必须指向 Activity，之前指向广播接收器，系统才提示“未安装该应用”）
+ */
+class FtpQuickActivity : Activity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        try {
+            Prefs.init(this)
+            if (FtpManager.running) {
+                FtpManager.stop(this)
+                Toast.makeText(this, "FTP 已关闭", Toast.LENGTH_SHORT).show()
+            } else {
+                val err = FtpManager.start(this, Prefs.ftpSettings(this))
+                Toast.makeText(
+                    this,
+                    err ?: "FTP 正在启动，地址见通知栏",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            QuickShortcuts.refresh(this)
+        } catch (t: Throwable) {
+            try { Toast.makeText(this, "操作失败：${t.message}", Toast.LENGTH_SHORT).show() } catch (_: Throwable) {}
+        }
+        finish()
+        overridePendingTransition(0, 0)
+    }
+}

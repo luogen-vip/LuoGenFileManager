@@ -555,29 +555,22 @@ object AudioHub {
         h.postDelayed(tick, 700)
     }
 
-    /** 小组件左边的音量键：100% → 60% → 30% → 静音 → 100% 循环 */
-    fun cycleVolume(): Int {
+    /** 小组件左边的音量键：点一下立刻静音，再点一下恢复出声 */
+    fun toggleMute(): Int {
         val p = player ?: return 0
-        val steps = floatArrayOf(1f, 0.6f, 0.3f, 0f)
-        val cur = p.volume
-        var idx = 0
-        var best = Float.MAX_VALUE
-        steps.forEachIndexed { i, v ->
-            val d = kotlin.math.abs(v - cur)
-            if (d < best) { best = d; idx = i }
+        if (p.volume > 0f) {
+            lastVolume = p.volume
+            p.volume = 0f
+        } else {
+            p.volume = if (lastVolume > 0f) lastVolume else 1f
         }
-        val next = steps[(idx + 1) % steps.size]
-        p.volume = next
         widgetSig = ""
         pushState()
         refreshNotification()
-        return when {
-            next == 0f -> 3
-            next <= 0.3f -> 2
-            next <= 0.6f -> 1
-            else -> 0
-        }
+        return volumeLevel()
     }
+
+    private var lastVolume = 1f
 
     fun volumeLevel(): Int = when {
         player == null -> 0
@@ -758,7 +751,8 @@ object AudioHub {
             "toggle" -> toggle()
             "shuffle" -> cycleShuffle()
             "repeat" -> cycleRepeat()
-            "volume" -> cycleVolume()
+            "mute" -> toggleMute()
+            "volume" -> toggleMute()
             "stop" -> stopAndClear()
         }
         // 小组件点完立刻回写，图标/歌名/封面同一帧更新
