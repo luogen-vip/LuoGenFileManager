@@ -161,6 +161,7 @@ fun TextViewerScreen(nav: NavStack, path: String) {
                                     if (back != text) throw IllegalStateException("写入后校验不一致（可能没有写入权限）")
                                     original = text
                                     editing = false
+                                    AppState.patchFile(path)
                                     toast = "已保存（${text.length} 字符）"
                                 } catch (t: Throwable) {
                                     toast = "保存失败：${t.message ?: t.javaClass.simpleName}"
@@ -285,6 +286,7 @@ fun TextViewerScreen(nav: NavStack, path: String) {
                         val back = try { file.readText() } catch (_: Throwable) { "" }
                         if (back != text) throw IllegalStateException("写入校验不一致")
                         original = text
+                        AppState.patchFile(path)
                         toast = "已保存"
                     } catch (t: Throwable) {
                         toast = "保存失败：${t.message ?: t.javaClass.simpleName}"

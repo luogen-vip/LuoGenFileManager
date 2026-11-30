@@ -160,40 +160,27 @@ class FileRepo(private val ctx: Context) {
      * 刚新建/刚改名的文档，媒体库往往还没索引到（甚至一直是 0 字节），
      * 所以文档分类除了媒体库，再直接扫一遍文档相关的几个目录，按磁盘真实时间/大小补齐。
      */
-    fun localDocs(limit: Int = 600): List<FileItem> {
-        val root = Environment.getExternalStorageDirectory()
-        val out = ArrayList<FileItem>()
-        fun walk(d: File, depth: Int) {
-            if (out.size >= limit) return
-            val list = try { d.listFiles() } catch (_: Throwable) { null } ?: return
-            for (f in list) {
-                if (out.size >= limit) return
-                if (f.isDirectory) {
-                    if (depth < 3 && !f.name.startsWith(".")) walk(f, depth + 1)
-                } else if (f.name.substringAfterLast('.', "").lowercase() in TypeDetect.DOC_EXT) {
-                    out.add(
-                        FileItem(
-                            path = f.absolutePath, name = f.name, size = f.length(),
-                            modified = f.lastModified(), mime = ""
-                        )
-                    )
-                }
-            }
-        }
-        listOf("Documents", "Download", "Downloads").forEach { walk(File(root, it), 1) }
-        return out
-    }
+    fun localDocs(limit: Int = 600): List<FileItem> = LocalScan.docs(limit)
 
     fun docs(): List<FileItem> {
-        val media = allMediaFiles().filter(docFilter)
-        val local = try { localDocs() } catch (_: Throwable) { emptyList() }
+        // 先只查文档类 MIME，避免每次都把上万条媒体记录全读一遍；查不到再退回全量过滤
+        val fast = try {
+            query(
+                MediaStore.Files.getContentUri("external"),
+                selection = "${MediaStore.MediaColumns.MIME_TYPE} LIKE ? OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? " +
+                    "OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? " +
+                    "OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? OR ${MediaStore.MediaColumns.MIME_TYPE} = ?",
+                selectionArgs = arrayOf("text/%", "application/pdf", "application/json", "application/xml", "application/rtf", "application/msword")
+            )
+        } catch (_: Throwable) { emptyList() }
+        val media = (if (fast.isNotEmpty()) fast else allMediaFiles()).filter(docFilter)
+        val local = try { LocalScan.docs() } catch (_: Throwable) { emptyList() }
+        val localByPath = local.associateBy { it.path }
         val seen = HashSet<String>(media.size + local.size)
         return (media + local).filter { seen.add(it.path) }
-            .mapNotNull { it2 ->
-                val f = File(it2.path)
-                if (f.isFile) it2.copy(size = f.length(), modified = f.lastModified()) else null
-            }
+            .map { it2 -> localByPath[it2.path] ?: it2 }
     }
+
     fun archives(): List<FileItem> = allMediaFiles().filter(archiveFilter)
 
     /** 只查 .apk，避免每次刷新都把一万多条媒体记录全扫一遍；同时剔除已被删掉的文件 */
