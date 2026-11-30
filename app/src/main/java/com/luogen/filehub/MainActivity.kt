@@ -291,6 +291,9 @@ fun AppRoot() {
             AppState.audioOpenRequested = false
             try {
                 if (com.luogen.filehub.data.AudioHub.playlist.isNotEmpty()) {
+                    // 先回到首页再进播放页：点几次卡片也只会有一层播放页，
+                    // 不会出现“按返回没反应、要连按两下才回首页”
+                    nav.popToHome()
                     nav.push(Screen.AudioView(com.luogen.filehub.data.AudioHub.playlist, com.luogen.filehub.data.AudioHub.index))
                 }
             } catch (_: Throwable) {}

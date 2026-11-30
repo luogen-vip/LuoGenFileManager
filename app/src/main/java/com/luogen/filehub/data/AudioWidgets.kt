@@ -62,8 +62,8 @@ object AudioWidgets {
             val repeatMode = try { AudioHub.repeatMode } catch (_: Throwable) { 0 }
             val count = try { AudioHub.playlist.size } catch (_: Throwable) { 0 }
             val vol = try { AudioHub.volumeLevel() } catch (_: Throwable) { 0 }
-            val pos = try { AudioHub.position } catch (_: Throwable) { 0L }
-            val dur = try { AudioHub.duration } catch (_: Throwable) { 0L }
+            val pos = try { AudioHub.livePosition() } catch (_: Throwable) { 0L }
+            val dur = try { AudioHub.liveDuration() } catch (_: Throwable) { 0L }
 
             val title = path?.let { File(it).name } ?: "罗根文件管家"
             val sub = when {
@@ -78,7 +78,7 @@ object AudioWidgets {
                 val kind = job.third
                 val ids = try { mgr.getAppWidgetIds(ComponentName(ctx, cls)) } catch (_: Throwable) { IntArray(0) }
                 if (ids.isEmpty()) return@forEach
-                val art = if (path != null) cover(ctx, path, kind) else null
+                val art = cover(ctx, path, kind)
                 try {
                     val rv = RemoteViews(ctx.packageName, layout)
                     bind(ctx, rv, kind, title, sub, art, playing, repeatMode, vol, pos, dur)
@@ -166,18 +166,57 @@ object AudioWidgets {
         )
     }
 
-    /** 封面：优先 App 内自定义封面，再退回内嵌封面；按卡片形状做圆角/圆形裁切 */
-    private fun cover(ctx: Context, path: String, kind: Int): Bitmap? {
+    /** 封面：优先 App 内自定义封面，再退回内嵌封面；一律裁成正圆，没有封面就用圆形占位图 */
+    private fun cover(ctx: Context, path: String?, kind: Int): Bitmap? {
         val tick = try { AudioHub.coverTick } catch (_: Throwable) { 0 }
-        val key = "$path#$kind#$tick"
+        val key = "${path ?: "none"}#$kind#$tick"
         if (coverCache.containsKey(key)) return coverCache[key]
-        val raw = try { AudioHub.coverBitmap(ctx, path, 320) } catch (_: Throwable) { null }
-        val out = raw?.let { round(it, 0.5f) }
+        val raw = if (path == null) null else try { AudioHub.coverBitmap(ctx, path, 256) } catch (_: Throwable) { null }
+        val out = if (raw != null) round(raw, 0.5f) else placeholder(ctx)
         coverCache[key] = out
         if (coverCache.size > 24) {
             coverCache.keys.take(8).forEach { coverCache.remove(it) }
         }
         return out
+    }
+
+    /** 没封面时的圆形占位：浅蓝圆 + 音符，和卡片圆角一致，不会出现方块 */
+    private fun placeholder(ctx: Context): Bitmap? {
+        val key = "placeholder"
+        if (coverCache.containsKey(key)) return coverCache[key]
+        val out = try {
+            val size = 128
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            val d = androidx.core.content.ContextCompat.getDrawable(ctx, R.drawable.ic_cover_default)?.mutate()
+            d?.setBounds(0, 0, size, size)
+            d?.draw(c)
+            round(bmp, 0.5f)
+        } catch (_: Throwable) {
+            null
+        }
+        coverCache[key] = out
+        return out
+    }
+
+    /** 只刷进度条和时间：不碰按钮的点击目标，播放中每秒推一次也不会打断点击 */
+    fun updateProgress(ctx: Context) {
+        try {
+            val mgr = AppWidgetManager.getInstance(ctx)
+            val ids = try {
+                mgr.getAppWidgetIds(ComponentName(ctx, AudioWidgetProvider::class.java))
+            } catch (_: Throwable) { IntArray(0) }
+            if (ids.isEmpty()) return
+            val pos = try { AudioHub.livePosition() } catch (_: Throwable) { 0L }
+            val dur = try { AudioHub.liveDuration() } catch (_: Throwable) { 0L }
+            val prog = if (dur > 0) ((pos * 1000) / dur).toInt().coerceIn(0, 1000) else 0
+            val rv = RemoteViews(ctx.packageName, R.layout.widget_media)
+            rv.setProgressBar(R.id.widget_progress, 1000, prog, false)
+            rv.setTextViewText(R.id.widget_time_now, mmss(pos))
+            rv.setTextViewText(R.id.widget_time_all, mmss(dur))
+            mgr.partiallyUpdateAppWidget(ids, rv)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun mmss(ms: Long): String {
