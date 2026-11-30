@@ -31,6 +31,16 @@ class FileWidgetProvider : AppWidgetProvider() {
         FileWidgets.schedule(context)
     }
 
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: android.os.Bundle
+    ) {
+        super.onAppWidgetOptionsChanged(context, manager, appWidgetId, newOptions)
+        FileWidgets.update(context)
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         FileWidgets.update(context)
@@ -60,33 +70,68 @@ object FileWidgets {
         }
     }
 
+    /** 冷启动重试次数：进程刚起来时偶尔读不到容量，重试几次就正常，不会一直卡在 0 */
+    private var retry = 0
+
     fun update(ctx: Context) {
         try {
+            // 桌面直接添加卡片时进程是冷的，先把 Prefs 准备好，避免任何依赖没初始化
+            try { Prefs.init(ctx) } catch (_: Throwable) {}
             val mgr = AppWidgetManager.getInstance(ctx)
             val ids = mgr.getAppWidgetIds(ComponentName(ctx, FileWidgetProvider::class.java))
             if (ids.isEmpty()) return
             val rv = RemoteViews(ctx.packageName, R.layout.widget_files)
 
-            var total = 0L
-            var free = 0L
-            try {
-                val st = StatFs(android.os.Environment.getExternalStorageDirectory().absolutePath)
-                total = st.totalBytes
-                free = st.availableBytes
-            } catch (_: Throwable) {
-            }
+            val (total, free) = readSpace(ctx)
             val usedPct = if (total > 0) (((total - free) * 100) / total).toInt() else 0
             rv.setProgressBar(R.id.files_bar, 100, usedPct.coerceIn(0, 100), false)
             rv.setTextViewText(
                 R.id.files_space,
-                if (total > 0) "已用 $usedPct% · 剩余 ${gb(free)} / 共 ${gb(total)}" else "点下面的分类直接进"
+                if (total > 0) "已用 $usedPct% · 剩余 ${gb(free)} / 共 ${gb(total)}" else "正在读取存储…"
             )
+            if (total > 0) retry = 0
+            if (total <= 0 && retry < 5) {
+                retry++
+                retrySoon(ctx)
+            }
             rv.setOnClickPendingIntent(R.id.files_doc, open(ctx, Cat.DOC, 61))
             rv.setOnClickPendingIntent(R.id.files_image, open(ctx, Cat.IMAGE, 62))
             rv.setOnClickPendingIntent(R.id.files_audio, open(ctx, Cat.AUDIO, 63))
             rv.setOnClickPendingIntent(R.id.files_zip, open(ctx, Cat.ARCHIVE, 64))
             rv.setOnClickPendingIntent(R.id.files_title, openApp(ctx, 65))
             mgr.updateAppWidget(ids, rv)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 读手机真实容量：优先共享存储（就是系统设置里那个总容量），读不到再换同分区的其他路径 */
+    private fun readSpace(ctx: Context): Pair<Long, Long> {
+        val cands = ArrayList<String>()
+        try { cands.add(android.os.Environment.getExternalStorageDirectory().absolutePath) } catch (_: Throwable) {}
+        try { ctx.getExternalFilesDir(null)?.absolutePath?.let { cands.add(it) } } catch (_: Throwable) {}
+        try { cands.add(android.os.Environment.getDataDirectory().absolutePath) } catch (_: Throwable) {}
+        for (p in cands) {
+            try {
+                val st = StatFs(p)
+                val total = st.totalBytes
+                val free = st.availableBytes
+                if (total > 0 && free >= 0) return total to free
+            } catch (_: Throwable) {
+            }
+        }
+        return 0L to 0L
+    }
+
+    /** 读不到就 3 秒后自己再来一次（一次性闹钟，不用等 15 分钟） */
+    private fun retrySoon(ctx: Context) {
+        try {
+            val am = ctx.getSystemService(Context.ALARM_SERVICE) as android.app.AlarmManager
+            val i = Intent(ctx, FileWidgetProvider::class.java).setAction(ACTION_SYNC)
+            val pi = PendingIntent.getBroadcast(
+                ctx, 79, i,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            am.set(android.app.AlarmManager.RTC, System.currentTimeMillis() + 3000L, pi)
         } catch (_: Throwable) {
         }
     }
