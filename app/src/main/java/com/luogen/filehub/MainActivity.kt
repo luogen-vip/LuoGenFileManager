@@ -103,6 +103,12 @@ class MainActivity : ComponentActivity() {
         super.onPause()
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // 系统卸载弹窗关掉、我们重新拿到焦点：把被后台启动限制拦住的“下一个”补发出去
+        try { com.luogen.filehub.data.UninstallCenter.onFocus(hasFocus) } catch (_: Throwable) {}
+    }
+
     override fun onResume() {
         super.onResume()
         try {
