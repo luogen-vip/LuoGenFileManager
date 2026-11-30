@@ -272,27 +272,9 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     // 只要在搜索（关键词或路径），列表就用一套独立的滚动位置；
     // 搜索框清空后回到分类列表那套位置，原来滑到哪就还在哪
     val listKey = if (query.isNotBlank()) "search:$cacheKey:list" else "$cacheKey:list"
-    val listState: LazyListState = remember(listKey) {
-        LazyListState(AppState.scrollOf(listKey), AppState.scrollOffsetOf(listKey))
-    }
-    val gridState: LazyGridState = remember(listKey) {
-        LazyGridState(AppState.scrollOf(listKey), AppState.scrollOffsetOf(listKey))
-    }
-    // 还没恢复完位置之前不许写回：列表刚建出来是空的，index 会瞬间变成 0，
-    // 一写回就把上次的位置冲掉了（返回后回到顶部就是这个原因）
-    var pendingScroll by remember(listKey) { mutableStateOf(AppState.scrollOf(listKey)) }
-    LaunchedEffect(listState) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.collect {
-            if (pendingScroll > 0) return@collect
-            if (!loading && items.isNotEmpty()) AppState.keepScroll(listKey, it.first, it.second)
-        }
-    }
-    LaunchedEffect(gridState) {
-        snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }.collect {
-            if (pendingScroll > 0) return@collect
-            if (!loading && items.isNotEmpty()) AppState.keepScroll(listKey, it.first, it.second)
-        }
-    }
+    // 用同一个滚动状态对象：点进文件、返回，位置完全不动（不靠"恢复"，没有偏差）
+    val listState: LazyListState = remember(listKey) { AppState.listStateOf(listKey) }
+    val gridState: LazyGridState = remember(listKey) { AppState.gridStateOf(listKey) }
     // 实时性：媒体库变化（改名/下载/删除）与安装/卸载应用都触发静默刷新
     DisposableEffect(cacheKey) {
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -334,9 +316,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         }
     }
 
-    // 换排序 / 搜索 / 切换已安装·安装包才回顶；第一次进入要恢复上次的位置
+    // 换排序 / 搜索 / 切换已安装·安装包才回顶
     var firstSortEffect by remember { mutableStateOf(true) }
-    var restoredScroll by remember { mutableStateOf(false) }
     LaunchedEffect(sortMode, asc, query, appTab, gridMode) {
         if (firstSortEffect) {
             firstSortEffect = false
@@ -345,20 +326,6 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         try { listState.scrollToItem(0) } catch (_: Throwable) {}
         try { gridState.scrollToItem(0) } catch (_: Throwable) {}
     }
-    LaunchedEffect(items.size, cat, appTab) {
-        if (!restoredScroll && items.isNotEmpty()) {
-            restoredScroll = true
-            val saved = AppState.scrollOf(listKey)
-            val off = AppState.scrollOffsetOf(listKey)
-            if (saved > 0) {
-                val max = (items.size - 1).coerceAtLeast(0)
-                try { listState.scrollToItem(saved.coerceAtMost(max), off) } catch (_: Throwable) {}
-                try { gridState.scrollToItem(saved.coerceAtMost(max), off) } catch (_: Throwable) {}
-            }
-            pendingScroll = 0
-        }
-    }
-
     Scaffold(
         containerColor = BgDeep,
         floatingActionButton = {

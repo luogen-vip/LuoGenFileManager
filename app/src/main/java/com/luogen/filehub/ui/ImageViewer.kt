@@ -715,17 +715,8 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 shown.isEmpty() && searched -> EmptyView("没有匹配的文件")
                 else -> {
                     val searchKey = if (pathItems.isNotEmpty()) "gsearch:path:${query.trim()}" else "gsearch"
-                    val searchList = remember(searchKey) {
-                        androidx.compose.foundation.lazy.LazyListState(
-                            AppState.scrollOf(searchKey),
-                            AppState.scrollOffsetOf(searchKey)
-                        )
-                    }
-                    LaunchedEffect(searchList, searchKey) {
-                        snapshotFlow { searchList.firstVisibleItemIndex to searchList.firstVisibleItemScrollOffset }.collect {
-                            AppState.keepScroll(searchKey, it.first, it.second)
-                        }
-                    }
+                    // 同一个搜索条件复用同一个滚动状态对象，点进文件返回位置不变
+                    val searchList = remember(searchKey) { AppState.listStateOf(searchKey) }
                     LazyColumn(Modifier.fillMaxSize(), state = searchList) {
                     items(count = shown.size, key = { shown[it].key }) { idx ->
                         val item = shown[idx]
