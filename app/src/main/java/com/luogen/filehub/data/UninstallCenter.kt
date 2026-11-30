@@ -65,6 +65,7 @@ object UninstallCenter {
     private var retries = 0
     /** 这一次的系统卸载弹窗到底有没有真的弹出来（无障碍服务看到窗口就置真） */
     private var dialogSeen = false
+    private var clickDog: Runnable? = null
 
     /** 从 Dialog 里拿到的 Context 往往是被包了一层的，往上剥到 Activity */
     private fun findActivity(c: Context?): android.app.Activity? {
@@ -197,6 +198,7 @@ object UninstallCenter {
         currentPkg = null
         currentLabel = ""
         pendingLaunch = null
+        cancelClickDog()
         cancelTimeout()
         unregister()
         if (reason != null) message = reason
@@ -207,8 +209,28 @@ object UninstallCenter {
         dialogSeen = true
     }
 
-    /** 无障碍服务点完一次，通知一下（目前只用来避免点了没反应时干等） */
-    fun noteClicked() {}
+    /**
+     * 无障碍服务点完一次「卸载」。
+     * 有些 ROM 对系统应用只弹一个 Toast 说不能卸载，弹窗直接关掉：
+     * 既不会有 PACKAGE_REMOVED，也抓不到失败页。这里点完就开始看门，
+     * 5 秒内既没卸掉、也没收到失败，就直接判定失败并继续下一个，绝不干等。
+     */
+    fun noteClicked() {
+        if (!running) return
+        val pkg = currentPkg ?: return
+        cancelClickDog()
+        val r = Runnable {
+            if (!running || currentPkg != pkg) return@Runnable
+            noteFailed("点了卸载但系统没有完成（可能是系统应用被拒绝）")
+        }
+        clickDog = r
+        main.postDelayed(r, 5000L)
+    }
+
+    private fun cancelClickDog() {
+        clickDog?.let { main.removeCallbacks(it) }
+        clickDog = null
+    }
 
     /** 窗口焦点回来了（系统弹窗关掉、我们重新可见）：把被系统拦住的发起补上 */
     fun onFocus(has: Boolean) {
@@ -257,6 +279,7 @@ object UninstallCenter {
             results = results + Result(name, pkg, true)
             currentPkg = null
             pendingLaunch = null
+            cancelClickDog()
             doneCount += 1
             cancelTimeout()
             // 结果页（完成/下一步）顺手点掉：不挡路就更快，挡路时也能被清掉
@@ -293,9 +316,10 @@ object UninstallCenter {
         expectedPackage = if (auto) job.pkg else null
         dialogSeen = false
         retries = 0
+        cancelClickDog()
         pendingLaunch = job
         tryLaunch()
-        scheduleTimeout(if (auto) 25_000L else 90_000L)
+        scheduleTimeout(if (auto) 12_000L else 90_000L)
     }
 
     /**
