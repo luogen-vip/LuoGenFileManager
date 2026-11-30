@@ -23,7 +23,9 @@ object QuickShortcuts {
             val running = FtpManager.running
             val label = if (running) "关闭 FTP" else "开启 FTP"
             val long = if (running) "关闭 FTP 服务（电脑端会断开）" else "开启 FTP，电脑可直接访问手机文件"
-            val i = Intent(ctx, FtpQuickReceiver::class.java).setAction(FtpQuickReceiver.ACTION_TOGGLE)
+            val i = Intent(ctx, FtpQuickActivity::class.java)
+                .setAction("android.intent.action.VIEW")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             val sc = ShortcutInfoCompat.Builder(ctx, ID_FTP)
                 .setShortLabel(label)
                 .setLongLabel(long)

@@ -44,28 +44,6 @@ class AudioWidgetSmallProvider : AppWidgetProvider() {
     }
 }
 
-class AudioWidgetSquareProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        AudioWidgets.update(context)
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        AudioWidgets.update(context)
-    }
-}
-
-class AudioWidgetCircleProvider : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
-        AudioWidgets.update(context)
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        AudioWidgets.update(context)
-    }
-}
-
 object AudioWidgets {
 
     const val ACTION_SYNC = "com.luogen.filehub.WIDGET_SYNC"
@@ -77,15 +55,15 @@ object AudioWidgets {
             val mgr = AppWidgetManager.getInstance(ctx)
             val jobs = listOf(
                 Triple(AudioWidgetProvider::class.java, R.layout.widget_media, 0),
-                Triple(AudioWidgetSmallProvider::class.java, R.layout.widget_media_small, 1),
-                Triple(AudioWidgetSquareProvider::class.java, R.layout.widget_media_square, 2),
-                Triple(AudioWidgetCircleProvider::class.java, R.layout.widget_media_circle, 3)
+                Triple(AudioWidgetSmallProvider::class.java, R.layout.widget_media_small, 1)
             )
             val path = try { AudioHub.currentPath() } catch (_: Throwable) { null }
             val playing = try { AudioHub.playing } catch (_: Throwable) { false }
             val repeatMode = try { AudioHub.repeatMode } catch (_: Throwable) { 0 }
             val count = try { AudioHub.playlist.size } catch (_: Throwable) { 0 }
             val vol = try { AudioHub.volumeLevel() } catch (_: Throwable) { 0 }
+            val pos = try { AudioHub.position } catch (_: Throwable) { 0L }
+            val dur = try { AudioHub.duration } catch (_: Throwable) { 0L }
 
             val title = path?.let { File(it).name } ?: "罗根文件管家"
             val sub = when {
@@ -103,13 +81,13 @@ object AudioWidgets {
                 val art = if (path != null) cover(ctx, path, kind) else null
                 try {
                     val rv = RemoteViews(ctx.packageName, layout)
-                    bind(ctx, rv, kind, title, sub, art, playing, repeatMode, vol)
+                    bind(ctx, rv, kind, title, sub, art, playing, repeatMode, vol, pos, dur)
                     mgr.updateAppWidget(ids, rv)
                 } catch (_: Throwable) {
                     // 万一某个桌面（ROM）不吃带封面的 RemoteViews，退回纯文字版本，至少歌名/状态是对的
                     try {
                         val plain = RemoteViews(ctx.packageName, layout)
-                        bind(ctx, plain, kind, title, sub, null, playing, repeatMode, vol)
+                        bind(ctx, plain, kind, title, sub, null, playing, repeatMode, vol, pos, dur)
                         mgr.updateAppWidget(ids, plain)
                     } catch (_: Throwable) {
                     }
@@ -128,20 +106,20 @@ object AudioWidgets {
         art: Bitmap?,
         playing: Boolean,
         repeatMode: Int,
-        vol: Int
+        vol: Int,
+        pos: Long,
+        dur: Long
     ) {
         rv.setTextViewText(R.id.widget_title, title)
-        if (kind == 0) rv.setTextViewText(R.id.widget_sub, sub)
+        rv.setTextViewText(R.id.widget_sub, sub)
         if (art != null) rv.setImageViewBitmap(R.id.widget_cover, art)
         else rv.setImageViewResource(R.id.widget_cover, R.drawable.ic_cover_default)
 
         rv.setImageViewResource(R.id.widget_toggle, if (playing) R.drawable.ic_pause else R.drawable.ic_play)
         rv.setOnClickPendingIntent(R.id.widget_toggle, action(ctx, "toggle", 1))
 
-        if (kind != 3) {
-            rv.setOnClickPendingIntent(R.id.widget_prev, action(ctx, "prev", 2))
-            rv.setOnClickPendingIntent(R.id.widget_next, action(ctx, "next", 3))
-        }
+        rv.setOnClickPendingIntent(R.id.widget_prev, action(ctx, "prev", 2))
+        rv.setOnClickPendingIntent(R.id.widget_next, action(ctx, "next", 3))
 
         val open = Intent(ctx, MainActivity::class.java)
             .putExtra("open_audio", true)
@@ -150,18 +128,23 @@ object AudioWidgets {
             ctx, 21, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         rv.setOnClickPendingIntent(R.id.widget_cover, openPi)
-        if (kind == 0 || kind == 1) rv.setOnClickPendingIntent(R.id.widget_title, openPi)
+        rv.setOnClickPendingIntent(R.id.widget_title, openPi)
 
         if (kind == 0) {
-            rv.setOnClickPendingIntent(R.id.widget_volume, action(ctx, "volume", 6))
+            // 进度条 + 时间（点进度条进 App 里拖，卡片本身安卓不允许拖动）
+            val max = 1000
+            val prog = if (dur > 0) ((pos * max) / dur).toInt().coerceIn(0, max) else 0
+            rv.setProgressBar(R.id.widget_progress, max, prog, false)
+            rv.setTextViewText(R.id.widget_time_now, mmss(pos))
+            rv.setTextViewText(R.id.widget_time_all, mmss(dur))
+            rv.setOnClickPendingIntent(R.id.widget_progress, openPi)
+            rv.setOnClickPendingIntent(R.id.widget_time_now, openPi)
+            rv.setOnClickPendingIntent(R.id.widget_time_all, openPi)
+
+            rv.setOnClickPendingIntent(R.id.widget_volume, action(ctx, "mute", 6))
             rv.setImageViewResource(
                 R.id.widget_volume,
-                when (vol) {
-                    1 -> R.drawable.ic_volume_mid
-                    2 -> R.drawable.ic_volume_low
-                    3 -> R.drawable.ic_volume_mute
-                    else -> R.drawable.ic_volume_high
-                }
+                if (vol == 3) R.drawable.ic_volume_mute else R.drawable.ic_volume_high
             )
             rv.setOnClickPendingIntent(R.id.widget_repeat, action(ctx, "repeat", 5))
             rv.setImageViewResource(
@@ -189,12 +172,17 @@ object AudioWidgets {
         val key = "$path#$kind#$tick"
         if (coverCache.containsKey(key)) return coverCache[key]
         val raw = try { AudioHub.coverBitmap(ctx, path, 320) } catch (_: Throwable) { null }
-        val out = raw?.let { round(it, if (kind == 3) 0.5f else 0.22f) }
+        val out = raw?.let { round(it, 0.5f) }
         coverCache[key] = out
         if (coverCache.size > 24) {
             coverCache.keys.take(8).forEach { coverCache.remove(it) }
         }
         return out
+    }
+
+    private fun mmss(ms: Long): String {
+        val total = (ms / 1000).coerceAtLeast(0)
+        return String.format("%02d:%02d", total / 60, total % 60)
     }
 
     private fun round(src: Bitmap, fraction: Float): Bitmap {
@@ -223,8 +211,6 @@ object AudioWidgets {
         try {
             ctx.sendBroadcast(Intent(ctx, AudioWidgetProvider::class.java).setAction(ACTION_SYNC))
             ctx.sendBroadcast(Intent(ctx, AudioWidgetSmallProvider::class.java).setAction(ACTION_SYNC))
-            ctx.sendBroadcast(Intent(ctx, AudioWidgetSquareProvider::class.java).setAction(ACTION_SYNC))
-            ctx.sendBroadcast(Intent(ctx, AudioWidgetCircleProvider::class.java).setAction(ACTION_SYNC))
         } catch (_: Throwable) {
         }
     }
