@@ -69,6 +69,8 @@ object ArchiveUtil {
     private val BZ2LIKE = setOf("bz2", "tbz", "tbz2")
     private val XZLIKE = setOf("xz", "txz")
     private val ISOLIKE = setOf("iso")
+    /** 可能装着 ISO9660 结构的镜像：靠 "CD001" 卷描述符确认，不靠后缀瞎猜 */
+    private val ISOCAND = setOf("iso", "img", "udf", "bin", "cue", "nrg", "toast", "cdr", "dmg")
     private val CPIO = setOf("cpio")
     private val ARLIKE = setOf("ar", "deb")
     private val LZMALIKE = setOf("lzma", "tlz")
@@ -93,6 +95,10 @@ object ArchiveUtil {
     /** 后缀不可靠时用文件头兜底：没有后缀/被改名的 zip、7z、rar 也能解 */
     private fun effExt(file: File): String {
         val e = normalizeExt(extOf(file.name))
+        // .img / .bin / .nrg 这些：里面真有 ISO 结构才按光盘镜像处理
+        if (e in ISOCAND && e != "iso") {
+            return if (Iso9660.detectBase(file) != null) "iso" else e
+        }
         if (e in ZIPLIKE || e in RARLIKE || e in SEVENZ || e in TARLIKE || e in GZLIKE || e in BZ2LIKE ||
             e in XZLIKE || e in ZSTD || e in LZ4 || e in BROTLI || e in ISOLIKE ||
             e in CPIO || e in ARLIKE || e in LZMALIKE || e in ZLIKE
@@ -108,6 +114,7 @@ object ArchiveUtil {
     fun isSupported(file: File): Boolean {
         if (splitGroupOf(file) != null) return true
         val e = effExt(file)
+        if (e in ISOCAND && e !in ISOLIKE) return false
         return e in ZIPLIKE || e in RARLIKE || e in SEVENZ || e in TARLIKE ||
             e in GZLIKE || e in BZ2LIKE || e in XZLIKE || e in ZSTD || e in LZ4 || e in BROTLI ||
             e in ISOLIKE || e in CPIO || e in ARLIKE || e in LZMALIKE || e in ZLIKE
@@ -135,7 +142,7 @@ object ArchiveUtil {
                 e in CPIO -> listCpio(file)
                 e in ARLIKE -> listAr(file)
                 e in LZMALIKE || e in ZLIKE -> listSingleStream(file, e)
-                else -> ArchiveResult(false, "暂不支持直接浏览该压缩格式（${formatName(file)}）")
+                else -> ArchiveResult(false, diskImageHint(file))
             }
         } catch (t: Throwable) {
             val p = pwdError(t, !password.isNullOrEmpty())
@@ -381,8 +388,37 @@ object ArchiveUtil {
         return LibArchive.verify(file, pwd)
     }
 
+    /** .img / .bin 这类不是光盘镜像时，说清楚它是什么，别只丢一句“不支持” */
+    private fun diskImageHint(file: File): String {
+        val e = extOf(file.name).lowercase()
+        return when (e) {
+            "img", "bin", "dmg", "vhd", "vhdx", "vmdk", "qcow2", "qed" ->
+                "这个 .$e 不是 ISO 光盘镜像（多半是磁盘/分区镜像，如 FAT32、ext4 或虚拟机磁盘），里面的文件系统暂时读不了。\n" +
+                    "如果是高清播放器/系统光盘做的镜像，或者是 .iso 改名成的 .$e，会按光盘镜像直接打开。"
+            "wim", "esd", "swm" ->
+                "Windows 系统镜像（WIM/ESD）是微软自己的封装格式，暂不支持直接浏览，可以在电脑上用 7-Zip / DISM 打开"
+            else -> "暂不支持直接浏览该格式（${formatName(file)}）"
+        }
+    }
+
+    /** .cue 只是目录文件，真正的数据在同目录的 .bin 里 */
+    private fun resolveIso(file: File): File {
+        if (!file.name.lowercase().endsWith(".cue")) return file
+        try {
+            val txt = file.readText(Charsets.ISO_8859_1)
+            val m = Regex("FILE\\s+\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(txt)
+            val name = m?.groupValues?.get(1)
+            if (!name.isNullOrBlank()) {
+                val sibling = File(file.parentFile, name)
+                if (sibling.isFile) return sibling
+            }
+        } catch (_: Throwable) {
+        }
+        return file
+    }
+
     private fun listIso(file: File): ArchiveResult {
-        val entries = Iso9660(file).listAll()
+        val entries = Iso9660(resolveIso(file)).listAll()
         return ArchiveResult(
             true,
             entries = entries.map { ArchiveEntry(it.path, it.size, it.isDir) },
@@ -1284,7 +1320,7 @@ object ArchiveUtil {
         file: File, dest: File, total: Long, done: LongArray,
         onProgress: (Long, Long, String) -> Unit
     ): Int {
-        val iso = Iso9660(file)
+        val iso = Iso9660(resolveIso(file))
         val entries = iso.listAll()
         var count = 0
         entries.forEach { ent ->

@@ -118,6 +118,7 @@ object AudioHub {
 
     fun notifyCoverChanged() {
         coverTick++
+        AudioWidgets.invalidate()
         pushState()
         refreshNotification()
     }
@@ -252,7 +253,32 @@ object AudioHub {
         refreshNotification()
     }
 
+    /** 桌面小组件/通知栏在“还没选歌”时点播放：把音频分类里的歌全部排进队列直接开播 */
+    fun playAllAudio(ctx: Context) {
+        appCtx = ctx.applicationContext
+        val target = appCtx ?: return
+        Thread {
+            try {
+                val repo = FileRepo(target)
+                val list = repo.audios()
+                    .filter { it.path.isNotEmpty() && File(it.path).isFile }
+                    .sortedBy { it.name.lowercase() }
+                    .map { it.path }
+                if (list.isEmpty()) return@Thread
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    play(list, 0, target)
+                }
+            } catch (_: Throwable) {
+            }
+        }.start()
+    }
+
     fun toggle() {
+        // 队列是空的：先自动装载全部音频，再按播放
+        if (playlist.isEmpty()) {
+            playAllAudio(appCtx ?: return)
+            return
+        }
         val p = ensure(appCtx ?: return)
         if (p.isPlaying) {
             pausedAt = currentPath()
@@ -288,7 +314,10 @@ object AudioHub {
     fun next() {
         val p = player ?: return
         val count = p.mediaItemCount
-        if (count == 0) return
+        if (count == 0) {
+            playAllAudio(appCtx ?: return)
+            return
+        }
         val cur = p.currentMediaItemIndex.coerceIn(0, count - 1)
         if (count == 1) {
             // 只有一首时“下一曲”就从头再播这首，随机模式也一样
@@ -315,7 +344,10 @@ object AudioHub {
     fun prev() {
         val p = player ?: return
         val count = p.mediaItemCount
-        if (count == 0) return
+        if (count == 0) {
+            playAllAudio(appCtx ?: return)
+            return
+        }
         val cur = p.currentMediaItemIndex.coerceIn(0, count - 1)
         if (count == 1) {
             p.seekTo(0, 0)
