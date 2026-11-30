@@ -129,14 +129,8 @@ fun BrowseScreen(
     // 每个文件夹一个独立滚动状态，进入新目录不会带着上个目录的位置跳一下
     val scrollKey = if (query.isNotBlank()) "browse:search:" + current.absolutePath
     else "browse:" + current.absolutePath
-    val listState = remember(scrollKey) {
-        androidx.compose.foundation.lazy.LazyListState(
-            AppState.scrollOf(scrollKey),
-            AppState.scrollOffsetOf(scrollKey)
-        )
-    }
-    // 位置没恢复完之前不写回，避免空列表那一下的 0 把记录冲掉
-    var pendingScroll by remember(scrollKey) { mutableStateOf(AppState.scrollOf(scrollKey)) }
+    // 同一个文件夹复用同一个滚动状态对象：返回时位置不偏不跳
+    val listState = remember(scrollKey) { AppState.listStateOf(scrollKey) }
     var firstSortEffect by remember { mutableStateOf(true) }
     LaunchedEffect(sortMode, asc, query) {
         if (firstSortEffect) {
@@ -218,16 +212,7 @@ fun BrowseScreen(
         loadedPath = path
         loading = false
         showSpinner = false
-        // 恢复这个文件夹上次的滚动位置
-        try {
-            val saved = AppState.scrollOf(scrollKey)
-            val off = AppState.scrollOffsetOf(scrollKey)
-            if (saved > 0 && loaded.isNotEmpty()) {
-                kotlinx.coroutines.yield()
-                listState.scrollToItem(saved.coerceIn(0, (loaded.size - 1).coerceAtLeast(0)), off)
-            }
-            pendingScroll = 0
-        } catch (_: Throwable) { pendingScroll = 0 }
+
     }
     // 当前文件夹有增删改名时自动刷新，不用手动点刷新
     DisposableEffect(current.absolutePath) {
@@ -243,14 +228,6 @@ fun BrowseScreen(
             }.also { it.startWatching() }
         } catch (_: Throwable) { null }
         onDispose { try { obs?.stopWatching() } catch (_: Throwable) {} }
-    }
-
-    LaunchedEffect(scrollKey) {
-        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.collect {
-            if (pendingScroll > 0) return@collect
-            // 加载中/空列表时 index 会瞬间变成 0，不能拿它覆盖已保存的位置
-            if (!loading && (items.isNotEmpty() || pathItems.isNotEmpty())) AppState.keepScroll(scrollKey, it.first, it.second)
-        }
     }
 
     val display = remember(items, query, sortMode, asc, pathItems, pathMode) {

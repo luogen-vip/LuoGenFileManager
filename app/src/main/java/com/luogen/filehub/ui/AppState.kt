@@ -35,6 +35,16 @@ object AppState {
     /** 正在从别的 App 接收文件（复制到缓存）时显示的名字，只用来做提示 */
     var externalBusy by mutableStateOf<String?>(null)
 
+    // ---------- 列表滚动状态（对象本身留着，返回时位置分毫不差）----------
+    private val listStates = HashMap<String, androidx.compose.foundation.lazy.LazyListState>()
+    private val gridStates = HashMap<String, androidx.compose.foundation.lazy.grid.LazyGridState>()
+
+    fun listStateOf(key: String): androidx.compose.foundation.lazy.LazyListState =
+        listStates.getOrPut(key) { androidx.compose.foundation.lazy.LazyListState() }
+
+    fun gridStateOf(key: String): androidx.compose.foundation.lazy.grid.LazyGridState =
+        gridStates.getOrPut(key) { androidx.compose.foundation.lazy.grid.LazyGridState() }
+
     // ---------- 滚动位置 ----------
     private val scroll = HashMap<String, Int>()
     private val scrollOffsets = HashMap<String, Int>()
@@ -254,6 +264,7 @@ object AppState {
 
     fun reset() {
         lists.clear(); listsAt.clear(); scroll.clear()
+        listStates.clear(); gridStates.clear()
         counts = null; storage = null; vaultKey = null
         cleanSizes = null; cleanDirty = false
     }
