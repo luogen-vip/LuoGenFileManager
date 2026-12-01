@@ -334,6 +334,52 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         try { listState.scrollToItem(0) } catch (_: Throwable) {}
         try { gridState.scrollToItem(0) } catch (_: Throwable) {}
     }
+
+    // ---- 进出位置归位：记住“第一眼看到的那一项”，回来按这一项找回，不按序号找回 ----
+    // （列表里有日期分组标题、有新文件插进来，序号会变，按序号还原就会“往下/往上挪一点”）
+    val anchorKey = listKey
+    val curDisplay by rememberUpdatedState(display)
+    val curGrouped by rememberUpdatedState(grouped)
+    DisposableEffect(anchorKey, gridMode) {
+        onDispose {
+            try {
+                val idx: Int
+                val off: Int
+                if (gridMode) {
+                    idx = gridState.firstVisibleItemIndex
+                    off = gridState.firstVisibleItemScrollOffset
+                } else {
+                    idx = listState.firstVisibleItemIndex
+                    off = listState.firstVisibleItemScrollOffset
+                }
+                val flat: List<FileItem?> = if (curGrouped.isNotEmpty()) {
+                    val b = ArrayList<FileItem?>()
+                    curGrouped.forEach { g -> b.add(null); b.addAll(g.list) }
+                    b
+                } else curDisplay
+                val k = flat.getOrNull(idx)?.key
+                if (k != null) AppState.keepAnchor(anchorKey, AppState.ListAnchor(k, off, gridMode))
+            } catch (_: Throwable) {}
+        }
+    }
+    var anchorDone by remember(anchorKey) { mutableStateOf(false) }
+    LaunchedEffect(anchorKey, display.size, grouped.size, gridMode, loading) {
+        if (anchorDone) return@LaunchedEffect
+        if (loading || display.isEmpty()) return@LaunchedEffect
+        anchorDone = true
+        val a = AppState.anchorOf(anchorKey) ?: return@LaunchedEffect
+        if (a.grid != gridMode) return@LaunchedEffect
+        val flat: List<FileItem?> = if (grouped.isNotEmpty()) {
+            val b = ArrayList<FileItem?>()
+            grouped.forEach { g -> b.add(null); b.addAll(g.list) }
+            b
+        } else display
+        val idx = flat.indexOfFirst { it?.key == a.key }
+        if (idx < 0) return@LaunchedEffect
+        try {
+            if (gridMode) gridState.scrollToItem(idx, a.offset) else listState.scrollToItem(idx, a.offset)
+        } catch (_: Throwable) {}
+    }
     Scaffold(
         containerColor = BgDeep,
         floatingActionButton = {
@@ -598,7 +644,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     ) {
                         if (grouped.isNotEmpty()) {
                             grouped.forEach { g ->
-                                item(span = { GridItemSpan(3) }, contentType = "header") { DayHeader(g.day, g.list.size) }
+                                item(key = "h:" + g.day, span = { GridItemSpan(3) }, contentType = "header") { DayHeader(g.day, g.list.size) }
                                 items(count = g.list.size, key = { idx -> g.list[idx].key }, contentType = { "cell" }) { idx ->
                                     val it0 = g.list[idx]
                                     GridCell(
@@ -634,7 +680,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                         if (grouped.isNotEmpty()) {
                             grouped.forEach { g ->
-                                item(contentType = "header") { DayHeader(g.day, g.list.size) }
+                                item(key = "h:" + g.day, contentType = "header") { DayHeader(g.day, g.list.size) }
                                 items(count = g.list.size, key = { idx -> g.list[idx].key }, contentType = { "cell" }) { idx ->
                                     val it0 = g.list[idx]
                                     ListCell(
@@ -672,7 +718,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                 )
                             }
                         }
-                        item { Spacer(Modifier.height(16.dp)) }
+                        item(key = "tail") { Spacer(Modifier.height(16.dp)) }
                     }
                 }
             }

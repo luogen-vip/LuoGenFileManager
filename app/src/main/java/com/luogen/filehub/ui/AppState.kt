@@ -47,6 +47,13 @@ object AppState {
     fun gridStateOf(key: String): androidx.compose.foundation.lazy.grid.LazyGridState =
         gridStates.getOrPut(key) { androidx.compose.foundation.lazy.grid.LazyGridState() }
 
+    // ---------- 进出位置的锚点（记“第一眼看到的那一项”，比索引可靠）----------
+    data class ListAnchor(val key: String, val offset: Int, val grid: Boolean)
+    private val anchors = HashMap<String, ListAnchor>()
+    fun keepAnchor(k: String, a: ListAnchor) { anchors[k] = a }
+    fun anchorOf(k: String): ListAnchor? = anchors[k]
+    fun dropAnchor(k: String) { anchors.remove(k) }
+
     // ---------- 滚动位置 ----------
     private val scroll = HashMap<String, Int>()
     private val scrollOffsets = HashMap<String, Int>()
