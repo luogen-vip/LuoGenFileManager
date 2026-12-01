@@ -78,6 +78,12 @@ object UninstallCenter {
     private var dialogSeen = false
     /** 这一次的系统窗口里出现过「已卸载 / 卸载失败」这类结果页 */
     private var resultSeen = false
+    /** 每个包重试过几次：能卸的尽量别失败，失败自动再试一次 */
+    private val retriesByPkg = HashMap<String, Int>()
+
+    /** 当前这个是不是「第一次失败、正在重试」 */
+    var retrying by mutableStateOf(false)
+        private set
     private var clickDog: Runnable? = null
 
     /** 从 Dialog 里拿到的 Context 往往是被包了一层的，往上剥到 Activity */
@@ -161,11 +167,21 @@ object UninstallCenter {
         }
     }
 
-    /** 唯一真相：这个包现在还在不在系统里（不依赖任何弹窗/Toast/广播） */
+    /** 匹配「已卸载但保留了数据」的记录：这类包还在 PackageManager 里，但不能算装着 */
+    private const val MATCH_UNINSTALLED = 0x00002000
+
+    /**
+     * 唯一真相：这个包现在还在不在系统里（不依赖任何弹窗/Toast/广播）。
+     *
+     * 不能只用 getPackageInfo 能不能查到——很多 ROM 卸载时会默认「保留应用数据」，
+     * 包记录还留在 PackageManager 里，getPackageInfo 照样能拿到，于是被误判成
+     * 「卸载了但应用仍在」。真正的标志是 ApplicationInfo.FLAG_INSTALLED：
+     * 保留数据的已卸载包，这个位是 0。
+     */
     fun isInstalled(ctx: Context, pkg: String): Boolean {
         return try {
-            ctx.packageManager.getPackageInfo(pkg, 0)
-            true
+            val ai = ctx.packageManager.getApplicationInfo(pkg, MATCH_UNINSTALLED)
+            (ai.flags and android.content.pm.ApplicationInfo.FLAG_INSTALLED) != 0
         } catch (_: Throwable) {
             false
         }
@@ -207,6 +223,8 @@ object UninstallCenter {
         expectedPackage = null
         dismissMode = false
         resultSeen = false
+        retriesByPkg.clear()
+        retrying = false
         // 系统自带应用（没被更新过的）系统根不允许删：自动模式弹了也是白弹，还会卡在「完成」页。
         // 这类直接秒判 + 给准确原因，不占用户时间；手动模式不拦，让用户自己去系统里试。
         val runList = ArrayList<Job>()
@@ -285,17 +303,34 @@ object UninstallCenter {
         main.postDelayed({ if (running) next() }, 260)
     }
 
-    /** 收尾一个：清状态、计数、切到「只点关闭」模式 */
-    private fun finishOne(r: Result) {
-        results = results + r
+    /** 只清当前这一单的状态，不记账（重试时用） */
+    private fun clearCurrent() {
         currentPkg = null
         expectedPackage = null
         pendingLaunch = null
         cancelClickDog()
         cancelTimeout()
-        doneCount += 1
         dismissMode = true
         resultSeen = false
+    }
+
+    /** 收尾一个：清状态、计数、切到「只点关闭」模式 */
+    private fun finishOne(r: Result) {
+        results = results + r
+        clearCurrent()
+        doneCount += 1
+    }
+
+    /** 失败但还有救：放回队头再试一次（每个包最多一次），不记结果也不占进度 */
+    private fun maybeRetry(pkg: String, name: String): Boolean {
+        val ctx = appCtx ?: return false
+        if (isSystemApp(ctx, pkg)) return false
+        val n = retriesByPkg[pkg] ?: 0
+        if (n >= 1) return false
+        retriesByPkg[pkg] = n + 1
+        queue.add(0, Job(pkg, name))
+        clearCurrent()
+        return true
     }
 
     /**
@@ -395,33 +430,18 @@ object UninstallCenter {
         if (!running) return
         if (pkg == currentPkg) {
             val name = currentLabel
-            val ctx = appCtx
-            // 先别急着记成功：等 350ms 再问系统“这个包还在不在”。
-            // 系统应用“卸载”常常只是卸掉更新、还原成出厂版本，包还在——那种不能算成功。
-            main.postDelayed({
-                val stillThere = ctx != null && isInstalled(ctx, pkg)
-                if (stillThere) {
-                    results = results + Result(
-                        name, pkg, false,
-                        "系统提示已卸载，但应用仍在（系统应用通常只能卸载更新，会还原成出厂版本）"
-                    )
-                } else {
-                    results = results + Result(name, pkg, true)
-                }
-            }, 160)
+            // 先别急着记成功：等一会儿再问系统「这个包还在不在」。
+            // 系统应用「卸载」常常只是卸掉更新、还原成出厂版本，包还在——那种不能算成功。
+            // 复查完由 verifyRemoved 负责记账 + 进下一个（这里不能再抢着 next，否则会串到下一单上）
             currentPkg = null
             pendingLaunch = null
             cancelClickDog()
-            doneCount += 1
             cancelTimeout()
             resultSeen = false
             // 结果页（完成/下一步）顺手点掉：不挡路就更快，挡路时也能被清掉
             dismissMode = true
             main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 120)
-            // 不等结果页点完，立刻进入下一个：能自动弹的 ROM 走最快那条路
-            main.postDelayed({
-                if (running) next()
-            }, 240)
+            main.postDelayed({ verifyRemoved(pkg, name, 2) }, 200)
             return
         }
         // 用户自己顺手在别处卸掉了其中一个，从队列里剔掉就行
@@ -430,6 +450,40 @@ object UninstallCenter {
             queue.removeAt(idx)
             total = (total - 1).coerceAtLeast(doneCount)
         }
+    }
+
+    /**
+     * 复查「到底卸掉了没有」。PackageManager 有缓存，隔 400ms 再看一次更准；
+     * 两次都说还在，才判失败（并且会触发一次自动重试）。
+     */
+    private fun verifyRemoved(pkg: String, name: String, left: Int) {
+        if (!running) return
+        val ctx = appCtx
+        val still = ctx != null && isInstalled(ctx, pkg)
+        if (still && left > 0) {
+            main.postDelayed({ verifyRemoved(pkg, name, left - 1) }, 400)
+            return
+        }
+        if (still) {
+            if (maybeRetry(pkg, name)) {
+                main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 150)
+                main.postDelayed({ if (running) next() }, 900)
+                return
+            }
+            finishOne(
+                Result(
+                    name, pkg, false,
+                    if (ctx != null && isSystemApp(ctx, pkg))
+                        "系统提示已卸载，但应用仍在（系统应用只卸掉了更新、还原成出厂版本）"
+                    else "系统提示已卸载，但应用仍在（重试一次仍未成功）"
+                )
+            )
+        } else {
+            finishOne(Result(name, pkg, true))
+        }
+        main.postDelayed({
+            if (running) next()
+        }, 260)
     }
 
     private fun next() {
@@ -446,6 +500,7 @@ object UninstallCenter {
         dismissMode = true
         currentPkg = job.pkg
         currentLabel = job.label
+        retrying = (retriesByPkg[job.pkg] ?: 0) > 0
         expectedPackage = if (auto) job.pkg else null
         dialogSeen = false
         retries = 0
@@ -494,7 +549,7 @@ object UninstallCenter {
             retries++
             pendingLaunch = job
             forceLaunch(job)
-        }, 2000L)
+        }, 1600L)
     }
 
     private fun scheduleTimeout(ms: Long) {
@@ -540,6 +595,11 @@ object UninstallCenter {
         } else {
             reason
         }
+        if (maybeRetry(pkg, name)) {
+            main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 150)
+            main.postDelayed({ if (running) next() }, 900)
+            return
+        }
         finishOne(Result(name, pkg, false, finalReason))
         // 失败大多停在「应用并未卸载/完成」的结果页上：多补几脚，别让那页挡着下一个
         main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 120)
@@ -557,9 +617,11 @@ object UninstallCenter {
         stop(null)
         // 跑完也再收拾一下尾巴：系统那个「已卸载 · 完成」不点掉会一直挂在屏幕上
         canTidy = true
-        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 150)
-        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 600)
-        main.postDelayed({ canTidy = false }, 1800)
+        // 最后这一页有时候比我们慢半拍才出来，所以盯 4.5 秒、隔一会儿补一脚，别只踢两次
+        listOf(150L, 400L, 800L, 1300L, 1900L, 2600L, 3400L, 4200L).forEach { ms ->
+            main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, ms)
+        }
+        main.postDelayed({ canTidy = false }, 4500)
         message = when {
             results.isEmpty() -> "没有应用被处理"
             cancel == 0 && bad == 0 -> "已卸载 $ok 个应用"
