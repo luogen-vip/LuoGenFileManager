@@ -83,6 +83,8 @@ class UninstallService : AccessibilityService() {
     /** 页面文字段数上次变化的时间：页面还在变就说明系统还在推进，绝不能按返回 */
     private var lastSegAt = 0L
     private var lastSegCount = -1
+    /** 观察期：按完返回后先安静看一会儿，等系统把下一页真正画出来再动手 */
+    private var observeUntil = 0L
     /** 应用市场页面：里面的「安装」全是推荐应用，绝不点 */
     private var marketBackAt = 0L
     private var lastBtnAt = 0L
@@ -438,6 +440,7 @@ class UninstallService : AccessibilityService() {
             installPageSince = 0L
             lastSegAt = 0L
             lastSegCount = -1
+            observeUntil = 0L
         }
         if (pageStartAt == 0L) pageStartAt = System.currentTimeMillis()
         if (InstallCenter.currentLabel != ackJobLabel) {
@@ -471,6 +474,10 @@ class UninstallService : AccessibilityService() {
         val texts = ArrayList<String>()
         collectTexts(root, texts, 800)
         val all = texts.joinToString(" ").lowercase()
+        // 刚按完返回：这一秒半什么都不点，只看着。否则会把「还在渲染的安装页」当成可点页面乱点，
+        // 系统就判成「没确认风险就装」，直接取消（奥里昂商店就是这么被取消的）
+        if (now < observeUntil) return
+
         // 系统正在干活（检测/安装/校验/解包）时页面本来就不会变，这时候绝不能按返回键
         val progressing = progressingWords.any { all.contains(it) }
         if (texts.size != lastSegCount) { lastSegCount = texts.size; lastSegAt = System.currentTimeMillis() }
@@ -561,12 +568,12 @@ class UninstallService : AccessibilityService() {
                     complianceBacks++
                     complianceBackAt = now
                     installAt = now
-                    fastUntil = now + 3200
-                    InstallCenter.log("按了第 $complianceBacks 次返回")
+                    fastUntil = 0L
+                    observeUntil = now + 1500
+                    InstallCenter.log("按了第 $complianceBacks 次返回，先等页面画完")
                     backOut(1)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 100)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 260)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 520)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1550)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1900)
                     return
                 }
                 // ③ 按过了还赖在这页：换安装方式
@@ -611,14 +618,14 @@ class UninstallService : AccessibilityService() {
             complianceBacks++
             complianceBackAt = now
             installAt = now
-            fastUntil = now + 3200
+            fastUntil = 0L
+            observeUntil = now + 1500
             InstallCenter.log(
                 "卡住${(now - pageStartAt) / 1000}秒${if (progressing) "（它还说在检测）" else ""}，按第 $complianceBacks 次返回"
             )
             backOut(1)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 100)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 260)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 520)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1550)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1900)
             return
         }
 

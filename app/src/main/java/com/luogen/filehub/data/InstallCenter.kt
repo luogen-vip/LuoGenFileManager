@@ -233,9 +233,9 @@ object InstallCenter {
                     }
                     // 只要能拿到任何系统窗口（检测页、转圈页、确认页）就不算它没了。
                     // 不再因为「界面看着没了」判取消——「正在检测」那种页包名千奇百怪，误杀太狠。
-                    if (cur === job && !already && el > 25_000) {
+                    if (cur === job && !already && el > 40_000) {
                         stage = "等太久了，重试这一个"
-                        fail("等了 25 秒系统还没装完（一直停在检测/转圈页）")
+                        fail("等了 40 秒系统还没装完（一直停在检测/转圈页）")
                     }
                 }
                 try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
@@ -352,7 +352,7 @@ object InstallCenter {
         }
         launchedAt = System.currentTimeMillis()
         if (pkg != null) startPoll(pkg, job)
-        scheduleTimeout(if (job.channel == 1) 70_000L else if (auto) 30_000L else 180_000L)
+        scheduleTimeout(if (job.channel == 1) 70_000L else if (auto) 45_000L else 180_000L)
         stage = "正在安装，请稍等…"
     }
 
