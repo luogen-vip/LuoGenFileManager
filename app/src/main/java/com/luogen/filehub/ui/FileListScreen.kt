@@ -384,21 +384,21 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             restoring = false
             return@LaunchedEffect
         }
-        // 数据来得晚会让第一帧位置被挤动，所以校 3 次，直到第一项确实是它
-        for (attempt in 1..3) {
-            val flat = flatNow()
-            val idx = flat.indexOfFirst { it?.key == a.key }
-            if (idx < 0) {
-                restoring = false
-                return@LaunchedEffect
-            }
+        // 只在“真的不在原位”时才跳一次，而且是在第一帧就跳到位，不做动画、不反复校正：
+        // 返回时画面应该是“就地停住”，看不到别的图动一下
+        val flat = flatNow()
+        val idx = flat.indexOfFirst { it?.key == a.key }
+        if (idx < 0) {
+            restoring = false
+            return@LaunchedEffect
+        }
+        val curIdx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+        val curOff = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
+        val already = flat.getOrNull(curIdx)?.key == a.key && curOff == a.offset
+        if (!already) {
             try {
                 if (gridMode) gridState.scrollToItem(idx, a.offset) else listState.scrollToItem(idx, a.offset)
             } catch (_: Throwable) {}
-            withFrameNanos {}
-            delay(70)
-            val curIdx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
-            if (flatNow().getOrNull(curIdx)?.key == a.key) break
         }
         restoring = false
     }

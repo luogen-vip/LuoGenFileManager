@@ -272,17 +272,16 @@ fun BrowseScreen(
             restoring = false
             return@LaunchedEffect
         }
-        for (attempt in 1..3) {
-            val idx = curDisplay.indexOfFirst { it.key == a.key }
-            if (idx < 0) {
-                restoring = false
-                return@LaunchedEffect
-            }
+        val idx = curDisplay.indexOfFirst { it.key == a.key }
+        if (idx < 0) {
+            restoring = false
+            return@LaunchedEffect
+        }
+        val curIdx = listState.firstVisibleItemIndex
+        val curOff = listState.firstVisibleItemScrollOffset
+        val already = curDisplay.getOrNull(curIdx - headCount())?.key == a.key && curOff == a.offset
+        if (!already) {
             try { listState.scrollToItem(idx + headCount(), a.offset) } catch (_: Throwable) {}
-            withFrameNanos {}
-            delay(70)
-            val curIdx = listState.firstVisibleItemIndex
-            if (curDisplay.getOrNull(curIdx - headCount())?.key == a.key) break
         }
         restoring = false
     }
