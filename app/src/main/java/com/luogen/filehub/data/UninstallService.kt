@@ -66,6 +66,11 @@ class UninstallService : AccessibilityService() {
     private var lastBtnLabel = ""
     /** 这一页我们实际点了几下：没点过的页面不算「点不动」 */
     private var clickTries = 0
+    /** 备案提示页：点「知道了」没反应，但按一次返回能关掉它（不会取消安装） */
+    private var complianceBackAt = 0L
+    private var complianceBacks = 0
+    /** 应用市场页面：里面的「安装」全是推荐应用，绝不点 */
+    private var marketBackAt = 0L
     private var lastBtnAt = 0L
 
     /** 按返回键把卡死的页面退掉（拦截页按钮点不动时用这个） */
@@ -212,7 +217,7 @@ class UninstallService : AccessibilityService() {
     }
 
     /** 「继续安装 / 我已知晓 / 继续」这类推进按钮：只有 enabled 的才算，灰的说明还得先勾选 */
-    private fun pickInstallBtn(root: AccessibilityNodeInfo, all: String): AccessibilityNodeInfo? {
+    private fun pickInstallBtn(root: AccessibilityNodeInfo, all: String, strict: Boolean = false): AccessibilityNodeInfo? {
         val cands = ArrayList<Cand>()
         val noPromo = promoAreaWords.none { all.contains(it) }
         walk(root) { n ->
@@ -232,10 +237,11 @@ class UninstallService : AccessibilityService() {
                 low.contains("已了解") || low.contains("我已知晓") ||
                     low.contains("我知道了") || low.contains("知道了") -> score = 100
                 low.contains("继续") -> score = 85
-                // 裸「安装」：安装页上到处都是推荐应用也写着「安装」，页面有推荐区时不敢用
+                // 裸「安装」：安装页、应用市场页上到处都是，点错就装一堆别的东西。
+                // 只有「标准安装器 + 页面没有推荐区 + 页面有明确的安装确认语」才敢用
                 low == "安装" || low == "install" || low.contains("安装应用") ->
-                    score = if (noPromo) 75 else 0
-                low.contains("同意") || low.contains("允许") -> score = if (noPromo) 55 else 0
+                    score = if (noPromo && strict) 60 else 0
+                low.contains("同意") || low.contains("允许") -> 0
                 low == "确定" || low == "确认" || low == "ok" || low == "okay" || low == "好" -> score = 30
                 low.contains("下一步") || low.contains("下一个") -> score = 40
                 low == "是" || low == "yes" -> score = 20
@@ -387,6 +393,8 @@ class UninstallService : AccessibilityService() {
             installTyped = false
             installBoxClicks = 0
             installStall = 0
+            complianceBacks = 0
+            clickTries = 0
         }
         val now = System.currentTimeMillis()
         val onlyFinish = !InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy
@@ -436,8 +444,30 @@ class UninstallService : AccessibilityService() {
         // 例外：合规拦截页（未备案/境外应用）文字里常常只有「知道了 / 取消」，也必须处理
         if (!strict && !all.contains("安装") && !complianceWords.any { all.contains(it) }) return
 
-        // ⓪ 合规拦截页（未备案 / 境外应用）：先试一次「继续 / 知道了」，点不动就立刻换路
+        // ⓪-1 应用市场页面：这里的「安装」全是推荐应用，点一下就会给你装一堆东西
+        val byMarket = pn.contains("appmarket") || pn.contains("appstore") || pn.contains("market")
+        if (byMarket) {
+            val confirm = all.contains("继续安装") || all.contains("仍要安装") || all.contains("安装此应用") ||
+                all.contains("已了解") || all.contains("我已知晓")
+            if (!confirm) {
+                if (now - marketBackAt > 2500) {
+                    marketBackAt = now
+                    backOut(1)
+                }
+                return
+            }
+        }
+
+        // ⓪ 合规拦截页（未备案 / 境外应用）：
+        //    这页的「知道了」点不动，但按一下返回只是关掉这个提示，下面的安装流程还在。
         if (!progressing && complianceWords.any { all.contains(it) }) {
+            if (complianceBacks < 3 && now - complianceBackAt > 2200) {
+                complianceBacks++
+                complianceBackAt = now
+                installAt = now
+                backOut(1)
+                return
+            }
             val hit = pickInstallBtn(root, all) ?: pickFinishBtn(root)
             if (hit != null && clickTries < 2 && instSigTicks < 3) {
                 installAt = now
@@ -445,7 +475,7 @@ class UninstallService : AccessibilityService() {
                 clickNode(hit)
                 return
             }
-            if (instSigTicks >= 3) {
+            if (instSigTicks >= 4) {
                 instSigTicks = 0
                 InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(30) ?: "未备案提示")
                 return
@@ -509,7 +539,7 @@ class UninstallService : AccessibilityService() {
         // ④ 装完（有「已安装 / 安装完成」，但还看得到「继续安装」就不算）
         val strongInstall = all.contains("继续安装") || all.contains("仍然安装") ||
             all.contains("仍要安装") || all.contains("安装此应用") || all.contains("是否安装")
-        if (doneWords.any { all.contains(it) } && !strongInstall) {
+        if (!byMarket && doneWords.any { all.contains(it) } && !strongInstall) {
             InstallCenter.noteDoneFromUi()
             val t = pickFinishBtn(root)
             if (t != null) {
@@ -520,7 +550,7 @@ class UninstallService : AccessibilityService() {
         }
 
         // ⑤ 普通推进按钮
-        val t = pickInstallBtn(root, all)
+        val t = pickInstallBtn(root, all, strict)
         if (t == null) {
             val blockKey = blockWords.firstOrNull { all.contains(it) }
             if (blockKey != null && ++installStall >= 8) {
@@ -603,6 +633,9 @@ class UninstallService : AccessibilityService() {
     }
 
     private fun clickNode(n: AccessibilityNodeInfo) {
+        // 手快的用户可能已经把页面点走了；节点过期就绝不能再按旧坐标点，否则会点到新页面的别的东西
+        val alive = try { n.refresh() && n.isVisibleToUser } catch (_: Throwable) { false }
+        if (!alive) return
         var x: AccessibilityNodeInfo? = n
         var guard = 0
         while (x != null && guard < 6) {
