@@ -218,6 +218,31 @@ class UninstallService : AccessibilityService() {
         installGoneTicks++
     }
 
+    /** 纯提示层上的「知道了 / 我已知晓 / 确定」：只认这些词，绝不碰取消 */
+    private fun pickAckBtn(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val cands = ArrayList<Cand>()
+        walk(root) { n ->
+            if (!n.isEnabled) return@walk
+            val t = labelOf(n) ?: return@walk
+            if (t.length > 10) return@walk
+            val low = t.lowercase()
+            if (avoidWords.any { low == it || low.contains(it) }) return@walk
+            if (inPromoArea(n)) return@walk
+            var score = when {
+                low.contains("我知道了") || low.contains("知道了") -> 120
+                low.contains("我已知晓") || low.contains("已阅") || low.contains("我明白") -> 110
+                low == "确定" || low == "确认" || low == "好的" || low == "好" -> 80
+                low == "继续" -> 60
+                else -> 0
+            }
+            if (score > 0) {
+                if (n.isClickable) score += 6
+                cands.add(Cand(n, score))
+            }
+        }
+        return best(cands)
+    }
+
     /** 「继续安装 / 我已知晓 / 继续」这类推进按钮：只有 enabled 的才算，灰的说明还得先勾选 */
     private fun pickInstallBtn(root: AccessibilityNodeInfo, all: String, strict: Boolean = false): AccessibilityNodeInfo? {
         val cands = ArrayList<Cand>()
@@ -473,19 +498,22 @@ class UninstallService : AccessibilityService() {
             val hasMainConfirm = all.contains("继续安装") || all.contains("仍要安装") ||
                 all.contains("仍安装") || all.contains("安装此应用") || all.contains("已了解") ||
                 all.contains("我已知晓") || all.contains("确认安装")
-            if (!hasMainConfirm && complianceBacks < 2 && now - complianceBackAt > 3000) {
-                complianceBacks++
-                complianceBackAt = now
-                installAt = now
-                // 按完立刻进入极速窗口：90ms 后开始高频扫描，勾选冷却压到 350ms
-                fastUntil = now + 2600
-                backOut(1)
-                main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 90)
-                return
+            if (!hasMainConfirm) {
+                // 纯提示层：先正经点一次「知道了 / 我已知晓」（不是按返回，按返回必取消）。
+                // 点得动就继续；点不动就换通道，让新界面把它盖过去。
+                if (clickTries < 1) {
+                    val ack = pickAckBtn(root)
+                    if (ack != null) {
+                        clickTries++
+                        installAt = now
+                        clickNode(ack)
+                        return
+                    }
+                }
             }
             if (hasMainConfirm) {
-                // 是安装页：不按返回，往下走正常的勾选 + 继续安装流程
-            } else if (complianceBacks >= 2) {
+                // 是安装页：往下走正常的勾选 + 继续安装流程
+            } else if (complianceBacks >= 0) {
                 // 返回按过了还是这页：换安装方式，别再按（再按就取消安装了）
                 if (now - complianceBackAt > 1500) {
                     complianceBackAt = now
@@ -535,6 +563,14 @@ class UninstallService : AccessibilityService() {
                 installAt = now
                 if (setNodeText(e, InstallCenter.currentLabel)) return
             }
+        }
+
+        // ②.5 系统已经在取消这次安装（多半是备案校验拦下后自动取消）：别再点，立刻记掉
+        if (all.contains("正在取消") || all.contains("安装已取消") || all.contains("已取消安装") ||
+            all.contains("取消安装中")
+        ) {
+            InstallCenter.noteCancelledBySystem()
+            return
         }
 
         // ③ 失败页：把原因抄下来，点掉收尾
@@ -944,11 +980,29 @@ class UninstallService : AccessibilityService() {
     }
 
     /** 无障碍点击失败时，按坐标补一击（部分 ROM 的弹窗按钮不吃 ACTION_CLICK） */
+    /** 这个坐标是不是正落在「取消/关闭/返回」按钮上：是就绝不下手 */
+    private fun onDangerButton(x: Float, y: Float): Boolean {
+        val root = rootInActiveWindow ?: return false
+        var hit = false
+        walk(root) { n ->
+            if (hit) return@walk
+            val t = labelOf(n) ?: return@walk
+            val low = t.lowercase()
+            if (avoidWords.any { low == it || low.contains(it) }) {
+                val rr = Rect()
+                n.getBoundsInScreen(rr)
+                if (x >= rr.left && x <= rr.right && y >= rr.top && y <= rr.bottom) hit = true
+            }
+        }
+        return hit
+    }
+
     private fun tapCenter(node: AccessibilityNodeInfo) {
         try {
             val r = Rect()
             node.getBoundsInScreen(r)
             if (r.width() <= 0 || r.height() <= 0) return
+            if (onDangerButton(r.exactCenterX(), r.exactCenterY())) return
             val path = Path().apply { moveTo(r.exactCenterX(), r.exactCenterY()) }
             val g = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0L, 60L))
