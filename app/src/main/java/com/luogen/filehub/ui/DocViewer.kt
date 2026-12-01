@@ -91,7 +91,11 @@ fun DocViewerScreen(nav: NavStack, path: String) {
     val ctx = LocalContext.current
     val file = remember(path) { File(path) }
     val key = remember(path) { path + "|" + file.length() + "|" + file.lastModified() }
-    val ext = remember(path) { file.name.substringAfterLast('.', "").lowercase() }
+    // 后缀被删掉的文件也要能编辑：按内容认清它到底是什么（docx/xlsx/pptx/odt…）
+    val ext = remember(path) {
+        val e = file.name.substringAfterLast('.', "").lowercase()
+        if (e.isNotEmpty()) e else (try { com.luogen.filehub.data.TypeDetect.detectDeep(file) ?: "" } catch (_: Throwable) { "" })
+    }
     val canWriteBack = ext in setOf("docx", "docm", "dotx")
     val canEdit = ext !in setOf("db", "sqlite", "sqlite3", "db3", "sqlitedb")
 
