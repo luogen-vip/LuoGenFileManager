@@ -177,6 +177,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".data.InstallResultReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".data.AudioWidgetProvider"
             android:exported="true"
             android:label="罗根播放器（大）">

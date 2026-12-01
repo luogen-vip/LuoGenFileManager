@@ -63,6 +63,16 @@ class UninstallService : AccessibilityService() {
     /** 页面咬死不动时，所有点击改成坐标手势（能绕过部分 ROM 的保护策略） */
     private var gestureForced = false
 
+    /** 按返回键把卡死的页面退掉（拦截页按钮点不动时用这个） */
+    fun backOut(times: Int) {
+        val n = times.coerceIn(1, 3)
+        for (i in 0 until n) {
+            main.postDelayed({
+                try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+            }, i * 260L)
+        }
+    }
+
     /** 安装界面现在是不是还在屏幕上（Center 拉起下一个之前要等它退场） */
     fun installerVisible(): Boolean = try {
         val r = rootInActiveWindow
@@ -344,6 +354,13 @@ class UninstallService : AccessibilityService() {
         if (all == instPageSig) {
             instSigTicks++
             if (instSigTicks >= 3) gestureForced = true
+            // 备案 / 安全审核这类页：点两下没反应就赶紧换通道，别耗
+            val hardBlock = blockWords.any { all.contains(it) }
+            if (hardBlock && instSigTicks >= 7) {
+                instSigTicks = 0
+                InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(40) ?: "未备案提示")
+                return
+            }
             if (instSigTicks >= 14) {
                 instSigTicks = 0
                 InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(40) ?: "这个页面")
