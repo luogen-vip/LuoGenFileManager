@@ -564,11 +564,9 @@ class UninstallService : AccessibilityService() {
                     fastUntil = now + 3200
                     InstallCenter.log("按了第 $complianceBacks 次返回")
                     backOut(1)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 60)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 160)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 300)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 480)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 700)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 100)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 260)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 520)
                     return
                 }
                 // ③ 按过了还赖在这页：换安装方式
@@ -618,11 +616,31 @@ class UninstallService : AccessibilityService() {
                 "卡住${(now - pageStartAt) / 1000}秒${if (progressing) "（它还说在检测）" else ""}，按第 $complianceBacks 次返回"
             )
             backOut(1)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 80)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 200)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 380)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 620)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 100)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 260)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 520)
             return
+        }
+
+        // ⓪-3 「疑似捆绑 / 未通过开发者验证」那类页面会要求输入应用名称，
+        //      不填就点「继续安装」，系统会直接判成取消。所以先填名字，再往下点。
+        if (typeWords.any { all.contains(it) } || all.contains("名称")) {
+            val e = findEdit(root)
+            if (e != null) {
+                val cur = try { e.text?.toString() ?: "" } catch (_: Throwable) { "" }
+                if (cur.isNotEmpty()) {
+                    installTyped = true
+                } else if (!installTyped) {
+                    installTyped = true
+                    installAt = now
+                    val raw = InstallCenter.currentLabel.ifBlank { "应用" }
+                    val name = raw.substringBeforeLast('.').replace(Regex("(?i)[-_ ]?v?\\d+(\\.\\d+)*.*$"), "").ifBlank { raw.substringBeforeLast('.') }
+                    val okSet = setNodeText(e, name)
+                    InstallCenter.log(if (okSet) "填了应用名称「$name」" else "填应用名称失败")
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 400)
+                    return
+                }
+            }
         }
 
         // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用。
@@ -657,15 +675,6 @@ class UninstallService : AccessibilityService() {
             }
         }
 
-        // ② 「疑似捆绑」要求输入应用名称
-        if (typeWords.any { all.contains(it) }) {
-            val e = findEdit(root)
-            if (e != null && !installTyped) {
-                installTyped = true
-                installAt = now
-                if (setNodeText(e, InstallCenter.currentLabel)) return
-            }
-        }
 
         // ②.5 系统已经在取消这次安装（多半是备案校验拦下后自动取消）：别再点，立刻记掉
         if (all.contains("正在取消") || all.contains("安装已取消") || all.contains("已取消安装") ||
@@ -826,7 +835,10 @@ class UninstallService : AccessibilityService() {
         "启动安全模式", "开启应用安全", "开启保护模式", "纯净模式更安全", "安全模式可",
         "暂不开启", "不开启安全"
     )
-    private val typeWords = listOf("输入应用名称", "请输入应用名称", "确认应用名称", "应用名称后继续", "输入应用名")
+    private val typeWords = listOf(
+        "输入应用名称", "请输入应用名称", "确认应用名称", "应用名称后继续", "输入应用名",
+        "应用名称", "输入名称", "确认名称", "请输入该应用", "核对应用名称"
+    )
     private val doneWords = listOf("安装完成", "应用已安装", "已安装", "安装成功", "installed")
 
     /**
