@@ -446,6 +446,14 @@ object InstallCenter {
         succeed(job)
     }
 
+    /** 系统自己把这次安装取消掉了（备案校验拦下后常见）：不重试，直接下一个 */
+    fun noteCancelledBySystem() {
+        if (!running || closing) return
+        val job = cur ?: return
+        job.retried = true
+        fail("系统把这次安装取消掉了（多半是被备案/安全校验拦下后自动取消）", cancelled = true)
+    }
+
     /** 无障碍服务遇到纯净模式 / 安全模式这类根本不让装的页面 */
     fun noteBlocked(reason: String) {
         if (!running || closing) return

@@ -32,6 +32,10 @@ object SessionInstaller {
                     params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 } catch (_: Throwable) {}
             }
+            // 标成「用户主动安装」：部分系统对用户发起的安装走不同的校验路径
+            try {
+                params.setInstallReason(android.content.pm.PackageManager.INSTALL_REASON_USER)
+            } catch (_: Throwable) {}
             val id = pi.createSession(params)
             val session = pi.openSession(id)
             try {
