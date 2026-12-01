@@ -203,37 +203,43 @@ class UninstallService : AccessibilityService() {
             try { InstallCenter.noteUiAlive() } catch (_: Throwable) {}
             return
         }
+        // 这里只看「界面还在不在」，不再据此判定取消。
+        // 判定统一由 InstallCenter 做（它能看到包到底装上没有），避免两处抢着下结论。
         if (!installDialogUp) return
-        if (++installGoneTicks >= 4) {
-            installDialogUp = false
-            installGoneTicks = 0
-            try { InstallCenter.noteDialogClosed() } catch (_: Throwable) {}
-        }
+        installGoneTicks++
     }
 
     /** 「继续安装 / 我已知晓 / 继续」这类推进按钮：只有 enabled 的才算，灰的说明还得先勾选 */
     private fun pickInstallBtn(root: AccessibilityNodeInfo, all: String): AccessibilityNodeInfo? {
         val cands = ArrayList<Cand>()
+        val noPromo = promoAreaWords.none { all.contains(it) }
         walk(root) { n ->
             if (!n.isEnabled) return@walk
             val t = labelOf(n) ?: return@walk
             if (t.length > 16) return@walk
             val low = t.lowercase()
             if (avoidWords.any { low == it || low.contains(it) }) return@walk
+            if (inPromoArea(n)) return@walk
             var score = 0
             when {
+                // 明确表示「我要装这个包」的动词，最可信
                 low.contains("无视风险") || low.contains("继续安装") ||
-                    low.contains("仍然安装") || low.contains("仍要安装") -> score = 120
-                low == "安装" || low == "install" || low.contains("安装应用") -> score = 110
+                    low.contains("仍然安装") || low.contains("仍要安装") ||
+                    low.contains("安装此应用") || low.contains("确认安装") ||
+                    low.contains("仍安装") -> score = 140
                 low.contains("已了解") || low.contains("我已知晓") ||
                     low.contains("我知道了") || low.contains("知道了") -> score = 100
-                low.contains("同意") || low.contains("允许") || low.contains("继续") -> score = 90
-                low == "确定" || low == "确认" || low == "ok" || low == "okay" || low == "好" -> score = 80
-                low.contains("下一步") || low.contains("下一个") -> score = 70
-                low == "是" || low == "yes" -> score = 40
+                low.contains("继续") -> score = 85
+                // 裸「安装」：安装页上到处都是推荐应用也写着「安装」，页面有推荐区时不敢用
+                low == "安装" || low == "install" || low.contains("安装应用") ->
+                    score = if (noPromo) 75 else 0
+                low.contains("同意") || low.contains("允许") -> score = if (noPromo) 55 else 0
+                low == "确定" || low == "确认" || low == "ok" || low == "okay" || low == "好" -> score = 30
+                low.contains("下一步") || low.contains("下一个") -> score = 40
+                low == "是" || low == "yes" -> score = 20
             }
             if (score > 0) {
-                if (n.isClickable) score += 8
+                if (n.isClickable) score += 6
                 cands.add(Cand(n, score))
             }
         }
@@ -248,6 +254,7 @@ class UninstallService : AccessibilityService() {
             if (t.length > 6) return@walk
             val low = t.lowercase()
             if (low.contains("打开") || low.contains("open") || low.contains("运行") || low.contains("启动")) return@walk
+            if (inPromoArea(n)) return@walk
             var score = when {
                 low.contains("完成") || low.contains("done") -> 120
                 low == "确定" || low == "确认" || low == "ok" || low == "okay" -> 100
@@ -274,16 +281,46 @@ class UninstallService : AccessibilityService() {
         return hit
     }
 
+    /** 只认「我已了解风险」那一行的勾选框：广告/推荐卡片上的勾选框绝不能碰 */
     private fun findUnchecked(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
         var hit: AccessibilityNodeInfo? = null
         walk(root) { n ->
-            if (hit == null) {
-                val cls = n.className?.toString().orEmpty()
-                val box = cls.contains("CheckBox") || cls.contains("Switch") || cls.contains("RadioButton")
-                if ((n.isCheckable && !n.isChecked) || (box && !n.isChecked)) hit = n
+            if (hit != null) return@walk
+            val cls = n.className?.toString().orEmpty()
+            val box = cls.contains("CheckBox") || cls.contains("Switch") || cls.contains("RadioButton")
+            if (!((n.isCheckable && !n.isChecked) || (box && !n.isChecked))) return@walk
+            if (inPromoArea(n)) return@walk
+            // 往上找 4 层，必须能读到「风险 / 已了解 / 未经检测」这类字，才算同意勾选
+            var x: AccessibilityNodeInfo? = n
+            var g = 0
+            var ctx = ""
+            while (x != null && g < 4) {
+                ctx += " " + (labelOf(x) ?: "")
+                x = x.parent
+                g++
             }
+            if (consentKeys.any { ctx.contains(it) }) hit = n
         }
         return hit
+    }
+
+    private val consentKeys = listOf("已了解", "我已阅读", "我已同意", "已知晓", "承担风险", "未经", "安全检测", "风险")
+
+    /** 推荐 / 广告区域里的东西一律不点（安装页底部常挂着「推荐应用」，点错了会装上一堆东西） */
+    private val promoAreaWords = listOf(
+        "推荐", "热门", "精选", "猜你喜欢", "广告", "福利", "免费领", "更多应用", "为你推荐", "大家都在用"
+    )
+
+    private fun inPromoArea(n: AccessibilityNodeInfo): Boolean {
+        var x: AccessibilityNodeInfo? = n
+        var g = 0
+        while (x != null && g < 4) {
+            val t = labelOf(x) ?: ""
+            if (promoAreaWords.any { t.contains(it) }) return true
+            x = x.parent
+            g++
+        }
+        return false
     }
 
     /** 必须勾的那行字（有些 ROM 不用 CheckBox，整行点了才打勾） */
