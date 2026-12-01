@@ -1,0 +1,298 @@
+package com.luogen.filehub.data
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+
+/**
+ * 批量安装的“总指挥”，和 UninstallCenter 是一对：
+ * - 一个一个把安装包丢给系统安装器（ACTION_VIEW），装完一个再开下一个；
+ * - 自动模式时让无障碍服务去点「继续安装 / 我已了解 / 完成」这些按钮；
+ * - 成败不靠页面文字猜，靠 PackageManager 真问：包装上了（或 lastUpdateTime 变了）才算成功。
+ */
+object InstallCenter {
+
+    data class Job(val path: String, val label: String)
+
+    data class Result(
+        val label: String,
+        val path: String,
+        val ok: Boolean,
+        val reason: String = "",
+        /** 用户自己在系统窗口里取消了 */
+        val cancelled: Boolean = false
+    )
+
+    var results by mutableStateOf<List<Result>>(emptyList())
+        private set
+    var running by mutableStateOf(false)
+        private set
+    var auto by mutableStateOf(false)
+        private set
+    var total by mutableStateOf(0)
+        private set
+    var doneCount by mutableStateOf(0)
+        private set
+    var currentLabel by mutableStateOf("")
+        private set
+    var message by mutableStateOf<String?>(null)
+        private set
+
+    /** 装完了，正在点「完成」收尾：这期间无障碍只点关闭类按钮 */
+    var closing by mutableStateOf(false)
+        private set
+
+    /** 整批结束后的收尾（别让系统那个「完成」留在屏幕上） */
+    var tidy by mutableStateOf(false)
+        private set
+
+    /** 无障碍服务可以动手吗（自动跑批 / 收尾 / 装完关窗） */
+    val clickable: Boolean get() = running || tidy
+
+    val autoRunning: Boolean get() = running && auto
+
+    private val main = Handler(Looper.getMainLooper())
+    private var queue = ArrayList<Job>()
+    private var appCtx: Context? = null
+    private var cur: Job? = null
+    private var beforeInstalled = false
+    private var beforeUpdate = 0L
+    private var timeout: Runnable? = null
+    private var poller: Runnable? = null
+
+    fun isInstalled(ctx: Context, pkg: String): Boolean = UninstallCenter.isInstalled(ctx, pkg)
+
+    /** 从安装包里读出包名（读不到就算了，那种只能靠页面文字判断） */
+    private fun pkgOf(ctx: Context, path: String): String? = try {
+        ctx.packageManager.getPackageArchiveInfo(path, 0)?.packageName
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun updateTimeOf(ctx: Context, pkg: String): Long = try {
+        val pi = if (android.os.Build.VERSION.SDK_INT >= 33)
+            ctx.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.PackageInfoFlags.of(0))
+        else
+            @Suppress("DEPRECATION") ctx.packageManager.getPackageInfo(pkg, 0)
+        pi.lastUpdateTime
+    } catch (_: Throwable) {
+        -1L
+    }
+
+    fun start(ctx: Context, jobs: List<Job>, autoMode: Boolean) {
+        if (jobs.isEmpty() || running) return
+        appCtx = ctx.applicationContext
+        queue = ArrayList(jobs)
+        auto = autoMode
+        running = true
+        total = jobs.size
+        doneCount = 0
+        results = emptyList()
+        message = null
+        currentLabel = ""
+        closing = false
+        tidy = false
+        next()
+    }
+
+    fun stop(reason: String? = null) {
+        if (!running) {
+            if (reason != null) message = reason
+            return
+        }
+        running = false
+        closing = false
+        currentLabel = ""
+        cur = null
+        cancelTimeout()
+        stopPoll()
+        if (reason != null) message = reason
+    }
+
+    private fun next() {
+        val job = queue.removeFirstOrNull()
+        if (job == null) {
+            finish()
+            return
+        }
+        val ctx = appCtx ?: run { finish(); return }
+        cur = job
+        currentLabel = job.label
+        closing = false
+        val pkg = pkgOf(ctx, job.path)
+        beforeInstalled = pkg != null && isInstalled(ctx, pkg)
+        beforeUpdate = if (beforeInstalled && pkg != null) updateTimeOf(ctx, pkg) else 0L
+
+        // 允许「安装未知应用」是硬门槛：没开的话先跳设置，别一个接一个全失败
+        if (android.os.Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
+            try {
+                ctx.startActivity(
+                    android.content.Intent(
+                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        android.net.Uri.parse("package:" + ctx.packageName)
+                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } catch (_: Throwable) {
+            }
+            fail("还没允许「安装未知应用」，已跳到设置页；允许后重新发起就行", cancelled = false)
+            return
+        }
+
+        val launched = try {
+            FileOps.installApk(ctx, job.path)
+        } catch (_: Throwable) {
+            false
+        }
+        if (!launched) {
+            fail("没能拉起系统安装器（安装包可能被移走了、或者位置读不到）")
+            return
+        }
+        if (pkg != null) startPoll(pkg, job)
+        scheduleTimeout(if (auto) 90_000L else 180_000L)
+    }
+
+    /** 每 300ms 问系统一次：包装上了没 / 更新了没。装上了立刻算成功，不等页面文字 */
+    private fun startPoll(pkg: String, job: Job) {
+        stopPoll()
+        val ctx = appCtx ?: return
+        var left = 300
+        val r = object : Runnable {
+            override fun run() {
+                if (!running || cur !== job) {
+                    poller = null
+                    return
+                }
+                if (left-- <= 0) {
+                    poller = null
+                    return
+                }
+                val ins = isInstalled(ctx, pkg)
+                if (ins) {
+                    val up = updateTimeOf(ctx, pkg)
+                    if (!beforeInstalled || up > beforeUpdate) {
+                        poller = null
+                        succeed(job)
+                        return
+                    }
+                }
+                main.postDelayed(this, 300)
+            }
+        }
+        poller = r
+        main.postDelayed(r, 300)
+    }
+
+    private fun stopPoll() {
+        poller?.let { main.removeCallbacks(it) }
+        poller = null
+    }
+
+    /** 无障碍服务看到「安装完成 / 已安装」页面（读不到包名时靠这个兜底） */
+    fun noteDoneFromUi() {
+        val job = cur ?: return
+        if (closing) return
+        succeed(job)
+    }
+
+    /** 无障碍服务遇到纯净模式 / 安全模式这类根本不让装的页面 */
+    fun noteBlocked(reason: String) {
+        if (!running || closing) return
+        fail(reason)
+    }
+
+    /** 系统安装窗口没了。装完了由轮询接管；没装上就是用户自己取消了 */
+    fun noteDialogClosed() {
+        if (!running || closing) return
+        val job = cur ?: return
+        val ctx = appCtx ?: return
+        val pkg = try { pkgOf(ctx, job.path) } catch (_: Throwable) { null }
+        if (pkg != null && isInstalled(ctx, pkg)) return
+        fail("你在系统安装窗口里取消了安装", cancelled = true)
+    }
+
+    private fun succeed(job: Job) {
+        if (!running) return
+        results = results + Result(job.label, job.path, true)
+        doneCount += 1
+        closing = true
+        cur = null
+        cancelTimeout()
+        stopPoll()
+        // 把「完成」点掉，紧接着开下一个
+        main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 60)
+        main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 220)
+        main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 520)
+        main.postDelayed({ if (running) next() }, 420)
+    }
+
+    private fun fail(reason: String, cancelled: Boolean = false) {
+        if (!running) return
+        val job = cur
+        if (job != null) {
+            results = results + Result(job.label, job.path, false, reason, cancelled)
+            doneCount += 1
+        }
+        closing = true
+        cur = null
+        cancelTimeout()
+        stopPoll()
+        main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 140)
+        main.postDelayed({ if (running) next() }, 460)
+    }
+
+    private fun scheduleTimeout(ms: Long) {
+        cancelTimeout()
+        val r = Runnable {
+            if (!running) return@Runnable
+            val c = appCtx
+            if (auto && c != null && !UninstallCenter.isAccessibilityEnabled(c)) {
+                stop("无障碍权限被关闭，已停止自动安装")
+                return@Runnable
+            }
+            fail("等超时了：系统一直没装完（可能停在某个需要你确认的页面上）")
+        }
+        timeout = r
+        main.postDelayed(r, ms)
+    }
+
+    private fun cancelTimeout() {
+        timeout?.let { main.removeCallbacks(it) }
+        timeout = null
+    }
+
+    private fun finish() {
+        val ok = results.count { it.ok }
+        val cancel = results.count { it.cancelled }
+        val bad = results.count { !it.ok && !it.cancelled }
+        running = false
+        closing = true
+        cur = null
+        currentLabel = ""
+        cancelTimeout()
+        stopPoll()
+        // 最后一个「完成」也帮你点掉
+        tidy = true
+        listOf(80L, 300L, 650L, 1100L, 1700L, 2500L).forEach { ms ->
+            main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, ms)
+        }
+        main.postDelayed({ tidy = false }, 3000)
+        message = when {
+            results.isEmpty() -> "没有安装任何应用"
+            cancel == 0 && bad == 0 -> "已安装 $ok 个应用"
+            ok == 0 && bad == 0 -> "全部取消：$cancel 个都没有安装"
+            ok == 0 -> buildString {
+                append("没有一个安装成功：失败 $bad 个")
+                if (cancel > 0) append("，取消 $cancel 个")
+                append("（原因见下面的列表）")
+            }
+            else -> buildString {
+                append("成功 $ok 个")
+                if (cancel > 0) append("，取消 $cancel 个")
+                if (bad > 0) append("，失败 $bad 个（原因见下面的列表）")
+            }
+        }
+    }
+}

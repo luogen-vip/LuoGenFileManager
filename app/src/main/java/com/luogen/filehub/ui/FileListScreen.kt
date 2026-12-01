@@ -118,6 +118,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var showMove by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var batchUninstall by remember { mutableStateOf<List<FileItem>?>(null) }
+    var batchInstall by remember { mutableStateOf<List<FileItem>?>(null) }
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
     var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var encryptItems by remember { mutableStateOf<List<FileItem>?>(null) }
@@ -610,6 +611,19 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             selItems.firstOrNull()?.let { FileOps.openAppInfo(ctx, it.packageName) }
                         },
                         ActionSpec("详情", Icons.Filled.Description) {
+                            if (selItems.size == 1) showInfo = selItems[0] else toast = "只能看单个文件详情"
+                        }
+                    )
+                    selItems.isNotEmpty() && selItems.all { it.name.lowercase().endsWith(".apk") } -> listOf(
+                        ActionSpec("安装", Icons.Filled.Android) { batchInstall = selItems },
+                        ActionSpec("分享", Icons.Filled.Share) { FileOps.share(ctx, selItems) },
+                        ActionSpec("复制", Icons.Filled.ContentCopy) { showCopy = true },
+                        ActionSpec("移动", Icons.Filled.DriveFileMove) { showMove = true },
+                        ActionSpec("删除", Icons.Filled.Delete) { showDelete = true },
+                        ActionSpec("重命名", Icons.Filled.DriveFileRenameOutline) {
+                            if (selItems.size == 1) showRename = selItems[0] else showBatch = selItems
+                        },
+                        ActionSpec("详情", Icons.Filled.Info) {
                             if (selItems.size == 1) showInfo = selItems[0] else toast = "只能看单个文件详情"
                         }
                     )
@@ -1107,6 +1121,20 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             },
             onDismiss = { showInfo = null },
             folderToMeasure = if (isFolder(item)) File(item.path) else null
+        )
+    }
+
+    batchInstall?.let { apks ->
+        BatchInstallDialog(
+            apks = apks,
+            onDismiss = { batchInstall = null },
+            onFinished = {
+                batchInstall = null
+                selected = emptySet()
+                AppState.markDataChanged()
+                AppState.countsDirty = true
+                force++
+            }
         )
     }
 

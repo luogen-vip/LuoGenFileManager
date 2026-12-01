@@ -97,6 +97,7 @@ fun BrowseScreen(
     var showRename by remember { mutableStateOf<FileItem?>(null) }
     var showDelete by remember { mutableStateOf(false) }
     var showCopy by remember { mutableStateOf(false) }
+    var batchInstall by remember { mutableStateOf<List<FileItem>?>(null) }
     var showMove by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
     var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
@@ -406,8 +407,13 @@ fun BrowseScreen(
         },
         bottomBar = {
             if (selected.isNotEmpty()) {
+                // 只要选中的全是 apk，就多一个「安装」：单个/多个都行，进去再选手动还是自动
+                val allApk = selItems.isNotEmpty() && selItems.all { it.name.lowercase().endsWith(".apk") }
+                val insAction = if (allApk) listOf(
+                    ActionSpec("安装", Icons.Filled.Android) { batchInstall = selItems }
+                ) else emptyList()
                 ActionPanel(
-                    listOf(
+                    insAction + listOf(
                         ActionSpec("加入列表", Icons.Filled.PlaylistAdd) {
                             val audio = selItems.filter { com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == Cat.AUDIO }
                             if (audio.isEmpty()) toast = "选中的文件里没有音频"
@@ -615,6 +621,20 @@ fun BrowseScreen(
                 ) { Text("创建") }
             },
             dismissButton = { TextButton(onClick = { showNewFolder = false; showNewFile = false; newName = "" }) { Text("取消") } }
+        )
+    }
+
+    batchInstall?.let { apks ->
+        BatchInstallDialog(
+            apks = apks,
+            onDismiss = { batchInstall = null },
+            onFinished = {
+                batchInstall = null
+                selected = emptySet()
+                AppState.markDataChanged()
+                AppState.countsDirty = true
+                refresh++
+            }
         )
     }
 
