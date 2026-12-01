@@ -564,7 +564,7 @@ class UninstallService : AccessibilityService() {
                     }
                 }
                 // ② 按一次返回（每个包最多两次、间隔 1.4 秒；连按才会真取消）
-                if (complianceBacks < 2 && now - complianceBackAt > 1400) {
+                if (complianceBacks < 1 && now - complianceBackAt > 1400) {
                     complianceBacks++
                     complianceBackAt = now
                     installAt = now
@@ -611,7 +611,7 @@ class UninstallService : AccessibilityService() {
         val quietFor = if (lastSegAt > 0) now - lastSegAt else now - pageStartAt
         val idleEnough = now - pageStartAt > 3500
         val busyTooLong = now - pageStartAt > 5500 && quietFor > 4500
-        if (!InstallCenter.closing && now - complianceBackAt > 1400 && complianceBacks < 2 &&
+        if (!InstallCenter.closing && now - complianceBackAt > 1400 && complianceBacks < 1 &&
             quietFor > 2000 &&
             (busyTooLong || (!progressing && idleEnough))
         ) {
@@ -648,6 +648,16 @@ class UninstallService : AccessibilityService() {
                     return
                 }
             }
+        }
+
+        // 已经按过一次返回、页面还是不往前 → 绝不按第二下（第二下就是把整个安装退掉），
+        // 直接换安装通道，让新界面把它顶掉
+        if (complianceBacks >= 1 && !InstallCenter.closing &&
+            now - complianceBackAt > 3000 && now - pageStartAt > 6000
+        ) {
+            complianceBackAt = now
+            InstallCenter.noteStuck("未备案页按过返回仍不前进")
+            return
         }
 
         // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用。
