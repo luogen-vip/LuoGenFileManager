@@ -231,6 +231,8 @@ object AppState {
 
     /** 任何增删改/收藏/回收站操作后调用：清列表缓存 + 首页计数待刷新 */
     fun markDataChanged() {
+        // 选择文件夹弹窗的目录缓存也一起清：刚建好的文件夹必须能立刻选到
+        try { DirCache.clear() } catch (_: Throwable) {}
         // 新建/复制/移动/改名/删除后，本地目录兜底扫描也必须失效，
         // 否则 10 秒缓存里还是旧内容，新文件要等缓存过期才出现
         try { com.luogen.filehub.data.LocalScan.invalidate() } catch (_: Throwable) {}

@@ -135,24 +135,53 @@ fun BatchRenameDialog(
 }
 
 /** 目录列表小缓存：复制/移动的目标选择器第一次打开也不再现场扫盘 */
+/**
+ * 「选择文件夹」弹窗用的目录缓存。
+ * 以前只写不失效，所以你在外面新建的文件夹，弹窗里永远看不到（要退出重进或杀进程才对）。
+ * 现在：短时效 + 每次打开都强制重读磁盘，新建/删除后全局清一次。
+ */
 object DirCache {
     private val map = java.util.concurrent.ConcurrentHashMap<String, List<java.io.File>>()
+    private val at = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val TTL = 1500L
 
     fun peek(path: String): List<java.io.File>? = map[path]
 
-    fun list(path: String): List<java.io.File> =
-        map.getOrPut(path) { read(java.io.File(path)) }
+    /** 有缓存且不算旧就直接用，否则读磁盘 */
+    fun list(path: String): List<java.io.File> {
+        val t = at[path] ?: 0L
+        val hit = map[path]
+        if (hit != null && System.currentTimeMillis() - t < TTL) return hit
+        return refresh(path)
+    }
+
+    /** 绕过缓存，直接读磁盘并更新缓存（新建文件夹之后必须走这个） */
+    fun refresh(path: String): List<java.io.File> {
+        val l = read(java.io.File(path))
+        map[path] = l
+        at[path] = System.currentTimeMillis()
+        return l
+    }
 
     private fun read(dir: java.io.File): List<java.io.File> =
         (dir.listFiles() ?: emptyArray())
             .filter { it.isDirectory && !it.name.startsWith(".") }
             .sortedBy { it.name.lowercase() }
 
-    fun invalidate(path: String) { map.remove(path) }
+    fun invalidate(path: String) { map.remove(path); at.remove(path) }
+
+    /** 任何新建/删除/移动/改名之后都清一次，保证下次弹窗是真实内容 */
+    fun clear() { map.clear(); at.clear() }
 
     /** 后台预热几个最常用目录，弹窗直接有数据 */
     fun prewarm(paths: List<String>) {
-        paths.forEach { p -> if (map[p] == null) runCatching { map[p] = read(java.io.File(p)) } }
+        paths.forEach { p ->
+            if (map[p] == null) runCatching {
+                val l = read(java.io.File(p))
+                map[p] = l
+                at[p] = System.currentTimeMillis()
+            }
+        }
     }
 }
 
@@ -188,9 +217,12 @@ fun DestPickerDialog(
     var newName by remember { mutableStateOf("") }
 
     LaunchedEffect(current) {
-        // 先在后台读缓存/磁盘，读到就立刻显示，弹窗不等它
+        // 先用缓存秒出，再从磁盘重读一遍：刚新建的文件夹立刻就能看到
         dirs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             DirCache.list(current.absolutePath)
+        }
+        dirs = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            DirCache.refresh(current.absolutePath)
         }
     }
 
@@ -237,7 +269,8 @@ fun DestPickerDialog(
                             if (created != null) {
                                 newName = ""
                                 newFolder = false
-                                dirs = dirs + created
+                                DirCache.invalidate(current.absolutePath)
+                                dirs = DirCache.refresh(current.absolutePath)
                                 current = created
                             }
                         }) { Text("创建") }

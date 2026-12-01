@@ -165,7 +165,8 @@ fun BatchUninstallDialog(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        if (UninstallCenter.auto) "正在自动点系统弹窗里的「卸载」，请不要锁屏。" else "请在弹出的系统窗口里点「卸载」，卸完会自动弹下一个。",
+                        if (UninstallCenter.auto) "正在自动点系统弹窗里的「卸载」，请不要锁屏；系统那个「完成」也会帮你点掉。"
+                        else "请在弹出的系统窗口里点「卸载」；如果点「取消」，会记成「已取消」并自动弹下一个。",
                         fontSize = 12.sp,
                         color = Color(0xFF6B778C)
                     )
@@ -178,9 +179,17 @@ fun BatchUninstallDialog(
                         items(UninstallCenter.results, key = { it.pkg + it.label }) { r ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
                                 Text(
-                                    if (r.ok) "✓" else "✕",
+                                    when {
+                                        r.ok -> "✓"
+                                        r.cancelled -> "—"
+                                        else -> "✕"
+                                    },
                                     fontSize = 13.sp,
-                                    color = if (r.ok) Color(0xFF16A34A) else Color(0xFFDC2626),
+                                    color = when {
+                                        r.ok -> Color(0xFF16A34A)
+                                        r.cancelled -> Color(0xFF8A93A6)
+                                        else -> Color(0xFFDC2626)
+                                    },
                                     modifier = Modifier.width(20.dp)
                                 )
                                 Column(Modifier.weight(1f)) {
@@ -193,9 +202,9 @@ fun BatchUninstallDialog(
                                     )
                                     if (!r.ok) {
                                         Text(
-                                            r.reason.ifEmpty { "卸载失败" },
+                                            r.reason.ifEmpty { if (r.cancelled) "已取消" else "卸载失败" },
                                             fontSize = 11.sp,
-                                            color = Color(0xFFDC2626)
+                                            color = if (r.cancelled) Color(0xFF8A93A6) else Color(0xFFDC2626)
                                         )
                                     }
                                 }
