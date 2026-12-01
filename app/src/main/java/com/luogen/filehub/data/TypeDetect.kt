@@ -105,7 +105,7 @@ object TypeDetect {
         "txt", "md", "markdown", "json", "xml", "html", "htm", "log", "ini", "yaml",
         "yml", "toml", "conf", "cfg", "java", "kt", "kts", "py", "js", "ts", "css",
         "sh", "bat", "c", "cpp", "h", "go", "rs", "php", "sql", "properties",
-        "gradle", "csv", "tsv", "gitignore", "license", "readme", "srt", "vtt", "lrc",
+        "gradle", "csv", "tsv", "prop", "props", "buildprop", "pb", "env", "gitignore", "license", "readme", "srt", "vtt", "lrc",
         "kts", "dart", "swift", "scala", "groovy", "lua", "pl", "r", "jl", "vb", "cs", "fs", "asm", "s",
         "proto", "graphql", "gql", "vue", "svelte", "astro", "jsx", "tsx", "json5", "jsonc", "hjson", "ndjson",
         "geojson", "ps1", "psm1", "vbs", "vbe", "wsf", "reg", "url", "webloc", "ics", "vcf", "eml", "mbox",
