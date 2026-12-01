@@ -483,6 +483,18 @@ object InstallCenter {
     fun noteDoneFromUi() {
         val job = cur ?: return
         if (closing) return
+        // 页面上写着「已安装」不算数：可能还是上一个包的完成页没退场。
+        // 必须问系统：这个包真的在手机里吗？
+        val ctx = appCtx ?: return
+        val pkg = try { pkgOf(ctx, job.path) } catch (_: Throwable) { null }
+        if (pkg == null) return
+        val ok = try {
+            isInstalled(ctx, pkg) && (!beforeInstalled || updateTimeOf(ctx, pkg) > beforeUpdate)
+        } catch (_: Throwable) { false }
+        if (!ok) {
+            log("页面说装好了，但系统里查不到 ${job.label}，先不算成功")
+            return
+        }
         succeed(job)
     }
 
