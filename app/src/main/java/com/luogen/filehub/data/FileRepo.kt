@@ -87,9 +87,20 @@ class FileRepo(private val ctx: Context) {
         0
     }
 
-    fun images(): List<FileItem> = query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-    fun videos(): List<FileItem> = query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
-    fun audios(): List<FileItem> = query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+    /** 把「没有后缀但内容是这类文件」的条目补进列表，同一个路径只留一份 */
+    private fun withExtless(base: List<FileItem>, cat: Cat): List<FileItem> {
+        val extra = try { LocalScan.extless(cat) } catch (_: Throwable) { emptyList() }
+        if (extra.isEmpty()) return base
+        val seen = HashSet<String>(base.size + extra.size)
+        val out = ArrayList<FileItem>(base.size + extra.size)
+        base.forEach { if (seen.add(it.path)) out.add(it) }
+        extra.forEach { if (seen.add(it.path)) out.add(it) }
+        return out
+    }
+
+    fun images(): List<FileItem> = withExtless(query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI), Cat.IMAGE)
+    fun videos(): List<FileItem> = withExtless(query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI), Cat.VIDEO)
+    fun audios(): List<FileItem> = withExtless(query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI), Cat.AUDIO)
 
     /** 按 MIME 前缀取全机文件（选择页分类用），走索引，非常快 */
     fun byMimePrefix(prefix: String, limit: Int = 4000): List<FileItem> = query(
@@ -178,11 +189,14 @@ class FileRepo(private val ctx: Context) {
         val local = try { LocalScan.docs() } catch (_: Throwable) { emptyList() }
         val localByPath = local.associateBy { it.path }
         val seen = HashSet<String>(media.size + local.size)
-        return (media + local).filter { seen.add(it.path) }
-            .map { it2 -> localByPath[it2.path] ?: it2 }
+        return withExtless(
+            (media + local).filter { seen.add(it.path) }
+                .map { it2 -> localByPath[it2.path] ?: it2 },
+            Cat.DOC
+        )
     }
 
-    fun archives(): List<FileItem> = allMediaFiles().filter(archiveFilter)
+    fun archives(): List<FileItem> = withExtless(allMediaFiles().filter(archiveFilter), Cat.ARCHIVE)
 
     /** 只查 .apk，避免每次刷新都把一万多条媒体记录全扫一遍；同时剔除已被删掉的文件 */
     fun apkFiles(): List<FileItem> {
@@ -194,9 +208,11 @@ class FileRepo(private val ctx: Context) {
         )
         // 极少数机型/ROM 不支持 LOWER 选择时，退回完整媒体列表，绝不把安装包页变成空白
         val rows = if (fast.isEmpty()) allMediaFiles().filter(apkFilter) else fast
-        return rows.filter { File(it.path).isFile }
-            .map { it.copy(modified = File(it.path).lastModified().takeIf { m -> m > 0 } ?: it.modified) }
-            .sortedByDescending { it.modified }
+        return withExtless(
+            rows.filter { File(it.path).isFile }
+                .map { it.copy(modified = File(it.path).lastModified().takeIf { m -> m > 0 } ?: it.modified) },
+            Cat.APP
+        ).sortedByDescending { it.modified }
     }
 
     /** 下载：Download 集合 + 最近 30 天新增文件（全盘，不限目录），按时间倒序 */

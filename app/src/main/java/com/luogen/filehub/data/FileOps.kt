@@ -189,7 +189,7 @@ object FileOps {
     fun defaultNameOf(item: FileItem): String {
         val f = File(item.path)
         val orig = Prefs.originalOf(item.path) ?: item.name
-        val realExt = try { TypeDetect.detectByMagic(f) } catch (_: Throwable) { null }
+        val realExt = try { TypeDetect.detectDeep(f) } catch (_: Throwable) { null }
         val origExt = orig.substringAfterLast('.', "")
         return if (origExt.isEmpty() && realExt != null) "$orig.$realExt" else orig
     }

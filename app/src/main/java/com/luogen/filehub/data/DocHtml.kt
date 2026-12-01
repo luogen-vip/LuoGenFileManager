@@ -30,7 +30,10 @@ object DocHtml {
     data class Result(val html: String, val note: String?)
 
     fun build(file: File): Result {
-        val ext = file.name.substringAfterLast('.', "").lowercase()
+        val ext0 = file.name.substringAfterLast('.', "").lowercase()
+        // 后缀被删掉/不认识时按内容判断（zip 家族会往里翻，docx/xlsx/pptx/odt 都认得出）
+        val ext = if (ext0 in EXT) ext0
+        else try { TypeDetect.detectDeep(file) ?: ext0 } catch (_: Throwable) { ext0 }
         return try {
             when (ext) {
                 "docx", "docm", "dotx" -> Result(DocxConv.html(file), null)

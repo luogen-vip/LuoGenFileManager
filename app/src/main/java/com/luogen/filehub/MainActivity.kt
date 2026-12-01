@@ -605,14 +605,19 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         }
         com.luogen.filehub.model.Cat.ARCHIVE -> nav.push(Screen.ArchiveView(item.path))
         else -> {
-            val ext = item.ext
+            // 没有后缀（比如把「你好.txt」改名成「你好」）：按内容判断它到底是什么，照样用对的查看器打开
+            val ext0 = item.ext
+            val effExt = if (ext0.isNotEmpty()) ext0
+            else (try { com.luogen.filehub.data.TypeDetect.detectDeep(file) } catch (_: Throwable) { null } ?: "")
+            val probeName = if (ext0.isEmpty() && effExt.isNotEmpty()) "probe." + effExt else item.name
+            val ext = effExt
             // Office/文档：还原排版后用内置浏览器内核渲染（标题、表格、图片、幻灯片版式都在）
-            if (com.luogen.filehub.data.DocHtml.supports(item.name)) {
+            if (com.luogen.filehub.data.DocHtml.supports(probeName)) {
                 nav.push(Screen.DocView(item.path))
                 return
             }
             // 其余可抽文字的文档：给纯文本查看
-            if (com.luogen.filehub.data.OfficeText.supports(item.name)) {
+            if (com.luogen.filehub.data.OfficeText.supports(probeName)) {
                 val txt = com.luogen.filehub.data.OfficeText.cacheText(ctx, file)
                 if (txt != null) {
                     nav.push(Screen.TextView(txt.absolutePath))

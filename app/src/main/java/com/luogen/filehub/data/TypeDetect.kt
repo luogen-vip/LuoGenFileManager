@@ -306,6 +306,58 @@ object TypeDetect {
         return if (looksText(f)) "txt" else null
     }
 
+    /**
+     * 深嗅探：只看文件内容，连后缀都不需要。
+     * zip 家族会再往里翻一层，所以把 .apk/.docx/.xlsx/.pptx/.odt/.epub 的后缀删掉也认得出。
+     * 这就是「重命名成没有后缀的名字，也照样归到对的分类、用对的查看器打开」的底座。
+     */
+    fun detectDeep(f: File): String? {
+        val base = try { detectByMagic(f) } catch (_: Throwable) { null }
+        if (base != "zip") return base
+        var zf: java.util.zip.ZipFile? = null
+        try {
+            zf = java.util.zip.ZipFile(f)
+            val names = HashSet<String>()
+            val en = zf.entries()
+            var n = 0
+            while (en.hasMoreElements() && n < 5000) {
+                names.add(en.nextElement().name)
+                n++
+            }
+            fun has(p: String) = names.contains(p)
+            fun mimeLine(): String = try {
+                val e = zf.getEntry("mimetype")
+                if (e == null) "" else zf.getInputStream(e).use { String(it.readBytes(), Charsets.UTF_8) }
+            } catch (_: Throwable) { "" }
+            // APK：清单 + 代码/资源，缺一不可，避免把普通 zip 误判成安装包
+            if (has("AndroidManifest.xml") && (has("classes.dex") || has("resources.arsc"))) return "apk"
+            if (has("word/document.xml")) return "docx"
+            if (has("xl/workbook.xml")) return "xlsx"
+            if (has("ppt/presentation.xml")) return "pptx"
+            if (has("content.xml") && has("META-INF/manifest.xml")) {
+                val m = mimeLine()
+                return when {
+                    m.contains("spreadsheet") -> "ods"
+                    m.contains("presentation") -> "odp"
+                    else -> "odt"
+                }
+            }
+            if (mimeLine().contains("epub")) return "epub"
+            return "zip"
+        } catch (_: Throwable) {
+            return base
+        } finally {
+            try { zf?.close() } catch (_: Throwable) {}
+        }
+    }
+
+    /** 这个文件「实际是什么」：有后缀信后缀（用户故意改成 .txt 就当 txt），没后缀才看内容 */
+    fun effectiveExt(f: File): String {
+        val e = extOf(f.name)
+        if (e.isNotEmpty()) return e
+        return try { detectDeep(f) ?: "" } catch (_: Throwable) { "" }
+    }
+
     fun looksText(f: File): Boolean {
         if (f.length() == 0L) return true
         if (f.length() > 8L * 1024 * 1024) return false
