@@ -66,9 +66,11 @@ class UninstallService : AccessibilityService() {
     private var lastBtnLabel = ""
     /** 这一页我们实际点了几下：没点过的页面不算「点不动」 */
     private var clickTries = 0
-    /** 备案提示页：点「知道了」没反应，但按一次返回能关掉它（不会取消安装） */
+    /** 备案提示页：只有「纯提示层」才按一次返回；按完进入极速连招窗口 */
     private var complianceBackAt = 0L
     private var complianceBacks = 0
+    /** 极速窗口：返回之后这段时间里，扫描和点击间隔压到最短，抢在系统把流程拆掉之前点完 */
+    private var fastUntil = 0L
     /** 应用市场页面：里面的「安装」全是推荐应用，绝不点 */
     private var marketBackAt = 0L
     private var lastBtnAt = 0L
@@ -399,13 +401,18 @@ class UninstallService : AccessibilityService() {
         val now = System.currentTimeMillis()
         val onlyFinish = !InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy
         if (onlyFinish) {
+            val mk = (root.packageName?.toString() ?: "").let {
+                it.contains("appmarket") || it.contains("appstore")
+            }
+            if (mk) return
             val t = pickFinishBtn(root) ?: return
             if (now - installAt < 240) return
             installAt = now
             clickNode(t)
             return
         }
-        if (now - installAt < 320) return
+        val throttle = if (now < fastUntil) 80L else 320L
+        if (now - installAt < throttle) return
 
         try { InstallCenter.noteUiAlive() } catch (_: Throwable) {}
 
@@ -461,30 +468,37 @@ class UninstallService : AccessibilityService() {
         // ⓪ 合规拦截页（未备案 / 境外应用）：
         //    这页的「知道了」点不动，但按一下返回只是关掉这个提示，下面的安装流程还在。
         if (!progressing && complianceWords.any { all.contains(it) }) {
-            if (complianceBacks < 3 && now - complianceBackAt > 2200) {
+            // 关键区分：页面上还有「继续安装 / 已了解风险」这类主确认按钮 → 这是安装页，
+            // 按返回就会取消安装，绝对不能按。只有纯提示层（只剩「知道了 / 取消安装」）才可以按返回。
+            val hasMainConfirm = all.contains("继续安装") || all.contains("仍要安装") ||
+                all.contains("仍安装") || all.contains("安装此应用") || all.contains("已了解") ||
+                all.contains("我已知晓") || all.contains("确认安装")
+            if (!hasMainConfirm && complianceBacks < 2 && now - complianceBackAt > 3000) {
                 complianceBacks++
                 complianceBackAt = now
                 installAt = now
+                // 按完立刻进入极速窗口：90ms 后开始高频扫描，勾选冷却压到 350ms
+                fastUntil = now + 2600
                 backOut(1)
+                main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 90)
                 return
             }
-            val hit = pickInstallBtn(root, all) ?: pickFinishBtn(root)
-            if (hit != null && clickTries < 2 && instSigTicks < 3) {
-                installAt = now
-                clickTries++
-                clickNode(hit)
-                return
-            }
-            if (instSigTicks >= 4) {
-                instSigTicks = 0
-                InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(30) ?: "未备案提示")
+            if (hasMainConfirm) {
+                // 是安装页：不按返回，往下走正常的勾选 + 继续安装流程
+            } else if (complianceBacks >= 2) {
+                // 返回按过了还是这页：换安装方式，别再按（再按就取消安装了）
+                if (now - complianceBackAt > 1500) {
+                    complianceBackAt = now
+                    InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(30) ?: "未备案提示")
+                }
                 return
             }
         }
 
         // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用。
         //    点完必须等页面刷新：以前 150ms 一轮，勾上又被自己点掉，来回跳。
-        if (installBoxClicks < 6 && now - consentAt > 1200) {
+        val consentCool = if (now < fastUntil) 350L else 1200L
+        if (installBoxClicks < 6 && now - consentAt > consentCool) {
             val box = findUnchecked(root)
             if (box != null) {
                 installBoxClicks++
