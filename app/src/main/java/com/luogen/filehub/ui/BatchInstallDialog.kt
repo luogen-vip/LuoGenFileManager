@@ -177,6 +177,14 @@ fun BatchInstallDialog(
                             maxLines = 2, overflow = TextOverflow.Ellipsis
                         )
                     }
+                    if (InstallCenter.debugLine.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "诊断：" + InstallCenter.debugLine,
+                            fontSize = 10.sp, color = Color(0xFF9AA4B2),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     val total = InstallCenter.total.coerceAtLeast(1)
                     LinearProgressIndicator(

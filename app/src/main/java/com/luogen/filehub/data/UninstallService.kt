@@ -421,7 +421,11 @@ class UninstallService : AccessibilityService() {
         val pn = root.packageName?.toString() ?: return
         if (pn == packageName) return
         val strict = isInstaller(pn)
-        if (!strict && !isMaybeInstaller(pn)) return
+        // 有的 ROM 把安装弹窗挂在别的进程里：自动安装进行中时，只要不是我们自己的界面就都处理
+        if (!strict && !isMaybeInstaller(pn) && !InstallCenter.autoRunning) return
+        try {
+            InstallCenter.setDebug("窗口：" + pn.substringAfterLast('.') + "（进来了）")
+        } catch (_: Throwable) {}
         if (InstallCenter.currentLabel != complianceJobLabel) {
             complianceJobLabel = InstallCenter.currentLabel
             complianceBacks = 0
@@ -457,6 +461,13 @@ class UninstallService : AccessibilityService() {
         val texts = ArrayList<String>()
         collectTexts(root, texts, 800)
         val all = texts.joinToString(" ").lowercase()
+        try {
+            val short = pn.substringAfterLast('.')
+            InstallCenter.setDebug(
+                "看到：$short | 已按返回$complianceBacks 次 | 试过知道了=${ackTried} | " +
+                    (if (texts.isEmpty()) "读不到文字" else "「${texts.first().take(14)}」等${texts.size}段")
+            )
+        } catch (_: Throwable) {}
 
         // 系统正在干活（检测/安装/校验/解包）时页面本来就不会变，这时候绝不能按返回键
         val progressing = progressingWords.any { all.contains(it) }
@@ -553,10 +564,9 @@ class UninstallService : AccessibilityService() {
                 }
                 return
             }
-        } else if (!progressing && ackTried && complianceBacks < 2 &&
-            installPageSince > 0 && now - installPageSince > 5000 &&
+        } else if (!progressing && complianceBacks < 2 && now - installAt > 5000 &&
             now - complianceBackAt > 1400 &&
-            pickAckBtn(root) != null && !all.contains("继续安装") && !all.contains("仍要安装")
+            !all.contains("继续安装") && !all.contains("仍要安装") && !all.contains("安装此应用")
         ) {
             // 兜底：页面上明明只有「知道了」，五秒一动不动，就是不认字也得按一次返回（用户实测这是唯一出路）
             complianceBacks++
