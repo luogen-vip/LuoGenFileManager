@@ -730,13 +730,16 @@ class UninstallService : AccessibilityService() {
         installStall = 0
         val lbl = labelOf(t) ?: ""
         // 同一个按钮在页面还没变化前不重复猛点（会把 ROM 的勾选/确认点乱）
-        if (lbl.isNotEmpty() && lbl == lastBtnLabel && now - lastBtnAt < 900 && instSigTicks <= 1) return
+        if (lbl.isNotEmpty() && lbl == lastBtnLabel && now - lastBtnAt < 900) return
         lastBtnLabel = lbl
         lastBtnAt = now
         installAt = now
         clickTries++
+        // 点完「继续安装」先安静一会儿：系统这时候正在弹「输入应用名称」，
+        // 我们再补点就等于是「风险没确认就硬装」，会直接被判取消
+        observeUntil = now + 1300
         clickNode(t)
-        main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 320)
+        main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1400)
     }
 
     /** 关掉「开启安全模式 / 纯净模式」这类插播弹窗：文字按钮优先，没有文字就点右上角的 × */
