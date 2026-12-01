@@ -64,6 +64,8 @@ class UninstallService : AccessibilityService() {
     private var gestureForced = false
     /** 上一次点的按钮文字 + 时间：同一按钮 900ms 内不重复点，避免页面来回跳 */
     private var lastBtnLabel = ""
+    /** 这一页我们实际点了几下：没点过的页面不算「点不动」 */
+    private var clickTries = 0
     private var lastBtnAt = 0L
 
     /** 按返回键把卡死的页面退掉（拦截页按钮点不动时用这个） */
@@ -304,6 +306,13 @@ class UninstallService : AccessibilityService() {
         return hit
     }
 
+    /** 系统正在干活的说法：这些页面上什么都不用点，等着就行 */
+    private val progressingWords = listOf(
+        "正在检测", "正在检查", "检测中", "检查中", "正在校验", "校验中", "正在验证", "验证中",
+        "正在安装", "安装中", "正在解包", "解包中", "正在优化", "正在准备", "请稍候", "请稍等",
+        "正在扫描", "扫描中", "正在处理", "处理中", "正在分析", "安全检测"
+    )
+
     private val consentKeys = listOf("已了解", "我已阅读", "我已同意", "已知晓", "承担风险", "未经", "安全检测", "风险")
 
     /** 推荐 / 广告区域里的东西一律不点（安装页底部常挂着「推荐应用」，点错了会装上一堆东西） */
@@ -390,18 +399,22 @@ class UninstallService : AccessibilityService() {
         collectTexts(root, texts, 800)
         val all = texts.joinToString(" ").lowercase()
 
+        // 系统正在干活（检测/安装/校验/解包）时页面本来就不会变，这时候绝不能按返回键
+        val progressing = progressingWords.any { all.contains(it) }
         // 页面是否还在动：连续几轮文字一模一样 = 我们点不动（有的 ROM 返回 true 却没反应）
         if (all == instPageSig) {
             instSigTicks++
             if (instSigTicks >= 3) gestureForced = true
-            // 备案 / 安全审核这类页：点两下没反应就赶紧换通道，别耗
-            val hardBlock = blockWords.any { all.contains(it) }
-            if (hardBlock && instSigTicks >= 7) {
-                instSigTicks = 0
-                InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(40) ?: "未备案提示")
-                return
+            if (!progressing) {
+                // 备案 / 安全审核这类拦截页：确实点过几次还没反应，才换通道
+                val hardBlock = blockWords.any { all.contains(it) }
+                if (hardBlock && instSigTicks >= 20 && clickTries >= 2) {
+                    instSigTicks = 0
+                    InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(40) ?: "未备案提示")
+                    return
+                }
             }
-            if (instSigTicks >= 14) {
+            if (!progressing && instSigTicks >= 40 && clickTries >= 4) {
                 instSigTicks = 0
                 InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(40) ?: "这个页面")
                 return
@@ -409,6 +422,7 @@ class UninstallService : AccessibilityService() {
         } else {
             instPageSig = all
             instSigTicks = 0
+            clickTries = 0
             gestureForced = false
         }
 
@@ -499,6 +513,7 @@ class UninstallService : AccessibilityService() {
         lastBtnLabel = lbl
         lastBtnAt = now
         installAt = now
+        clickTries++
         clickNode(t)
         main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 320)
     }
