@@ -74,6 +74,8 @@ object InstallCenter {
     }
 
     fun setDebug(v: String) { debugLine = v; log(v) }
+    /** 只更新诊断行，不写进过程记录（避免同一屏刷两遍） */
+    fun setDebugQuiet(v: String) { debugLine = v }
     fun clearDebug() { debugLine = "" }
     fun clearLogs() { logs = emptyList() }
 
