@@ -91,6 +91,28 @@ object InstallCenter {
         null
     }
 
+    /** 安装包里写的 versionCode */
+    private fun archiveVersion(ctx: Context, path: String): Long = try {
+        val ai = ctx.packageManager.getPackageArchiveInfo(
+            path, android.content.pm.PackageManager.GET_ACTIVITIES
+        )
+        if (ai == null) 0L else {
+            if (android.os.Build.VERSION.SDK_INT >= 28) ai.longVersionCode
+            else @Suppress("DEPRECATION") ai.versionCode.toLong()
+        }
+    } catch (_: Throwable) {
+        0L
+    }
+
+    /** 手机上已装的 versionCode */
+    private fun installedVersion(ctx: Context, pkg: String): Long = try {
+        val pi = ctx.packageManager.getPackageInfo(pkg, 0)
+        if (android.os.Build.VERSION.SDK_INT >= 28) pi.longVersionCode
+        else @Suppress("DEPRECATION") pi.versionCode.toLong()
+    } catch (_: Throwable) {
+        0L
+    }
+
     private fun updateTimeOf(ctx: Context, pkg: String): Long = try {
         val pi = if (android.os.Build.VERSION.SDK_INT >= 33)
             ctx.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.PackageInfoFlags.of(0))
@@ -221,6 +243,21 @@ object InstallCenter {
         val pkg = pkgOf(ctx, job.path)
         beforeInstalled = pkg != null && isInstalled(ctx, pkg)
         beforeUpdate = if (beforeInstalled && pkg != null) updateTimeOf(ctx, pkg) else 0L
+
+        // 手机上已经装了同版本或更高版本：系统必定拒绝，还会甩你一脸「取消安装」。
+        // 这种在本地就说清楚，别去招惹系统页面。
+        if (beforeInstalled && pkg != null) {
+            val arch = archiveVersion(ctx, job.path)
+            val have = installedVersion(ctx, pkg)
+            if (arch > 0 && have > 0 && arch <= have) {
+                job.retried = true   // 不让它再重试
+                fail(
+                    if (arch == have) "手机上已经装了同一个版本（$have），系统不允许覆盖安装，跳过"
+                    else "手机上已经装了更高版本（$have），系统不允许装低的，跳过"
+                )
+                return
+            }
+        }
 
         // 允许「安装未知应用」是硬门槛：没开的话先跳设置，别一个接一个全失败
         if (android.os.Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
