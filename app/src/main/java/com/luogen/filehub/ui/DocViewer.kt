@@ -1,30 +1,44 @@
 package com.luogen.filehub.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.net.Uri
+import android.print.PrintManager
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,50 +58,26 @@ private object DocCache {
     fun put(key: String, v: DocHtml.Result) { if (map.size > 6) map.clear(); map[key] = v }
 }
 
-private class DocBridge(private val onHtml: (String) -> Unit) {
+private class DocBridge(
+    private val onHtml: (String) -> Unit,
+    private val onStats: (String) -> Unit
+) {
     @JavascriptInterface
     fun save(html: String) {
         Handler(Looper.getMainLooper()).post { onHtml(html) }
     }
+
+    @JavascriptInterface
+    fun stats(chars: Int, cjk: Int, words: Int, paras: Int) {
+        Handler(Looper.getMainLooper()).post {
+            onStats("字符 ${chars} · 中文 ${cjk} 字 · 词 ${words} 个 · 段/行 ${paras}")
+        }
+    }
 }
 
-/** 选区记忆 + 存选区后再执行命令：解决“点工具栏没反应”（点按钮时 WebView 失焦、选区丢失） */
-private const val JS_SETUP = """
-(function(){
-  if(window.__docReady) return; window.__docReady=true;
-  window.__range=null;
-  document.addEventListener('selectionchange',function(){
-    var s=window.getSelection();
-    if(s&&s.rangeCount>0){try{window.__range=s.getRangeAt(0).cloneRange();}catch(e){}}
-  });
-  window.startEdit=function(){
-    var p=document.querySelector('.paper'); if(!p) return;
-    p.setAttribute('contenteditable','true'); document.body.classList.add('editing');
-    p.focus();
-  };
-  window.stopEdit=function(){
-    var p=document.querySelector('.paper'); if(!p) return;
-    p.removeAttribute('contenteditable'); document.body.classList.remove('editing');
-  };
-  window.applyCmd=function(cmd,val){
-    var p=document.querySelector('.paper'); if(!p) return 'no-paper';
-    p.focus();
-    var s=window.getSelection();
-    if(window.__range){try{s.removeAllRanges();s.addRange(window.__range);}catch(e){}}
-    try{document.execCommand('styleWithCSS',false,true);}catch(e){}
-    document.execCommand(cmd,false,val||null);
-    if(s&&s.rangeCount>0){try{window.__range=s.getRangeAt(0).cloneRange();}catch(e){}}
-    return 'ok';
-  };
-})();
-"""
+/** 编辑工具栏里的一个动作 */
+private data class EditAct(val label: String, val cmd: String, val arg: String? = null)
 
-/**
- * 文档查看 / 编辑页。
- * 查看：docx/xlsx/pptx/odt/rtf/doc 一律还原成带样式的 HTML，用 WebView 渲染。
- * 编辑：docx/docm 可「覆盖原文件」保存（以原文件为模板，只换正文，图片和样式关系保留），也可另存副本；
- *       其它格式（xlsx/pptx/odt/old doc/rtf）结构不是 HTML，写回去会损坏文件，只能另存为 docx。
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -106,9 +96,32 @@ fun DocViewerScreen(nav: NavStack, path: String) {
     var web by remember(path) { mutableStateOf<WebView?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var pendingHtml by remember { mutableStateOf<String?>(null) }
-    var pendingOverwrite by remember { mutableStateOf(false) }
+    var pendingMode by remember { mutableStateOf("docx") }  // overwrite / docx / html
     var saving by remember { mutableStateOf(false) }
     var askSave by remember { mutableStateOf(false) }
+
+    // 编辑功能用到的弹窗状态
+    var showSize by remember { mutableStateOf(false) }
+    var showColor by remember { mutableStateOf(false) }
+    var colorKind by remember { mutableStateOf("foreColor") }
+    var showTable by remember { mutableStateOf(false) }
+    var showLink by remember { mutableStateOf(false) }
+    var showReplace by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
+    var statsText by remember { mutableStateOf("") }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val dataUrl = with(ctx) {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@with null
+                val mime = contentResolver.getType(uri) ?: "image/png"
+                "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+            } catch (_: Throwable) { null }
+        }
+        if (dataUrl == null) toast = "这张图片读不出来"
+        else web?.evaluateJavascript("window.insertImage('$dataUrl');", null)
+    }
 
     LaunchedEffect(key) {
         if (html != null) return@LaunchedEffect
@@ -128,22 +141,27 @@ fun DocViewerScreen(nav: NavStack, path: String) {
 
     LaunchedEffect(pendingHtml) {
         val content = pendingHtml ?: return@LaunchedEffect
-        val overwrite = pendingOverwrite
+        val mode = pendingMode
+        val overwrite = mode == "overwrite"
         saving = true
         val result = withContext(Dispatchers.IO) {
-            if (overwrite) {
+            if (mode == "html") {
+                val base = file.nameWithoutExtension
+                var target = File(file.parentFile, "$base-编辑版.html")
+                var n = 2
+                while (target.exists()) { target = File(file.parentFile, "$base-编辑版($n).html"); n++ }
+                if (runCatching { target.writeText(content) }.isSuccess) "已另存为 ${target.name}" else "保存失败：没有写入权限"
+            } else if (overwrite) {
                 val tmp = File(ctx.cacheDir, "doc_overwrite_${System.currentTimeMillis()}.docx")
-                val ok = HtmlToDocx.save(content, tmp, template = file)
-                if (!ok) return@withContext "写不出来：这台机器上没有可用的临时空间"
+                if (!HtmlToDocx.save(content, tmp, template = file)) return@withContext "写不出来：临时空间不足"
                 val writable = file.canWrite() || file.setWritable(true)
-                if (!writable) { tmp.delete(); return@withContext "原文件不可写（只读目录，或是别的应用正在占用）" }
-                val copied = try {
+                if (!writable) { tmp.delete(); return@withContext "原文件不可写（只读目录，或被别的应用占用）" }
+                val ok = try {
                     tmp.inputStream().use { ins -> file.outputStream().use { out -> ins.copyTo(out) } }
                     true
-                } catch (e: Throwable) { false }
+                } catch (_: Throwable) { false }
                 tmp.delete()
-                if (!copied) "覆盖失败：${e_message(null)}，原文件可能正在被占用"
-                else "已保存（覆盖原文件）"
+                if (ok) "已保存（覆盖原文件）" else "覆盖失败：原文件可能正在被占用"
             } else {
                 val base = file.nameWithoutExtension
                 var target = File(file.parentFile, "$base-编辑版.docx")
@@ -165,15 +183,17 @@ fun DocViewerScreen(nav: NavStack, path: String) {
         }
     }
 
+    fun run(js: String) { web?.requestFocus(); web?.evaluateJavascript(js, null) }
+    fun cmd(a: EditAct) = run("window.applyCmd('${a.cmd}',${if (a.arg == null) "null" else "'${a.arg}'"})")
+
     fun exitEdit() {
         editing = false
         web?.evaluateJavascript("window.stopEdit&&window.stopEdit();", null)
     }
 
-    BackHandler(enabled = true) {
-        if (editing) exitEdit() else nav.pop()
-    }
+    BackHandler(enabled = true) { if (editing) exitEdit() else nav.pop() }
 
+    // ── 保存确认 ──
     if (askSave) {
         AlertDialog(
             onDismissRequest = { askSave = false },
@@ -182,29 +202,194 @@ fun DocViewerScreen(nav: NavStack, path: String) {
             text = {
                 Text(
                     if (canWriteBack)
-                        "「覆盖原文件」会直接改掉这份 ${ext.uppercase()}（图片、样式照样保留，正文用你改过的内容）。\n「另存为副本」会生成一个 -编辑版.docx，原文件不动。"
+                        "「覆盖原文件」直接改掉这份 ${ext.uppercase()}：以原文件为模板，只换正文，图片和样式关系保留。\n「另存为副本」在旁边生成一个 -编辑版.docx，原文件不动。"
                     else
-                        ".$ext 的结构不是网页，直接把改动写回去会把文件写坏，所以只能另存。\n点「另存为 docx」会在旁边生成 $file$BASE_SUFFIX 的副本，原文件不动。",
+                        ".$ext 的内部结构不是网页，直接写回去会把文件写坏，所以只能另存。\n「另存为副本」会生成 $BASE_SUFFIX，原文件不动。",
                     color = TextDim, fontSize = 13.sp, lineHeight = 20.sp
                 )
             },
             confirmButton = {
                 if (canWriteBack) TextButton(onClick = {
-                    askSave = false
-                    pendingOverwrite = true
-                    web?.evaluateJavascript("window.AndroidDoc&&AndroidDoc.save(document.querySelector('.paper').innerHTML)", null)
+                    askSave = false; pendingMode = "overwrite"
+                    run("window.AndroidDoc&&AndroidDoc.save(document.querySelector('.paper').innerHTML)")
                 }) { Text("覆盖原文件", color = BrandBlue) }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = { askSave = false }) { Text("取消", color = TextDim) }
                     TextButton(onClick = {
-                        askSave = false
-                        pendingOverwrite = false
-                        web?.evaluateJavascript("window.AndroidDoc&&AndroidDoc.save(document.querySelector('.paper').innerHTML)", null)
-                    }) { Text("另存为副本", color = BrandBlue) }
+                        askSave = false; pendingMode = "docx"
+                        run("window.AndroidDoc&&AndroidDoc.save(document.querySelector('.paper').innerHTML)")
+                    }) { Text("另存docx", color = BrandBlue) }
+                    TextButton(onClick = {
+                        askSave = false; pendingMode = "html"
+                        run("window.AndroidDoc&&AndroidDoc.save(document.querySelector('.paper').innerHTML)")
+                    }) { Text("另存HTML", color = BrandBlue) }
                 }
             }
+        )
+    }
+
+    // ── 字号 ──
+    if (showSize) {
+        AlertDialog(
+            onDismissRequest = { showSize = false },
+            containerColor = SurfaceDark,
+            title = { Text("字号", color = TextMain, fontSize = 16.sp) },
+            text = {
+                Column {
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        for (s in listOf(12, 14, 16, 18, 20, 24, 28, 32, 40)) {
+                            TextButton(onClick = { showSize = false; run("window.setFontSize($s)") }) {
+                                Text("$s", color = BrandBlue, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                    Text("先选中要改的文字，再点字号。", color = TextDim, fontSize = 11.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSize = false }) { Text("关闭", color = TextDim) } }
+        )
+    }
+
+    // ── 颜色 ──
+    if (showColor) {
+        val palette = listOf(
+            "#000000", "#333333", "#666666", "#999999", "#FFFFFF", "#E53935", "#FB8C00", "#FDD835",
+            "#43A047", "#00ACC1", "#1E88E5", "#5E35B1", "#8E24AA", "#D81B60", "#6D4C41", "#00897B"
+        )
+        AlertDialog(
+            onDismissRequest = { showColor = false },
+            containerColor = SurfaceDark,
+            title = { Text(if (colorKind == "foreColor") "字体颜色" else "高亮底色", color = TextMain, fontSize = 16.sp) },
+            text = {
+                Column {
+                    for (row in palette.chunked(8)) {
+                        Row {
+                            for (c in row) {
+                                Box(
+                                    Modifier.padding(6.dp).size(28.dp).background(Color(android.graphics.Color.parseColor(c)), CircleShape)
+                                        .border(1.dp, Color(0x33FFFFFF), CircleShape)
+                                        .clickable {
+                                            showColor = false
+                                            run("window.setColor('$colorKind','$c')")
+                                        }
+                                )
+                            }
+                        }
+                    }
+                    Text("先选中文字再点颜色；高亮底色适合做标记。", color = TextDim, fontSize = 11.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showColor = false }) { Text("关闭", color = TextDim) } }
+        )
+    }
+
+    // ── 插入表格 ──
+    if (showTable) {
+        var rows by remember { mutableStateOf("3") }
+        var cols by remember { mutableStateOf("3") }
+        AlertDialog(
+            onDismissRequest = { showTable = false },
+            containerColor = SurfaceDark,
+            title = { Text("插入表格", color = TextMain, fontSize = 16.sp) },
+            text = {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("行数", color = TextDim, fontSize = 13.sp)
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(
+                            value = rows, onValueChange = { rows = it.filter { ch -> ch.isDigit() }.take(2) },
+                            modifier = Modifier.width(80.dp), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("列数", color = TextDim, fontSize = 13.sp)
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(
+                            value = cols, onValueChange = { cols = it.filter { ch -> ch.isDigit() }.take(2) },
+                            modifier = Modifier.width(80.dp), singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val r = rows.toIntOrNull()?.coerceIn(1, 30) ?: 3
+                    val c = cols.toIntOrNull()?.coerceIn(1, 10) ?: 3
+                    showTable = false
+                    run("window.insertTable($r,$c)")
+                }) { Text("插入", color = BrandBlue) }
+            },
+            dismissButton = { TextButton(onClick = { showTable = false }) { Text("取消", color = TextDim) } }
+        )
+    }
+
+    // ── 插入链接 ──
+    if (showLink) {
+        var url by remember { mutableStateOf("https://") }
+        var text by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showLink = false },
+            containerColor = SurfaceDark,
+            title = { Text("插入链接", color = TextMain, fontSize = 16.sp) },
+            text = {
+                Column {
+                    OutlinedTextField(value = url, onValueChange = { url = it }, singleLine = true, label = { Text("网址") })
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = text, onValueChange = { text = it }, singleLine = true, label = { Text("显示文字（可空）") })
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (!url.startsWith("http")) { toast = "网址要以 http:// 或 https:// 开头"; return@TextButton }
+                    showLink = false
+                    run("window.insertLink('${url.replace("'", "")}','${text.replace("'", "")}')")
+                }) { Text("插入", color = BrandBlue) }
+            },
+            dismissButton = { TextButton(onClick = { showLink = false }) { Text("取消", color = TextDim) } }
+        )
+    }
+
+    // ── 查找替换 ──
+    if (showReplace) {
+        var find by remember { mutableStateOf("") }
+        var repl by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showReplace = false },
+            containerColor = SurfaceDark,
+            title = { Text("查找替换", color = TextMain, fontSize = 16.sp) },
+            text = {
+                Column {
+                    OutlinedTextField(value = find, onValueChange = { find = it }, singleLine = true, label = { Text("查找") })
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = repl, onValueChange = { repl = it }, singleLine = true, label = { Text("替换为（留空=删除）") })
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (find.isBlank()) { toast = "先输入要查找的内容"; return@TextButton }
+                    showReplace = false
+                    val f = find.replace("\\", "\\\\").replace("'", "\\'")
+                    val r = repl.replace("\\", "\\\\").replace("'", "\\'")
+                    web?.evaluateJavascript("window.replaceAll('$f','$r');", null)
+                    toast = "已全部替换，可在文档里核对"
+                }) { Text("全部替换", color = BrandBlue) }
+            },
+            dismissButton = { TextButton(onClick = { showReplace = false }) { Text("取消", color = TextDim) } }
+        )
+    }
+
+    if (showStats) {
+        AlertDialog(
+            onDismissRequest = { showStats = false },
+            containerColor = SurfaceDark,
+            title = { Text("字数统计", color = TextMain, fontSize = 16.sp) },
+            text = { Text(statsText.ifBlank { "统计中…" }, color = TextDim, fontSize = 13.sp) },
+            confirmButton = { TextButton(onClick = { showStats = false }) { Text("好", color = BrandBlue) } }
         )
     }
 
@@ -216,9 +401,7 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                     Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { nav.pop() }) {
-                        Icon(Icons.Filled.ArrowBack, "返回", tint = TextMain)
-                    }
+                    IconButton(onClick = { nav.pop() }) { Icon(Icons.Filled.ArrowBack, "返回", tint = TextMain) }
                     Column(Modifier.weight(1f)) {
                         Text(file.name, fontSize = 14.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
@@ -228,8 +411,7 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                                 editing -> if (canWriteBack) "编辑中 · 可覆盖原文件" else "编辑中 · 只能另存"
                                 else -> "${ext.uppercase()} · 版式已还原"
                             },
-                            fontSize = 10.sp,
-                            color = if (editing) BrandBlue else TextDim, maxLines = 1
+                            fontSize = 10.sp, color = if (editing) BrandBlue else TextDim, maxLines = 1
                         )
                     }
                     IconButton(onClick = {
@@ -238,12 +420,8 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                         else toast = "这个文档抽不出纯文字（可能全是图片）"
                     }) { Icon(Icons.Filled.Article, "纯文本", tint = TextMain) }
                     if (canEdit) IconButton(onClick = {
-                        if (!editing) {
-                            editing = true
-                            web?.evaluateJavascript("window.startEdit&&window.startEdit();", null)
-                        } else {
-                            askSave = true
-                        }
+                        if (!editing) { editing = true; run("window.startEdit&&window.startEdit();") }
+                        else askSave = true
                     }) {
                         Icon(
                             if (editing) Icons.Filled.Save else Icons.Filled.Edit,
@@ -252,6 +430,15 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                         )
                     }
                     IconButton(onClick = {
+                        try {
+                            val pm = ctx.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                            val w = web
+                            if (pm != null && w != null) {
+                                pm.print(file.name, w.createPrintDocumentAdapter(file.name), null)
+                            } else toast = "这台设备没有打印服务，无法导出 PDF"
+                        } catch (_: Throwable) { toast = "导出失败：打印服务不可用" }
+                    }) { Icon(Icons.Filled.Print, "打印/导出PDF", tint = TextMain) }
+                    IconButton(onClick = {
                         FileOps.share(ctx, listOf(FileItem(path = path, name = file.name, mime = "")))
                     }) { Icon(Icons.Filled.Share, "分享", tint = TextMain) }
                     IconButton(onClick = {
@@ -259,26 +446,58 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                         if (!ok) toast = "没有找到能打开文档的应用"
                     }) { Icon(Icons.Filled.OpenInBrowser, "其它应用", tint = TextMain) }
                 }
+
                 if (editing) {
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        data class Cmd(val label: String, val cmd: String, val arg: String? = null)
-                        val cmds = listOf(
-                            Cmd("粗体", "bold"), Cmd("斜体", "italic"), Cmd("下划线", "underline"),
-                            Cmd("标题", "formatBlock", "h2"), Cmd("正文", "formatBlock", "p"),
-                            Cmd("项目符号", "insertUnorderedList"), Cmd("缩进", "indent"),
-                            Cmd("撤销", "undo"), Cmd("重做", "redo")
-                        )
-                        for (c in cmds) {
-                            TextButton(onClick = {
-                                val js = "window.applyCmd('${c.cmd}',${if (c.arg == null) "null" else "'${c.arg}'"})"
-                                web?.requestFocus()
-                                web?.evaluateJavascript(js, null)
-                            }) { Text(c.label, fontSize = 12.sp, color = BrandBlue) }
+                    BarRow {
+                        EditBtn("撤销") { cmd(EditAct("", "undo")) }
+                        EditBtn("重做") { cmd(EditAct("", "redo")) }
+                        Divider1()
+                        EditBtn("粗体", bold = true) { cmd(EditAct("", "bold")) }
+                        EditBtn("斜体", italic = true) { cmd(EditAct("", "italic")) }
+                        EditBtn("下划线", underline = true) { cmd(EditAct("", "underline")) }
+                        EditBtn("~~删~~") { cmd(EditAct("", "strikeThrough")) }
+                        EditBtn("x²") { cmd(EditAct("", "superscript")) }
+                        EditBtn("x₂") { cmd(EditAct("", "subscript")) }
+                        Divider1()
+                        EditBtn("字号") { showSize = true }
+                        EditBtn("字色") { colorKind = "foreColor"; showColor = true }
+                        EditBtn("高亮") { colorKind = "hiliteColor"; showColor = true }
+                        EditBtn("清格式") { cmd(EditAct("", "removeFormat")) }
+                    }
+                    BarRow {
+                        EditBtn("正文") { cmd(EditAct("", "formatBlock", "p")) }
+                        EditBtn("H1") { cmd(EditAct("", "formatBlock", "h1")) }
+                        EditBtn("H2") { cmd(EditAct("", "formatBlock", "h2")) }
+                        EditBtn("H3") { cmd(EditAct("", "formatBlock", "h3")) }
+                        EditBtn("引用") { cmd(EditAct("", "formatBlock", "blockquote")) }
+                        Divider1()
+                        EditBtn("左") { cmd(EditAct("", "justifyLeft")) }
+                        EditBtn("居中") { cmd(EditAct("", "justifyCenter")) }
+                        EditBtn("右") { cmd(EditAct("", "justifyRight")) }
+                        EditBtn("两端") { cmd(EditAct("", "justifyFull")) }
+                        Divider1()
+                        EditBtn("• 列表") { cmd(EditAct("", "insertUnorderedList")) }
+                        EditBtn("1. 列表") { cmd(EditAct("", "insertOrderedList")) }
+                        EditBtn("←缩进") { cmd(EditAct("", "outdent")) }
+                        EditBtn("缩进→") { cmd(EditAct("", "indent")) }
+                    }
+                    BarRow {
+                        EditBtn("插入表格") { showTable = true }
+                        EditBtn("插入链接") { showLink = true }
+                        EditBtn("插入图片") { imagePicker.launch("image/*") }
+                        EditBtn("分割线") { run("window.insertHR()") }
+                        Divider1()
+                        EditBtn("插入日期") {
+                            val d = java.text.SimpleDateFormat("yyyy年MM月dd日", java.util.Locale.CHINA).format(java.util.Date())
+                            run("window.applyCmd('insertText','$d')")
                         }
-                        TextButton(onClick = { exitEdit() }) { Text("退出编辑", fontSize = 12.sp, color = TextDim) }
+                        EditBtn("全选") { run("window.applyCmd('selectAll',null)") }
+                        EditBtn("复制") { run("window.applyCmd('copy',null)") }
+                        EditBtn("剪切") { run("window.applyCmd('cut',null)") }
+                        Divider1()
+                        EditBtn("查找替换") { showReplace = true }
+                        EditBtn("字数") { showStats = true; run("window.stats()") }
+                        EditBtn("退出编辑") { exitEdit() }
                     }
                 }
             }
@@ -317,31 +536,33 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                             }
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
-                                    view?.evaluateJavascript(JS_SETUP, null)
+                                    view?.evaluateJavascript(DOC_EDITOR_JS, null)
                                 }
                             }
                             webChromeClient = WebChromeClient()
-                            addJavascriptInterface(DocBridge { h -> pendingHtml = h }, "AndroidDoc")
+                            addJavascriptInterface(
+                                DocBridge({ h -> pendingHtml = h }, { s -> statsText = s }),
+                                "AndroidDoc"
+                            )
                             tag = key
                             web = this
                             loadDataWithBaseURL(null, body, "text/html", "UTF-8", null)
                         }
                     },
-                    update = { w -> if (w.tag != key) { w.tag = key; w.loadDataWithBaseURL(null, body, "text/html", "UTF-8", null) } },
-                    onRelease = { w ->
-                        try { w.loadUrl("about:blank"); w.destroy() } catch (_: Throwable) {}
-                    }
+                    update = { w ->
+                        if (w.tag != key) { w.tag = key; w.loadDataWithBaseURL(null, body, "text/html", "UTF-8", null) }
+                    },
+                    onRelease = { w -> try { w.loadUrl("about:blank"); w.destroy() } catch (_: Throwable) {} }
                 )
                 if (saving) {
-                    Surface(
-                        color = SurfaceDark, shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
-                        modifier = Modifier.align(Alignment.Center)
-                    ) { Text("正在保存…", color = TextMain, fontSize = 13.sp, modifier = Modifier.padding(16.dp)) }
+                    Surface(color = SurfaceDark, shape = RoundedCornerShape(12.dp), modifier = Modifier.align(Alignment.Center)) {
+                        Text("正在保存…", color = TextMain, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                    }
                 }
             }
             toast?.let {
                 Surface(
-                    color = SurfaceDark, shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    color = SurfaceDark, shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
                 ) {
                     Text(it, fontSize = 12.sp, color = TextMain, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
@@ -349,14 +570,10 @@ fun DocViewerScreen(nav: NavStack, path: String) {
             }
             if (note != null && !editing) {
                 Surface(
-                    color = androidx.compose.ui.graphics.Color(0xFFFFF4E0),
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                    color = Color(0xFFFFF4E0), shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.align(Alignment.TopCenter).padding(8.dp)
                 ) {
-                    Text(
-                        note!!, fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFF8A5300),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    )
+                    Text(note!!, fontSize = 11.sp, color = Color(0xFF8A5300), modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
                 }
             }
         }
@@ -365,4 +582,34 @@ fun DocViewerScreen(nav: NavStack, path: String) {
 
 private const val BASE_SUFFIX = "-编辑版.docx"
 
-private fun e_message(t: Throwable?): String = t?.message ?: "原因未知"
+@Composable
+private fun BarRow(content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
+
+@Composable
+private fun Divider1() {
+    Box(Modifier.padding(horizontal = 4.dp).width(1.dp).height(18.dp).background(Color(0x22FFFFFF)))
+}
+
+@Composable
+private fun EditBtn(
+    label: String,
+    bold: Boolean = false,
+    italic: Boolean = false,
+    underline: Boolean = false,
+    onClick: () -> Unit
+) {
+    TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
+        Text(
+            label, fontSize = 12.sp, color = BrandBlue,
+            fontWeight = if (bold) androidx.compose.ui.text.font.FontWeight.Bold else null,
+            fontStyle = if (italic) androidx.compose.ui.text.font.FontStyle.Italic else null,
+            textDecoration = if (underline) androidx.compose.ui.text.style.TextDecoration.Underline else null
+        )
+    }
+}
