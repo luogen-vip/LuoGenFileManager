@@ -128,16 +128,33 @@ object Prefs {
         commit { putStringSet("fav_paths", set) }
     }
 
-    // ---------- 排序 ----------
-    fun sortMode(): SortMode {
+    // ---------- 排序（按分类各自独立保存：图片一套、视频一套、文档一套……互不影响） ----------
+    private fun legacyMode(): SortMode {
         val v = sp.getString("sort_mode", "TIME") ?: "TIME"
         return try { SortMode.valueOf(v) } catch (_: Exception) { SortMode.TIME }
     }
 
-    fun sortAsc(): Boolean = sp.getBoolean("sort_asc", false)
+    /** 第一次用某个分类时，沿用以前那套全局排序，用户不会觉得设置丢了 */
+    fun sortMode(scope: String): SortMode {
+        val v = sp.getString("sort_" + scope + "_mode", null) ?: return legacyMode()
+        return try { SortMode.valueOf(v) } catch (_: Exception) { SortMode.TIME }
+    }
 
-    fun setSort(mode: SortMode, asc: Boolean) {
-        commit { putString("sort_mode", mode.name).putBoolean("sort_asc", asc) }
+    fun sortAsc(scope: String): Boolean =
+        sp.getBoolean("sort_" + scope + "_asc", sp.getBoolean("sort_asc", false))
+
+    fun setSort(scope: String, mode: SortMode, asc: Boolean) {
+        commit { putString("sort_" + scope + "_mode", mode.name).putBoolean("sort_" + scope + "_asc", asc) }
+    }
+
+    /** 全部恢复成按时间（设置里的“重置排序”用） */
+    fun resetAllSorts() {
+        val obj = sp.all.keys.filter { it.startsWith("sort_") && it.endsWith("_mode") || it.startsWith("sort_") && it.endsWith("_asc") }
+        commit {
+            obj.forEach { remove(it) }
+            putString("sort_mode", SortMode.TIME.name)
+            putBoolean("sort_asc", false)
+        }
     }
 
     // ---------- 显示隐藏文件 ----------

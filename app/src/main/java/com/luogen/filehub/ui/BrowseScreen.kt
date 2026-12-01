@@ -68,8 +68,9 @@ fun BrowseScreen(
     var current by remember(stateKey) { mutableStateOf(initialDir) }
     var items by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var query by remember(stateKey) { mutableStateOf(AppState.browseQuery(stateKey, initialDir.absolutePath)) }
-    var sortMode by remember { mutableStateOf(Prefs.sortMode()) }
-    var asc by remember { mutableStateOf(Prefs.sortAsc()) }
+    // 目录浏览用自己的排序，不跟分类页互相影响
+    var sortMode by remember { mutableStateOf(Prefs.sortMode("browse")) }
+    var asc by remember { mutableStateOf(Prefs.sortAsc("browse")) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     // 同一套规则：搜索时勾选暂存、退出搜索恢复，搜索内容不会带乱原来的勾选
     var lastQuery by remember { mutableStateOf(query) }
@@ -338,7 +339,7 @@ fun BrowseScreen(
                                         },
                                         onClick = {
                                             if (sortMode == m) asc = !asc else { sortMode = m; asc = false }
-                                            Prefs.setSort(sortMode, asc)
+                                            Prefs.setSort("browse", sortMode, asc)
                                             sortExpanded = false
                                         }
                                     )
