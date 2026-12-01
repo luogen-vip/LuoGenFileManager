@@ -424,7 +424,7 @@ class UninstallService : AccessibilityService() {
         // 有的 ROM 把安装弹窗挂在别的进程里：自动安装进行中时，只要不是我们自己的界面就都处理
         if (!strict && !isMaybeInstaller(pn) && !InstallCenter.autoRunning) return
         try {
-            InstallCenter.setDebug("窗口：" + pn.substringAfterLast('.') + "（进来了）")
+            InstallCenter.setDebugQuiet("窗口：" + pn.substringAfterLast('.') + "（进来了）")
         } catch (_: Throwable) {}
         if (InstallCenter.currentLabel != complianceJobLabel) {
             complianceJobLabel = InstallCenter.currentLabel
@@ -464,8 +464,9 @@ class UninstallService : AccessibilityService() {
         try {
             val short = pn.substringAfterLast('.')
             InstallCenter.setDebug(
-                "看到：$short | 已按返回$complianceBacks 次 | 试过知道了=${ackTried} | " +
-                    (if (texts.isEmpty()) "读不到文字" else "「${texts.first().take(14)}」等${texts.size}段")
+                "看到:$short 返回$complianceBacks 知$ackTried 静" +
+                    (if (installPageSince > 0) ((now - installPageSince) / 1000).toString() + "s" else "0s") +
+                    " " + (if (texts.isEmpty()) "无字" else texts.size.toString() + "段")
             )
         } catch (_: Throwable) {}
 
@@ -578,6 +579,28 @@ class UninstallService : AccessibilityService() {
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 80)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 220)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 420)
+            return
+        }
+
+        // ⓪-2 硬兜底：这一页三秒完全没动过（点了也没反应），就当它是拦路的弹窗，按一次返回。
+        //      以前全靠文字判断"是不是安装页"，一旦背后页面留着「继续安装」就会被误判成安装页，永远不按。
+        //      现在不看文字：只要页面一动不动就按，每个包最多两次、间隔 1.4 秒。
+        val looksPrompt = ackTried || all.contains("知道了") || all.contains("取消安装") ||
+            all.contains("核准") || all.contains("境外")
+        if (!progressing && looksPrompt &&
+            now - complianceBackAt > 1400 && complianceBacks < 2 &&
+            installPageSince > 0 && now - installPageSince > 3000
+        ) {
+            complianceBacks++
+            complianceBackAt = now
+            installAt = now
+            fastUntil = now + 3200
+            InstallCenter.log("静3秒，按第 $complianceBacks 次返回")
+            backOut(1)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 80)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 200)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 380)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 620)
             return
         }
 
