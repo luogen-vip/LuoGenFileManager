@@ -590,17 +590,22 @@ class UninstallService : AccessibilityService() {
         // ⓪-2 硬兜底：这一页三秒完全没动过（点了也没反应），就当它是拦路的弹窗，按一次返回。
         //      以前全靠文字判断"是不是安装页"，一旦背后页面留着「继续安装」就会被误判成安装页，永远不按。
         //      现在不看文字：只要页面一动不动就按，每个包最多两次、间隔 1.4 秒。
-        // 不再看任何文字：这台的系统弹窗读不到内容，凡是被它拦住的都只能靠按返回出来。
-        // 只要安装页出现超过 3.5 秒还没装完、系统也没在「正在安装」，就按一次返回。
-        if (!progressing && !InstallCenter.closing &&
-            now - complianceBackAt > 1400 && complianceBacks < 2 &&
-            now - pageStartAt > 3500
+        // 不再看任何文字，也不再看它是不是在「正在检测」：
+        // 这台机器上未备案弹窗是叠在「正在检测」页上的，那页永远显示在检测，
+        // 于是「进度正常就不许按」这条规则把自己锁死了，25 秒都在等，一次都没按。
+        // 真检测两三秒就过去了，超过 5.5 秒还在检测 = 实际上被弹窗挡住走不动了。
+        val idleEnough = now - pageStartAt > 3500
+        val busyTooLong = now - pageStartAt > 5500
+        if (!InstallCenter.closing && now - complianceBackAt > 1400 && complianceBacks < 2 &&
+            (busyTooLong || (!progressing && idleEnough))
         ) {
             complianceBacks++
             complianceBackAt = now
             installAt = now
             fastUntil = now + 3200
-            InstallCenter.log("卡住${(now - pageStartAt) / 1000}秒，按第 $complianceBacks 次返回")
+            InstallCenter.log(
+                "卡住${(now - pageStartAt) / 1000}秒${if (progressing) "（它还说在检测）" else ""}，按第 $complianceBacks 次返回"
+            )
             backOut(1)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 80)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 200)
