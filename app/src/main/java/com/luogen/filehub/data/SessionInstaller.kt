@@ -1,0 +1,102 @@
+package com.luogen.filehub.data
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.os.Build
+import java.io.File
+
+/**
+ * 第二条安装通道：走 PackageInstaller Session，不经过「用文件管理器打开 APK」那套界面。
+ *
+ * 荣耀 / 华为新系统的「应用未完成 ICP 备案」拦截页是挂在文件打开路径（ACTION_VIEW）上的，
+ * 而且那个页面的按钮常常连手指都点不动。换这条通道有机会直接进标准安装确认页，绕开它。
+ */
+object SessionInstaller {
+
+    /** 返回 null 表示已经交给系统了；非 null 是没建起来的原因 */
+    fun install(ctx: Context, path: String, pkg: String?): String? {
+        val f = File(path)
+        if (!f.exists()) return "安装包已经不在了"
+        if (!f.canRead()) return "安装包读不到（权限不够）"
+        return try {
+            val pi = ctx.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            if (pkg != null) {
+                try { params.setAppPackageName(pkg) } catch (_: Throwable) {}
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                try {
+                    params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
+                } catch (_: Throwable) {}
+            }
+            val id = pi.createSession(params)
+            val session = pi.openSession(id)
+            try {
+                f.inputStream().use { input ->
+                    session.openWrite("base.apk", 0L, f.length()).use { out ->
+                        input.copyTo(out, 128 * 1024)
+                        session.fsync(out)
+                    }
+                }
+                val cbIntent = Intent(ctx, InstallResultReceiver::class.java).apply {
+                    putExtra("pkg", pkg)
+                    putExtra("path", path)
+                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                val cb = PendingIntent.getBroadcast(ctx, id, cbIntent, flags)
+                session.commit(cb.intentSender)
+            } finally {
+                try { session.close() } catch (_: Throwable) {}
+            }
+            null
+        } catch (t: Throwable) {
+            "换通道没成功：${t.message ?: t.javaClass.simpleName}"
+        }
+    }
+}
+
+class InstallResultReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, Int.MIN_VALUE)
+        when (status) {
+            PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                // 系统把「确认安装」交给我们拉起：这一步通常就是标准安装页，不再是备案拦截页
+                val confirm = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                }
+                try {
+                    confirm?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (confirm != null) {
+                        ctx.startActivity(confirm)
+                        InstallCenter.noteSessionLaunched()
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+            PackageInstaller.STATUS_SUCCESS -> InstallCenter.noteSessionOk()
+            PackageInstaller.STATUS_FAILURE_ABORTED ->
+                InstallCenter.noteSessionFail("你在系统安装界面取消了", cancelled = true)
+            PackageInstaller.STATUS_FAILURE_BLOCKED ->
+                InstallCenter.noteSessionFail("系统安全策略把这次安装拦住了")
+            PackageInstaller.STATUS_FAILURE_CONFLICT ->
+                InstallCenter.noteSessionFail("签名或版本冲突")
+            PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
+                InstallCenter.noteSessionFail("这个包和这台手机不兼容")
+            PackageInstaller.STATUS_FAILURE_INVALID ->
+                InstallCenter.noteSessionFail("安装包无效或已损坏")
+            PackageInstaller.STATUS_FAILURE_STORAGE ->
+                InstallCenter.noteSessionFail("存储空间不足")
+            PackageInstaller.STATUS_FAILURE -> {
+                val m = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "安装失败"
+                InstallCenter.noteSessionFail(m.trim().take(60))
+            }
+        }
+    }
+}

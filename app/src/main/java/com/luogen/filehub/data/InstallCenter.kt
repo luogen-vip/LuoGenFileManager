@@ -15,7 +15,10 @@ import androidx.compose.runtime.setValue
  */
 object InstallCenter {
 
-    data class Job(val path: String, val label: String)
+    data class Job(val path: String, val label: String) {
+        /** 这一个包是否已经试过「Session 通道」（备案页点不动之后换的第二次机会） */
+        var sessionTried: Boolean = false
+    }
 
     data class Result(
         val label: String,
@@ -208,10 +211,17 @@ object InstallCenter {
             main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1) }, 300)
             return
         }
-        val launched = try {
-            FileOps.installApk(ctx, job.path)
-        } catch (_: Throwable) {
-            false
+        // 第一次走常规打开方式；如果在「未备案」那种页面卡死过，就换 Session 通道再来
+        var launched = false
+        if (job.sessionTried) {
+            val why = SessionInstaller.install(ctx, job.path, pkg)
+            launched = why == null
+            if (!launched) {
+                message = why
+                launched = try { FileOps.installApk(ctx, job.path) } catch (_: Throwable) { false }
+            }
+        } else {
+            launched = try { FileOps.installApk(ctx, job.path) } catch (_: Throwable) { false }
         }
         if (!launched) {
             fail("没能拉起系统安装器（安装包可能被移走了、或者位置读不到）")
@@ -232,7 +242,43 @@ object InstallCenter {
     /** 页面咬死点不动（系统保护，点了没反应）：别耗着，记原因往下走 */
     fun noteStuck(text: String) {
         if (!running || closing) return
-        fail("安装页点不动（系统把这个页面保护起来了），卡在「${text.take(24)}」")
+        val job = cur ?: return
+        val brief = text.take(22)
+        if (!job.sessionTried) {
+            // 手指都点不动的拦截页：别在这页耗，退出去换 Session 通道再来一次
+            job.sessionTried = true
+            message = "卡在「$brief」，正在换一条安装通道重试…"
+            try { UninstallService.instance?.backOut(2) } catch (_: Throwable) {}
+            main.postDelayed({
+                if (!running) return@postDelayed
+                cur = null
+                closing = false
+                queue.add(0, job)
+                nextAt = 0L
+                try { next() } catch (_: Throwable) {}
+            }, 800)
+            return
+        }
+        try { UninstallService.instance?.backOut(2) } catch (_: Throwable) {}
+        fail("卡在「$brief」：这页连手指都点不动，是系统在拦（未备案/安全审核），不是我们能代点的")
+    }
+
+    /** Session 通道把确认页交出来了：界面马上要出现，重置计时 */
+    fun noteSessionLaunched() {
+        launchedAt = System.currentTimeMillis()
+        uiSeen = false
+        lastUiAt = 0L
+    }
+
+    fun noteSessionOk() {
+        if (!running || closing) return
+        val job = cur ?: return
+        succeed(job)
+    }
+
+    fun noteSessionFail(reason: String, cancelled: Boolean = false) {
+        if (!running || closing) return
+        fail(reason, cancelled)
     }
 
     /** 回到我们 App 时如果队列还在跑但停住了，立刻接着弹下一个 */
