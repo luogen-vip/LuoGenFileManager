@@ -23,13 +23,19 @@ object LocalScan {
         if (now - docAt < TTL) return docCache
         val root = Environment.getExternalStorageDirectory()
         val out = ArrayList<FileItem>()
+        // 媒体库不索引隐藏目录（比如 .archivetemp），这里把隐藏目录也走一遍，
+        // 只跳过纯噪音目录和本应用自己的回收站
+        val skipDirs = setOf("Android", "LOST.DIR", "System Volume Information", ".trash", ".thumbnails", ".cache")
+        var dirs = 0
         fun walk(d: File, depth: Int) {
-            if (out.size >= limit) return
+            if (out.size >= limit || dirs > 900) return
             val list = try { d.listFiles() } catch (_: Throwable) { null } ?: return
+            dirs++
             for (f in list) {
                 if (out.size >= limit) return
                 if (f.isDirectory) {
-                    if (depth < 3 && !f.name.startsWith(".")) walk(f, depth + 1)
+                    val n = f.name
+                    if (depth < 3 && n !in skipDirs && !n.equals("Android", true)) walk(f, depth + 1)
                 } else if (f.name.substringAfterLast('.', "").lowercase() in TypeDetect.DOC_EXT) {
                     out.add(
                         FileItem(
@@ -40,7 +46,9 @@ object LocalScan {
                 }
             }
         }
+        // 先扫常用目录（快、命中率高），再补一遍根目录，把隐藏目录里的也算进来
         listOf("Documents", "Download", "Downloads").forEach { walk(File(root, it), 1) }
+        walk(root, 0)
         docCache = out
         docAt = now
         return out

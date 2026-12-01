@@ -149,7 +149,7 @@ object ArchiveUtil {
         } catch (t: Throwable) {
             val p = pwdError(t, !password.isNullOrEmpty())
             if (p != null) throw p
-            ArchiveResult(false, "读取失败：${friendly(t)}")
+            ArchiveResult(false, "读取失败：" + (mismatchHint(file, effExt(file)) ?: friendly(t)))
         }
     }
 
@@ -209,10 +209,37 @@ object ArchiveUtil {
     }
 
     private fun friendly(t: Throwable): String {
-        val m = t.message ?: t.javaClass.simpleName
-        return if (m.lowercase().contains("unsupportedrarv5") || m.lowercase().contains("unsupported rar"))
-            "这个 RAR5 压缩包用了暂不支持的加密/压缩方式，可以试试用 WinRAR / ZArchiver 打开"
-        else m
+        val m = (t.message ?: t.javaClass.simpleName)
+        val low = m.lowercase()
+        return when {
+            low.contains("unsupportedrarv5") || low.contains("unsupported rar") ->
+                "这个 RAR5 压缩包用了暂不支持的加密/压缩方式，可以试试用 WinRAR / ZArchiver 打开"
+            low.contains("central directory") || low.contains("zip end header not found") ->
+                "这不是一个完整的压缩包：可能后缀被改过，或文件没下载完、已经损坏"
+            low.contains("no entries") || low.contains("zip file is empty") ->
+                "压缩包是空的，或者里面没有可读的条目"
+            low.contains("crc") -> "数据校验失败（CRC 不符），文件可能损坏"
+            low.contains("permission denied") || low.contains("eacces") -> "没有读取这个文件的权限"
+            low.contains("out of memory") || low.contains("oom") -> "文件太大，内存不够，试试先解压部分条目"
+            low.contains("encrypted") || low.contains("password") -> "这个压缩包有密码"
+            else -> m
+        }
+    }
+
+    /** 后缀和真实内容对不上时，直接说清楚，别只丢一句英文 */
+    private fun mismatchHint(file: File, e: String): String? {
+        val magic = try { TypeDetect.detectByMagic(file) } catch (_: Throwable) { null } ?: return null
+        val knownZip = e in ZIPLIKE
+        val magicZip = magic == "zip"
+        if (knownZip && !magicZip) {
+            return "后缀是 .$e，但文件内容其实是 ${TypeDetect.labelOf("x.$magic")}（可能被改过后缀）"
+        }
+        if (!knownZip && magicZip) return null
+        val sameFamily = (e == magic) || (e in RARLIKE && magic == "rar") || (e in SEVENZ && magic == "7z")
+        if (!sameFamily && magic != "txt") {
+            return "后缀是 .$e，实际内容看起来是 ${TypeDetect.labelOf("x.$magic")}（可能被改过后缀）"
+        }
+        return null
     }
 
     /** 打开这个压缩包是否需要密码（目录看不了，或有加密条目）。用于进页面就弹密码框 */
