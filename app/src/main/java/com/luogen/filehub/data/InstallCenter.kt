@@ -206,8 +206,13 @@ object InstallCenter {
                     }
                 }
                 try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
-                if (cur == null && queue.isNotEmpty() && now >= nextAt) {
-                    try { next() } catch (_: Throwable) {}
+                if (cur == null && now >= nextAt) {
+                    if (queue.isEmpty()) {
+                        // 只有这一个包：装完就该收尾，不能等「下一个」等成死等
+                        try { finish() } catch (_: Throwable) {}
+                    } else {
+                        try { next() } catch (_: Throwable) {}
+                    }
                 }
                 main.postDelayed(this, 300)
             }

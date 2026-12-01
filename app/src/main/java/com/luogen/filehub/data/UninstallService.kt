@@ -73,6 +73,9 @@ class UninstallService : AccessibilityService() {
     private var fastUntil = 0L
     /** 按返回是按「哪个包」记的：同一个包最多只按一次，绝不连按 */
     private var complianceJobLabel = ""
+    /** 「知道了」按「包」只试一次：试过了就按返回，绝不无限重复点同一个点不动的按钮 */
+    private var ackJobLabel = ""
+    private var ackTried = false
     /** 应用市场页面：里面的「安装」全是推荐应用，绝不点 */
     private var marketBackAt = 0L
     private var lastBtnAt = 0L
@@ -421,13 +424,15 @@ class UninstallService : AccessibilityService() {
             complianceJobLabel = InstallCenter.currentLabel
             complianceBacks = 0
         }
+        if (InstallCenter.currentLabel != ackJobLabel) {
+            ackJobLabel = InstallCenter.currentLabel
+            ackTried = false
+        }
         if (root.windowId != installWin) {
             installWin = root.windowId
             installTyped = false
             installBoxClicks = 0
             installStall = 0
-            complianceBacks = 0
-            clickTries = 0
         }
         val now = System.currentTimeMillis()
         val onlyFinish = !InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy
@@ -505,18 +510,18 @@ class UninstallService : AccessibilityService() {
                 all.contains("仍安装") || all.contains("安装此应用") || all.contains("已了解") ||
                 all.contains("我已知晓") || all.contains("确认安装")
             if (!hasMainConfirm) {
-                // 纯提示层：① 先正经点一次「知道了」，点得动就继续
-                if (clickTries < 1) {
+                // 纯提示层：① 每个包只试一次「知道了」，点得动就继续
+                if (!ackTried) {
+                    ackTried = true
+                    installAt = now
                     val ack = pickAckBtn(root)
                     if (ack != null) {
-                        clickTries++
-                        installAt = now
                         clickNode(ack)
                         return
                     }
                 }
                 // ② 点不动：按「一次」返回（连按第二下就真取消了），然后立刻极速抢点勾选+继续安装
-                if (complianceBacks < 1 && now - complianceBackAt > 2500) {
+                if (complianceBacks < 1 && now - complianceBackAt > 900) {
                     complianceBacks++
                     complianceBackAt = now
                     installAt = now
