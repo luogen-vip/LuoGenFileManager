@@ -596,6 +596,20 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         com.luogen.filehub.model.Cat.ARCHIVE -> nav.push(Screen.ArchiveView(item.path))
         else -> {
             val ext = item.ext
+            // Office 文档：抽出文字用内置查看器打开，不再甩给系统弹选择框
+            if (com.luogen.filehub.data.OfficeText.supports(item.name)) {
+                val txt = com.luogen.filehub.data.OfficeText.cacheText(ctx, file)
+                if (txt != null) {
+                    nav.push(Screen.TextView(txt.absolutePath))
+                    return
+                }
+                android.widget.Toast.makeText(
+                    ctx,
+                    "这个文档里没抽出可显示的文字（可能内容全是图片，或文件已损坏）",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+                return
+            }
             when {
                 ext == "pdf" -> nav.push(Screen.PdfView(item.path))
                 ext in com.luogen.filehub.data.TypeDetect.TEXT_EXT -> nav.push(Screen.TextView(item.path))
