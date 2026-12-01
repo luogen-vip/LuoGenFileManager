@@ -60,11 +60,17 @@ private object DocCache {
 
 private class DocBridge(
     private val onHtml: (String) -> Unit,
-    private val onStats: (String) -> Unit
+    private val onStats: (String) -> Unit,
+    private val onHint: (String) -> Unit
 ) {
     @JavascriptInterface
     fun save(html: String) {
         Handler(Looper.getMainLooper()).post { onHtml(html) }
+    }
+
+    @JavascriptInterface
+    fun hint(msg: String) {
+        Handler(Looper.getMainLooper()).post { onHint(msg) }
     }
 
     @JavascriptInterface
@@ -183,7 +189,18 @@ fun DocViewerScreen(nav: NavStack, path: String) {
         }
     }
 
-    fun run(js: String) { web?.requestFocus(); web?.evaluateJavascript(js, null) }
+    /**
+     * 关键：点按钮时 WebView 在系统层是失焦的，此时 execCommand 一律被忽略。
+     * 所以先 requestFocus/requestFocusFromTouch，再 post 到下一帧执行，并让 JS 自己再 setTimeout 一拍。
+     */
+    fun run(js: String) {
+        val w = web ?: return
+        w.requestFocus()
+        w.requestFocusFromTouch()
+        w.postDelayed({
+            w.evaluateJavascript("setTimeout(function(){ $js },0)", null)
+        }, 40)
+    }
     fun cmd(a: EditAct) = run("window.applyCmd('${a.cmd}',${if (a.arg == null) "null" else "'${a.arg}'"})")
 
     fun exitEdit() {
@@ -240,7 +257,7 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                 Column {
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         for (s in listOf(12, 14, 16, 18, 20, 24, 28, 32, 40)) {
-                            TextButton(onClick = { showSize = false; run("window.setFontSize($s)") }) {
+                            TextButton(onClick = { showSize = false; run("window.wrapStyle('font-size:${s}px','字号')") }) {
                                 Text("$s", color = BrandBlue, fontSize = 13.sp)
                             }
                         }
@@ -272,7 +289,8 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                                         .border(1.dp, Color(0x33FFFFFF), CircleShape)
                                         .clickable {
                                             showColor = false
-                                            run("window.setColor('$colorKind','$c')")
+                                            if (colorKind == "foreColor") run("window.wrapStyle('color:$c','字色')")
+                                            else run("window.wrapStyle('background-color:$c','高亮')")
                                         }
                                 )
                             }
@@ -449,37 +467,37 @@ fun DocViewerScreen(nav: NavStack, path: String) {
 
                 if (editing) {
                     BarRow {
-                        EditBtn("撤销") { cmd(EditAct("", "undo")) }
-                        EditBtn("重做") { cmd(EditAct("", "redo")) }
+                        EditBtn("撤销") { run("window.applyCmd('undo',null)") }
+                        EditBtn("重做") { run("window.applyCmd('redo',null)") }
                         Divider1()
-                        EditBtn("粗体", bold = true) { cmd(EditAct("", "bold")) }
-                        EditBtn("斜体", italic = true) { cmd(EditAct("", "italic")) }
-                        EditBtn("下划线", underline = true) { cmd(EditAct("", "underline")) }
-                        EditBtn("~~删~~") { cmd(EditAct("", "strikeThrough")) }
-                        EditBtn("x²") { cmd(EditAct("", "superscript")) }
-                        EditBtn("x₂") { cmd(EditAct("", "subscript")) }
+                        EditBtn("粗体", bold = true) { run("window.toggleInline('B')") }
+                        EditBtn("斜体", italic = true) { run("window.toggleInline('I')") }
+                        EditBtn("下划线", underline = true) { run("window.toggleInline('U')") }
+                        EditBtn("~~删~~") { run("window.toggleInline('S')") }
+                        EditBtn("x²") { run("window.wrapStyle('vertical-align:super;font-size:0.75em','上标')") }
+                        EditBtn("x₂") { run("window.wrapStyle('vertical-align:sub;font-size:0.75em','下标')") }
                         Divider1()
                         EditBtn("字号") { showSize = true }
                         EditBtn("字色") { colorKind = "foreColor"; showColor = true }
                         EditBtn("高亮") { colorKind = "hiliteColor"; showColor = true }
-                        EditBtn("清格式") { cmd(EditAct("", "removeFormat")) }
+                        EditBtn("清格式") { run("window.applyCmd('removeFormat',null)") }
                     }
                     BarRow {
-                        EditBtn("正文") { cmd(EditAct("", "formatBlock", "p")) }
-                        EditBtn("H1") { cmd(EditAct("", "formatBlock", "h1")) }
-                        EditBtn("H2") { cmd(EditAct("", "formatBlock", "h2")) }
-                        EditBtn("H3") { cmd(EditAct("", "formatBlock", "h3")) }
-                        EditBtn("引用") { cmd(EditAct("", "formatBlock", "blockquote")) }
+                        EditBtn("正文") { run("window.setBlock('p')") }
+                        EditBtn("H1") { run("window.setBlock('h1')") }
+                        EditBtn("H2") { run("window.setBlock('h2')") }
+                        EditBtn("H3") { run("window.setBlock('h3')") }
+                        EditBtn("引用") { run("window.setBlock('blockquote')") }
                         Divider1()
-                        EditBtn("左") { cmd(EditAct("", "justifyLeft")) }
-                        EditBtn("居中") { cmd(EditAct("", "justifyCenter")) }
-                        EditBtn("右") { cmd(EditAct("", "justifyRight")) }
-                        EditBtn("两端") { cmd(EditAct("", "justifyFull")) }
+                        EditBtn("左") { run("window.alignBlocks('left')") }
+                        EditBtn("居中") { run("window.alignBlocks('center')") }
+                        EditBtn("右") { run("window.alignBlocks('right')") }
+                        EditBtn("两端") { run("window.alignBlocks('justify')") }
                         Divider1()
-                        EditBtn("• 列表") { cmd(EditAct("", "insertUnorderedList")) }
-                        EditBtn("1. 列表") { cmd(EditAct("", "insertOrderedList")) }
-                        EditBtn("←缩进") { cmd(EditAct("", "outdent")) }
-                        EditBtn("缩进→") { cmd(EditAct("", "indent")) }
+                        EditBtn("• 列表") { run("window.applyCmd('insertUnorderedList',null)") }
+                        EditBtn("1. 列表") { run("window.applyCmd('insertOrderedList',null)") }
+                        EditBtn("←缩进") { run("window.applyCmd('outdent',null)") }
+                        EditBtn("缩进→") { run("window.applyCmd('indent',null)") }
                     }
                     BarRow {
                         EditBtn("插入表格") { showTable = true }
@@ -489,7 +507,7 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                         Divider1()
                         EditBtn("插入日期") {
                             val d = java.text.SimpleDateFormat("yyyy年MM月dd日", java.util.Locale.CHINA).format(java.util.Date())
-                            run("window.applyCmd('insertText','$d')")
+                            run("window.insertDate('$d')")
                         }
                         EditBtn("全选") { run("window.applyCmd('selectAll',null)") }
                         EditBtn("复制") { run("window.applyCmd('copy',null)") }
@@ -541,7 +559,7 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                             }
                             webChromeClient = WebChromeClient()
                             addJavascriptInterface(
-                                DocBridge({ h -> pendingHtml = h }, { s -> statsText = s }),
+                                DocBridge({ h -> pendingHtml = h }, { s -> statsText = s }, { m -> toast = m }),
                                 "AndroidDoc"
                             )
                             tag = key
