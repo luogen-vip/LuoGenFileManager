@@ -113,15 +113,26 @@ internal object HtmlToDocx {
         var bold = false
         var italic = false
         var under = false
+        // 编辑器里我们自己套的 span 样式（字号/字色/高亮/上下标/艺术字的粗体）
+        var spColor = ""
+        var spSz = 0
+        var spHl = ""
+        var spVert = ""
+        var spBold = false
+        val spStack = ArrayList<Array<String>>()
 
         fun target(): StringBuilder = if (tbls.isNotEmpty() && tbls.last().inCell) tbls.last().cell else para
 
         fun appendText(t: String) {
             if (t.isBlank()) return
             val rPr = StringBuilder()
-            if (bold || heading > 0) rPr.append("<w:b/>")
+            if (bold || spBold || heading > 0) rPr.append("<w:b/>")
             if (italic) rPr.append("<w:i/>")
             if (under) rPr.append("<w:u w:val=\"single\"/>")
+            if (spColor.isNotEmpty()) rPr.append("<w:color w:val=\"").append(spColor).append("\"/>")
+            if (spSz > 0) rPr.append("<w:sz w:val=\"").append(spSz).append("\"/><w:szCs w:val=\"").append(spSz).append("\"/>")
+            if (spHl.isNotEmpty()) rPr.append("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"").append(spHl).append("\"/>")
+            if (spVert.isNotEmpty()) rPr.append("<w:vertAlign w:val=\"").append(spVert).append("\"/>")
             if (heading > 0) {
                 val sz = when (heading) { 1 -> 44; 2 -> 36; 3 -> 32; 4 -> 28; else -> 26 }
                 rPr.append("<w:sz w:val=\"").append(sz).append("\"/>")
@@ -215,6 +226,45 @@ internal object HtmlToDocx {
                         }
                     }
                 }
+                "span", "font" -> {
+                    if (!closing) {
+                        spStack.add(arrayOf(spColor, spSz.toString(), spHl, spVert, if (spBold) "1" else "", if (italic) "1" else ""))
+                        val st = Regex("style=\"([^\"]*)\"").find(tag)?.groupValues?.get(1) ?: ""
+                        for (d in st.split(';')) {
+                            val kv = d.split(':', limit = 2)
+                            if (kv.size < 2) continue
+                            val k = kv[0].trim().lowercase()
+                            val v = kv[1].trim()
+                            when (k) {
+                                "color" -> {
+                                    val hex = normHex(v)
+                                    if (hex.isNotEmpty()) spColor = hex
+                                }
+                                "background-color", "background" -> {
+                                    val hex = normHex(v)
+                                    if (hex.isNotEmpty()) spHl = hex
+                                }
+                                "font-size" -> {
+                                    val px = Regex("([0-9]+(?:\\.[0-9]+)?)px").find(v)?.groupValues?.get(1)?.toFloatOrNull()
+                                    if (px != null && px > 3f) spSz = (px * 2).toInt().coerceIn(8, 200)
+                                }
+                                "vertical-align" -> spVert = when {
+                                    v.contains("super") -> "superscript"
+                                    v.contains("sub") -> "subscript"
+                                    else -> ""
+                                }
+                                "font-weight" -> spBold = (v.toIntOrNull() ?: 400) >= 600 || v == "bold"
+                                "font-style" -> if (v == "italic") italic = true
+                            }
+                        }
+                    } else {
+                        val back = spStack.removeLastOrNull()
+                        if (back != null) {
+                            spColor = back[0]; spSz = back[1].toIntOrNull() ?: 0; spHl = back[2]; spVert = back[3]
+                            spBold = back[4] == "1"; italic = back[5] == "1" || italic
+                        }
+                    }
+                }
                 "b", "strong" -> bold = !closing
                 "i", "em" -> italic = !closing
                 "u" -> under = !closing
@@ -244,6 +294,34 @@ internal object HtmlToDocx {
         flushPara()
         while (tbls.isNotEmpty()) closeTable()
         return out.toString()
+    }
+
+    /** 把 #RRGGBB / rgb(r,g,b) / 常见颜色名 统一成 6 位十六进制；transparent 返回空 */
+    private fun normHex(v0: String): String {
+        val v = v0.trim().lowercase()
+        if (v.isEmpty() || v == "transparent" || v == "none" || v == "inherit") return ""
+        if (v.startsWith("#")) {
+            val h = v.substring(1)
+            return when (h.length) {
+                3 -> "" + h[0] + h[0] + h[1] + h[1] + h[2] + h[2]
+                6 -> h.uppercase()
+                8 -> h.substring(0, 6).uppercase()
+                else -> ""
+            }
+        }
+        val rgb = Regex("rgba?\\(([0-9]+)\\s*,\\s*([0-9]+)\\s*,\\s*([0-9]+)").find(v)
+        if (rgb != null) {
+            val r = rgb.groupValues[1].toIntOrNull()?.coerceIn(0, 255) ?: 0
+            val g = rgb.groupValues[2].toIntOrNull()?.coerceIn(0, 255) ?: 0
+            val b = rgb.groupValues[3].toIntOrNull()?.coerceIn(0, 255) ?: 0
+            return String.format("%02X%02X%02X", r, g, b)
+        }
+        val named = mapOf(
+            "black" to "000000", "white" to "FFFFFF", "red" to "FF0000", "green" to "008000",
+            "blue" to "0000FF", "yellow" to "FFFF00", "gray" to "808080", "orange" to "FFA500",
+            "purple" to "800080", "pink" to "FFC0CB", "brown" to "A52A2A", "cyan" to "00FFFF"
+        )
+        return named[v] ?: ""
     }
 
     private fun imageSize(b: ByteArray): Pair<Long, Long> {
