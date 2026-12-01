@@ -275,9 +275,39 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     // 只要在搜索（关键词或路径），列表就用一套独立的滚动位置；
     // 搜索框清空后回到分类列表那套位置，原来滑到哪就还在哪
     val listKey = if (query.isNotBlank()) "search:$cacheKey:list" else "$cacheKey:list"
-    // 用同一个滚动状态对象：点进文件、返回，位置完全不动（不靠"恢复"，没有偏差）
-    val listState: LazyListState = remember(listKey) { AppState.listStateOf(listKey) }
-    val gridState: LazyGridState = remember(listKey) { AppState.gridStateOf(listKey) }
+    // 位置在“建列表”的时候就摆好：拿上次离开时那一项算出序号，直接以它为起点创建，
+    // 这样返回的第一帧就在原位 —— 不需要“先出来再滚一下”，也就看不到别的图动。
+    fun flatIndexFor(key: String): Int {
+        val g = grouped
+        return if (g.isNotEmpty()) {
+            var i = 0
+            for (gg in g) {
+                i++
+                for (x in gg.list) {
+                    if (x.key == key) return i
+                    i++
+                }
+            }
+            -1
+        } else display.indexOfFirst { it.key == key }
+    }
+    val listState: LazyListState = remember(listKey) {
+        val a = AppState.anchorOf(listKey)
+        val idx = if (a != null && !a.grid) flatIndexFor(a.key) else -1
+        if (a != null && idx >= 0) androidx.compose.foundation.lazy.LazyListState(idx, a.offset)
+        else AppState.listStateOf(listKey)
+    }
+    val gridState: LazyGridState = remember(listKey) {
+        val a = AppState.anchorOf(listKey)
+        val idx = if (a != null && a.grid) flatIndexFor(a.key) else -1
+        if (a != null && idx >= 0) androidx.compose.foundation.lazy.grid.LazyGridState(idx, a.offset)
+        else AppState.gridStateOf(listKey)
+    }
+    // 建列表时缓存还没到位（极少数分类）时，才补一次安静跳转；正常情况下这里永远不会触发
+    val anchorAtCreation = remember(listKey) {
+        val a = AppState.anchorOf(listKey)
+        a != null && flatIndexFor(a.key) >= 0
+    }
     // 实时性：媒体库变化（改名/下载/删除）与安装/卸载应用都触发静默刷新
     DisposableEffect(cacheKey) {
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -336,13 +366,9 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         try { gridState.scrollToItem(0) } catch (_: Throwable) {}
     }
 
-    // ---- 进出位置归位：滚动时一直记着“第一眼看到的那一项”，返回按这一项精确找回 ----
-    // 不按序号找：日期分组标题会让序号错位，升序/降序的排布也不一样。
-    val anchorKey = listKey
+    // ---- 记录位置：滚动过程中一直记“第一眼看到的那一项”，下次进来以它为起点 ----
     val curDisplay by rememberUpdatedState(display)
     val curGrouped by rememberUpdatedState(grouped)
-    var restoring by remember(anchorKey) { mutableStateOf(AppState.anchorOf(anchorKey) != null) }
-
     fun flatNow(): List<FileItem?> {
         val g = curGrouped
         return if (g.isNotEmpty()) {
@@ -351,19 +377,15 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             b
         } else curDisplay
     }
-
     fun saveAnchor() {
-        if (restoring) return
         try {
             val idx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
             val off = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
             val k = flatNow().getOrNull(idx)?.key ?: return
-            AppState.keepAnchor(anchorKey, AppState.ListAnchor(k, off, gridMode))
+            AppState.keepAnchor(listKey, AppState.ListAnchor(k, off, gridMode))
         } catch (_: Throwable) {}
     }
-
-    // 滚动中持续登记，任何排序（升序/降序/改名/大小）都一样有效
-    LaunchedEffect(anchorKey, gridMode) {
+    LaunchedEffect(listKey, gridMode) {
         if (gridMode) {
             snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
                 .collect { saveAnchor() }
@@ -372,35 +394,18 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 .collect { saveAnchor() }
         }
     }
-    DisposableEffect(anchorKey) { onDispose { saveAnchor() } }
-
-    var anchorDone by remember(anchorKey) { mutableStateOf(false) }
-    LaunchedEffect(anchorKey, display.size, grouped.size, gridMode, loading) {
-        if (anchorDone) return@LaunchedEffect
-        if (loading || display.isEmpty()) return@LaunchedEffect
-        anchorDone = true
-        val a = AppState.anchorOf(anchorKey)
-        if (a == null || a.grid != gridMode) {
-            restoring = false
-            return@LaunchedEffect
-        }
-        // 只在“真的不在原位”时才跳一次，而且是在第一帧就跳到位，不做动画、不反复校正：
-        // 返回时画面应该是“就地停住”，看不到别的图动一下
-        val flat = flatNow()
-        val idx = flat.indexOfFirst { it?.key == a.key }
-        if (idx < 0) {
-            restoring = false
-            return@LaunchedEffect
-        }
-        val curIdx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
-        val curOff = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
-        val already = flat.getOrNull(curIdx)?.key == a.key && curOff == a.offset
-        if (!already) {
-            try {
-                if (gridMode) gridState.scrollToItem(idx, a.offset) else listState.scrollToItem(idx, a.offset)
-            } catch (_: Throwable) {}
-        }
-        restoring = false
+    DisposableEffect(listKey) { onDispose { saveAnchor() } }
+    var lateFix by remember(listKey) { mutableStateOf(!anchorAtCreation && AppState.anchorOf(listKey) != null) }
+    LaunchedEffect(listKey, display.size, grouped.size) {
+        if (!lateFix || display.isEmpty()) return@LaunchedEffect
+        lateFix = false
+        val a = AppState.anchorOf(listKey) ?: return@LaunchedEffect
+        if (a.grid != gridMode) return@LaunchedEffect
+        val idx = flatIndexFor(a.key)
+        if (idx < 0) return@LaunchedEffect
+        try {
+            if (gridMode) gridState.scrollToItem(idx, a.offset) else listState.scrollToItem(idx, a.offset)
+        } catch (_: Throwable) {}
     }
 
     Scaffold(
