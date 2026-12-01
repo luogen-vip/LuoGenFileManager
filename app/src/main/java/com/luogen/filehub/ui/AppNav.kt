@@ -4,7 +4,10 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import com.luogen.filehub.data.FileRepo
 import com.luogen.filehub.data.Prefs
 import com.luogen.filehub.model.Cat
@@ -23,7 +26,22 @@ fun AppNav(ctx: Context, nav: NavStack) {
 
     BackHandler(enabled = nav.stack.size > 1) { nav.pop() }
 
-    when (val s = nav.current) {
+    // 看图片时，把下面的列表“留在原地继续存在”，查看页盖在它上面。
+    // 这样返回时列表根本没有被销毁再重建，也就不会重新排一次、位置纹丝不动。
+    val cur = nav.current
+    val under = nav.stack.getOrNull(nav.stack.size - 2)
+    val imgOverlay = if (cur is Screen.ImageView && under != null) cur else null
+    Box(Modifier.fillMaxSize()) {
+        ScreenBody(ctx, nav, repo, if (imgOverlay != null) under!! else cur)
+        if (imgOverlay != null) {
+            ImageViewerScreen(nav, imgOverlay.paths, imgOverlay.start, imgOverlay.scope)
+        }
+    }
+}
+
+@Composable
+private fun ScreenBody(ctx: Context, nav: NavStack, repo: FileRepo, s: Screen) {
+    when (s) {
         is Screen.Home -> HomeScreen(ctx, nav, repo)
 
         is Screen.CatList -> when (s.cat) {
