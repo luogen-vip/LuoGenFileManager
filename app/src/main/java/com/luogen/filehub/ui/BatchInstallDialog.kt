@@ -163,6 +163,19 @@ fun BatchInstallDialog(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        InstallCenter.stage.ifBlank { "正在准备…" },
+                        fontSize = 12.sp, color = Color(0xFF2563EB)
+                    )
+                    if (!InstallCenter.message.isNullOrBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            InstallCenter.message!!,
+                            fontSize = 11.sp, color = Color(0xFF6B778C),
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     val total = InstallCenter.total.coerceAtLeast(1)
                     LinearProgressIndicator(
