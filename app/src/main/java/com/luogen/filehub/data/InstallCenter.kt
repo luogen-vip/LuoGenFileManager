@@ -48,6 +48,12 @@ object InstallCenter {
     var message by mutableStateOf<String?>(null)
         private set
 
+    /** 诊断行：无障碍此刻到底看到了什么页面（给用户截图看，也方便定位问题） */
+    var debugLine by mutableStateOf("")
+        private set
+    fun setDebug(v: String) { debugLine = v }
+    fun clearDebug() { debugLine = "" }
+
     /** 装完了，正在点「完成」收尾：这期间无障碍只点关闭类按钮 */
     var closing by mutableStateOf(false)
         private set
