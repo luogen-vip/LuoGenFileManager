@@ -18,6 +18,8 @@ object InstallCenter {
     data class Job(val path: String, val label: String) {
         /** 这一个包是否已经试过「Session 通道」（备案页点不动之后换的第二次机会） */
         var sessionTried: Boolean = false
+        /** 已经自动重试过一次（同一个包最多重试一次，免得无限循环） */
+        var retried: Boolean = false
     }
 
     data class Result(
@@ -160,15 +162,11 @@ object InstallCenter {
                     val pkg = if (ctx != null) try { pkgOf(ctx, job.path) } catch (_: Throwable) { null } else null
                     val already = ctx != null && pkg != null && isInstalled(ctx, pkg) &&
                         (!beforeInstalled || updateTimeOf(ctx, pkg) > beforeUpdate)
-                    if (!already) {
-                        // 只有「确实什么都没发生」才放弃，不再因为界面安静两秒就冤枉
-                        if (!uiSeen && el > 12_000) {
-                            stage = "界面一直没出来，换下一个"
-                            fail("等 12 秒系统安装界面都没出来（被系统拦掉或 intent 被吞了）", cancelled = true)
-                        } else if (uiSeen && !isInstallerVisibleNow() && now - lastUiAt > 3500) {
-                            stage = "安装界面被关掉，换下一个"
-                            fail("系统安装界面被关掉了（你取消了，或被系统清理）", cancelled = true)
-                        }
+                    // 只要能拿到任何系统窗口（检测页、转圈页、确认页）就不算它没了。
+                    // 不再因为「界面看着没了」判取消——「正在检测」那种页包名千奇百怪，误杀太狠。
+                    if (!already && el > 25_000) {
+                        stage = "等太久了，重试这一个"
+                        fail("等了 25 秒系统还没装完（一直停在检测/转圈页）")
                     }
                 }
                 try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
@@ -234,7 +232,7 @@ object InstallCenter {
     private fun launchWhenClear(ctx: Context, job: Job, pkg: String?, attempt: Int, token: Int) {
         if (!running || cur !== job || token != launchToken) return
         val visible = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
-        if (visible && attempt < 8) {
+        if (visible && attempt < 5) {
             try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
             main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1, token) }, 300)
             return
@@ -257,7 +255,7 @@ object InstallCenter {
         }
         launchedAt = System.currentTimeMillis()
         if (pkg != null) startPoll(pkg, job)
-        scheduleTimeout(if (job.sessionTried) 70_000L else if (auto) 45_000L else 180_000L)
+        scheduleTimeout(if (job.sessionTried) 70_000L else if (auto) 30_000L else 180_000L)
         stage = "正在安装，请稍等…"
     }
 
@@ -290,6 +288,14 @@ object InstallCenter {
         }
         try { UninstallService.instance?.backOut(2) } catch (_: Throwable) {}
         fail("卡在「$brief」：这页连手指都点不动，是系统在拦（未备案/安全审核），不是我们能代点的")
+    }
+
+    /** 用户自己点「跳过这个」：立刻记取消并下一个，不用等超时 */
+    fun skipCurrent() {
+        if (!running) return
+        if (cur == null) return
+        try { UninstallService.instance?.backOut(1) } catch (_: Throwable) {}
+        fail("你跳过了这一个", cancelled = true)
     }
 
     /** Session 通道把确认页交出来了：界面马上要出现，重置计时 */
@@ -416,6 +422,24 @@ object InstallCenter {
     private fun fail(reason: String, cancelled: Boolean = false) {
         if (!running) return
         val job = cur
+        // 不是你自己取消的，就先悄悄把同一个包再拉一次，别急着记失败/跳下一个
+        if (job != null && !cancelled && !job.retried) {
+            job.retried = true
+            cancelTimeout()
+            stopPoll()
+            message = "…${job.label}：$reason，正在重试这一次"
+            stage = "没等到结果，重试中…"
+            try { UninstallService.instance?.backOut(2) } catch (_: Throwable) {}
+            main.postDelayed({
+                if (!running) return@postDelayed
+                cur = null
+                closing = false
+                queue.add(0, job)
+                nextAt = 0L
+                try { next() } catch (_: Throwable) {}
+            }, 1200)
+            return
+        }
         message = if (cancelled) "— 已取消 ${job?.label ?: ""}" else "✕ ${job?.label ?: ""}：$reason"
         stage = if (cancelled) "已取消，准备下一个" else "安装失败，准备下一个"
         if (job != null) {

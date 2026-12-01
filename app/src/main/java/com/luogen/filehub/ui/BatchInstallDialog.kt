@@ -2,6 +2,7 @@ package com.luogen.filehub.ui
 
 import android.provider.Settings
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -187,6 +188,14 @@ fun BatchInstallDialog(
                         "已完成 ${InstallCenter.doneCount} / ${InstallCenter.total}",
                         fontSize = 12.sp, color = Color(0xFF6B778C)
                     )
+                    Spacer(Modifier.height(8.dp))
+                    if (InstallCenter.currentLabel.isNotEmpty()) {
+                        Text(
+                            "卡住不动？可以跳过这一个",
+                            fontSize = 11.sp, color = Color(0xFF2563EB),
+                            modifier = Modifier.clickable { InstallCenter.skipCurrent() }
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     Text(
                         if (InstallCenter.auto) "正在自动点系统安装界面，请不要锁屏；装完的「完成」也会帮你点掉。"
