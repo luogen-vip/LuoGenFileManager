@@ -59,7 +59,8 @@ fun RenameDialog(
                     label = { Text("文件名（含扩展名）") },
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (extChanged) {
+                // 勾过“以后不再提示”就真的不再显示（之前只存了设置、显示时没判断，所以一直提醒）
+                if (extChanged && !Prefs.extWarnMuted()) {
                     Spacer(Modifier.height(10.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = muteWarn, onCheckedChange = { muteWarn = it })
@@ -75,7 +76,7 @@ fun RenameDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                if (muteWarn != Prefs.extWarnMuted() && muteWarn) Prefs.muteExtWarn()
+                if (muteWarn) Prefs.muteExtWarn()
                 onConfirm(value.text)
             }) { Text("确定") }
         },
