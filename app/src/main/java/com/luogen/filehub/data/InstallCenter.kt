@@ -16,8 +16,8 @@ import androidx.compose.runtime.setValue
 object InstallCenter {
 
     data class Job(val path: String, val label: String) {
-        /** 这一个包是否已经试过「Session 通道」（备案页点不动之后换的第二次机会） */
-        var sessionTried: Boolean = false
+        /** 0=直接进系统安装器(ACTION_INSTALL_PACKAGE) 1=Session 通道 2=打开安装包(ACTION_VIEW) */
+        var channel: Int = 0
         /** 已经自动重试过一次（同一个包最多重试一次，免得无限循环） */
         var retried: Boolean = false
         /** 「点不动」出现过几次（第一次只换通道，不当失败） */
@@ -158,7 +158,7 @@ object InstallCenter {
                         uiSeen = true
                     }
                 }
-                if (job != null && !closing && !job.sessionTried) {
+                if (job != null && !closing && job.channel != 1) {
                     val el = now - launchedAt
                     val ctx = appCtx
                     val pkg = if (ctx != null) try { pkgOf(ctx, job.path) } catch (_: Throwable) { null } else null
@@ -201,7 +201,11 @@ object InstallCenter {
         launchToken++
         currentLabel = job.label
         closing = false
-        stage = if (job.sessionTried) "换通道重试：正在交给系统安装器…" else "正在拉起系统安装界面…"
+        stage = when (job.channel) {
+            1 -> "换通道重试（Session）：正在交给系统安装器…"
+            2 -> "换通道重试（打开安装包）：正在拉起安装界面…"
+            else -> "正在拉起系统安装界面…"
+        }
         val pkg = pkgOf(ctx, job.path)
         beforeInstalled = pkg != null && isInstalled(ctx, pkg)
         beforeUpdate = if (beforeInstalled && pkg != null) updateTimeOf(ctx, pkg) else 0L
@@ -239,16 +243,19 @@ object InstallCenter {
             main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1, token) }, 300)
             return
         }
-        // 第一次走常规打开方式；如果在「未备案」那种页面卡死过，就换 Session 通道再来
+        // 三条路依次兜底：直接进系统安装器 → Session → 打开安装包
         var launched = false
-        if (job.sessionTried) {
-            val why = SessionInstaller.install(ctx, job.path, pkg)
-            launched = why == null
-            if (!launched) {
-                message = why
-                launched = try { FileOps.installApk(ctx, job.path) } catch (_: Throwable) { false }
+        when (job.channel) {
+            0 -> launched = try { FileOps.installApkViaInstaller(ctx, job.path) } catch (_: Throwable) { false }
+            1 -> {
+                val why = SessionInstaller.install(ctx, job.path, pkg)
+                launched = why == null
+                if (!launched) message = why
             }
-        } else {
+            else -> launched = try { FileOps.installApk(ctx, job.path) } catch (_: Throwable) { false }
+        }
+        if (!launched && job.channel == 0) {
+            // 这个 ROM 不认 ACTION_INSTALL_PACKAGE，直接上打开安装包那条经典路
             launched = try { FileOps.installApk(ctx, job.path) } catch (_: Throwable) { false }
         }
         if (!launched) {
@@ -257,7 +264,7 @@ object InstallCenter {
         }
         launchedAt = System.currentTimeMillis()
         if (pkg != null) startPoll(pkg, job)
-        scheduleTimeout(if (job.sessionTried) 70_000L else if (auto) 30_000L else 180_000L)
+        scheduleTimeout(if (job.channel == 1) 70_000L else if (auto) 30_000L else 180_000L)
         stage = "正在安装，请稍等…"
     }
 
@@ -272,13 +279,13 @@ object InstallCenter {
     fun noteStuck(text: String) {
         if (!running || closing) return
         val job = cur ?: return
-        val brief = text.take(22)
+        val brief = text.take(20)
         job.stuckCount++
-        if (job.stuckCount == 1 && !job.sessionTried) {
-            // 第一次：换一条通道再试。注意不按返回键——按返回键等于替用户取消安装
-            job.sessionTried = true
-            message = "「$brief」这页点不动，换一条通道再试一次"
-            stage = "换通道重试…"
+        if (job.channel < 2) {
+            // 逐级换通道：直接进安装器 → Session → 打开安装包。不按返回键，避免替用户取消
+            job.channel++
+            message = "「$brief」这页点不动，换第 ${job.channel + 1} 种安装方式再试"
+            stage = "换安装方式重试…"
             main.postDelayed({
                 if (!running) return@postDelayed
                 cur = null
@@ -286,10 +293,10 @@ object InstallCenter {
                 queue.add(0, job)
                 nextAt = 0L
                 try { next() } catch (_: Throwable) {}
-            }, 1500)
+            }, 1400)
             return
         }
-        fail("卡在「$brief」：这一页怎么点都没反应（系统把它保护起来了）")
+        fail("卡在「$brief」：三种安装方式都被系统这一页挡住，这页连手指都点不动。建议到 设置 → 安全 → 应用安装 里关掉「外部来源应用检查 / 应用备案校验」再试")
     }
 
     /** 用户自己点「跳过这个」：立刻记取消并下一个，不用等超时 */

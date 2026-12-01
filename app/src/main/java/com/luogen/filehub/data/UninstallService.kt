@@ -306,6 +306,12 @@ class UninstallService : AccessibilityService() {
         return hit
     }
 
+    /** 合规拦截页：未备案 / 境外应用 / 开发者验证。这类页在文件打开链路上必然出现，点也点不动 */
+    private val complianceWords = listOf(
+        "备案", "ICP", "境外", "未上架", "不在应用市场", "开发者验证",
+        "无法验证开发者", "未完成上架", "未通过应用市场审核"
+    )
+
     /** 系统正在干活的说法：这些页面上什么都不用点，等着就行 */
     private val progressingWords = listOf(
         "正在检测", "正在检查", "检测中", "检查中", "正在校验", "校验中", "正在验证", "验证中",
@@ -428,6 +434,22 @@ class UninstallService : AccessibilityService() {
 
         // 不是标准安装器的包（比如荣耀系统管家）：页面里必须真有「安装」，否则不碰
         if (!strict && !all.contains("安装")) return
+
+        // ⓪ 合规拦截页（未备案 / 境外应用）：先试一次「继续 / 知道了」，点不动就立刻换路
+        if (!progressing && complianceWords.any { all.contains(it) }) {
+            val hit = pickInstallBtn(root, all) ?: pickFinishBtn(root)
+            if (hit != null && clickTries < 2 && instSigTicks < 3) {
+                installAt = now
+                clickTries++
+                clickNode(hit)
+                return
+            }
+            if (instSigTicks >= 4) {
+                instSigTicks = 0
+                InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(30) ?: "未备案提示")
+                return
+            }
+        }
 
         // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用。
         //    点完必须等页面刷新：以前 150ms 一轮，勾上又被自己点掉，来回跳。
