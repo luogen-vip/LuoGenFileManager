@@ -20,6 +20,8 @@ object InstallCenter {
         var sessionTried: Boolean = false
         /** 已经自动重试过一次（同一个包最多重试一次，免得无限循环） */
         var retried: Boolean = false
+        /** 「点不动」出现过几次（第一次只换通道，不当失败） */
+        var stuckCount: Int = 0
     }
 
     data class Result(
@@ -271,11 +273,12 @@ object InstallCenter {
         if (!running || closing) return
         val job = cur ?: return
         val brief = text.take(22)
-        if (!job.sessionTried) {
-            // 手指都点不动的拦截页：别在这页耗，退出去换 Session 通道再来一次
+        job.stuckCount++
+        if (job.stuckCount == 1 && !job.sessionTried) {
+            // 第一次：换一条通道再试。注意不按返回键——按返回键等于替用户取消安装
             job.sessionTried = true
-            message = "卡在「$brief」，正在换一条安装通道重试…"
-            try { UninstallService.instance?.backOut(2) } catch (_: Throwable) {}
+            message = "「$brief」这页点不动，换一条通道再试一次"
+            stage = "换通道重试…"
             main.postDelayed({
                 if (!running) return@postDelayed
                 cur = null
@@ -283,11 +286,10 @@ object InstallCenter {
                 queue.add(0, job)
                 nextAt = 0L
                 try { next() } catch (_: Throwable) {}
-            }, 800)
+            }, 1500)
             return
         }
-        try { UninstallService.instance?.backOut(2) } catch (_: Throwable) {}
-        fail("卡在「$brief」：这页连手指都点不动，是系统在拦（未备案/安全审核），不是我们能代点的")
+        fail("卡在「$brief」：这一页怎么点都没反应（系统把它保护起来了）")
     }
 
     /** 用户自己点「跳过这个」：立刻记取消并下一个，不用等超时 */
