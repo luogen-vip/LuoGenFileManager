@@ -475,6 +475,8 @@ sealed class Screen {
     data class TextView(val path: String) : Screen()
     // 本地网页：用内置 WebView 真渲染（可切源码、可外部浏览器打开、可分享）
     data class WebView(val path: String) : Screen()
+    // 文档：docx/xlsx/pptx/odt/rtf/doc 还原排版后用 WebView 渲染，可富文本编辑另存
+    data class DocView(val path: String) : Screen()
     data class PdfView(val path: String) : Screen()
     data class ArchiveView(val path: String) : Screen()
     data class GlobalSearch(val query: String) : Screen()
@@ -497,6 +499,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.ExternalVideo -> "extvideo|" + enc(uri) + "|" + enc(name)
     is Screen.TextView -> "text|" + enc(path)
     is Screen.WebView -> "web|" + enc(path)
+    is Screen.DocView -> "doc|" + enc(path)
     is Screen.PdfView -> "pdf|" + enc(path)
     is Screen.ArchiveView -> "archive|" + enc(path)
     is Screen.GlobalSearch -> "search|" + enc(query)
@@ -542,6 +545,7 @@ private fun routeToScreen(route: String): Screen? {
         }
         "text" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.TextView(it.absolutePath) }
         "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.WebView(it.absolutePath) }
+        "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
         "pdf" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.PdfView(it.absolutePath) }
         "archive" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.ArchiveView(it.absolutePath) }
         "search" -> path(1)?.let { Screen.GlobalSearch(it) }
@@ -602,7 +606,12 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         com.luogen.filehub.model.Cat.ARCHIVE -> nav.push(Screen.ArchiveView(item.path))
         else -> {
             val ext = item.ext
-            // Office 文档：抽出文字用内置查看器打开，不再甩给系统弹选择框
+            // Office/文档：还原排版后用内置浏览器内核渲染（标题、表格、图片、幻灯片版式都在）
+            if (com.luogen.filehub.data.DocHtml.supports(item.name)) {
+                nav.push(Screen.DocView(item.path))
+                return
+            }
+            // 其余可抽文字的文档：给纯文本查看
             if (com.luogen.filehub.data.OfficeText.supports(item.name)) {
                 val txt = com.luogen.filehub.data.OfficeText.cacheText(ctx, file)
                 if (txt != null) {
