@@ -49,6 +49,7 @@ import com.luogen.filehub.model.nameNoExt
 import com.luogen.filehub.model.toDayTitle
 import com.luogen.filehub.model.toFullTime
 import com.luogen.filehub.model.toSizeText
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -335,51 +336,73 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         try { gridState.scrollToItem(0) } catch (_: Throwable) {}
     }
 
-    // ---- 进出位置归位：记住“第一眼看到的那一项”，回来按这一项找回，不按序号找回 ----
-    // （列表里有日期分组标题、有新文件插进来，序号会变，按序号还原就会“往下/往上挪一点”）
+    // ---- 进出位置归位：滚动时一直记着“第一眼看到的那一项”，返回按这一项精确找回 ----
+    // 不按序号找：日期分组标题会让序号错位，升序/降序的排布也不一样。
     val anchorKey = listKey
     val curDisplay by rememberUpdatedState(display)
     val curGrouped by rememberUpdatedState(grouped)
-    DisposableEffect(anchorKey, gridMode) {
-        onDispose {
-            try {
-                val idx: Int
-                val off: Int
-                if (gridMode) {
-                    idx = gridState.firstVisibleItemIndex
-                    off = gridState.firstVisibleItemScrollOffset
-                } else {
-                    idx = listState.firstVisibleItemIndex
-                    off = listState.firstVisibleItemScrollOffset
-                }
-                val flat: List<FileItem?> = if (curGrouped.isNotEmpty()) {
-                    val b = ArrayList<FileItem?>()
-                    curGrouped.forEach { g -> b.add(null); b.addAll(g.list) }
-                    b
-                } else curDisplay
-                val k = flat.getOrNull(idx)?.key
-                if (k != null) AppState.keepAnchor(anchorKey, AppState.ListAnchor(k, off, gridMode))
-            } catch (_: Throwable) {}
+    var restoring by remember(anchorKey) { mutableStateOf(AppState.anchorOf(anchorKey) != null) }
+
+    fun flatNow(): List<FileItem?> {
+        val g = curGrouped
+        return if (g.isNotEmpty()) {
+            val b = ArrayList<FileItem?>(g.sumOf { it.list.size } + g.size)
+            g.forEach { gg -> b.add(null); b.addAll(gg.list) }
+            b
+        } else curDisplay
+    }
+
+    fun saveAnchor() {
+        if (restoring) return
+        try {
+            val idx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+            val off = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
+            val k = flatNow().getOrNull(idx)?.key ?: return
+            AppState.keepAnchor(anchorKey, AppState.ListAnchor(k, off, gridMode))
+        } catch (_: Throwable) {}
+    }
+
+    // 滚动中持续登记，任何排序（升序/降序/改名/大小）都一样有效
+    LaunchedEffect(anchorKey, gridMode) {
+        if (gridMode) {
+            snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+                .collect { saveAnchor() }
+        } else {
+            snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+                .collect { saveAnchor() }
         }
     }
+    DisposableEffect(anchorKey) { onDispose { saveAnchor() } }
+
     var anchorDone by remember(anchorKey) { mutableStateOf(false) }
     LaunchedEffect(anchorKey, display.size, grouped.size, gridMode, loading) {
         if (anchorDone) return@LaunchedEffect
         if (loading || display.isEmpty()) return@LaunchedEffect
         anchorDone = true
-        val a = AppState.anchorOf(anchorKey) ?: return@LaunchedEffect
-        if (a.grid != gridMode) return@LaunchedEffect
-        val flat: List<FileItem?> = if (grouped.isNotEmpty()) {
-            val b = ArrayList<FileItem?>()
-            grouped.forEach { g -> b.add(null); b.addAll(g.list) }
-            b
-        } else display
-        val idx = flat.indexOfFirst { it?.key == a.key }
-        if (idx < 0) return@LaunchedEffect
-        try {
-            if (gridMode) gridState.scrollToItem(idx, a.offset) else listState.scrollToItem(idx, a.offset)
-        } catch (_: Throwable) {}
+        val a = AppState.anchorOf(anchorKey)
+        if (a == null || a.grid != gridMode) {
+            restoring = false
+            return@LaunchedEffect
+        }
+        // 数据来得晚会让第一帧位置被挤动，所以校 3 次，直到第一项确实是它
+        for (attempt in 1..3) {
+            val flat = flatNow()
+            val idx = flat.indexOfFirst { it?.key == a.key }
+            if (idx < 0) {
+                restoring = false
+                return@LaunchedEffect
+            }
+            try {
+                if (gridMode) gridState.scrollToItem(idx, a.offset) else listState.scrollToItem(idx, a.offset)
+            } catch (_: Throwable) {}
+            withFrameNanos {}
+            delay(70)
+            val curIdx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+            if (flatNow().getOrNull(curIdx)?.key == a.key) break
+        }
+        restoring = false
     }
+
     Scaffold(
         containerColor = BgDeep,
         floatingActionButton = {

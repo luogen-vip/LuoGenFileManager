@@ -244,32 +244,48 @@ fun BrowseScreen(
         }
     }
 
-    // ---- 进出位置归位：记住“第一眼看到的那一项”，回来按项找回 ----
+    // ---- 进出位置归位：滚动时持续记“第一眼看到的那一项”，返回按项找回 ----
     val curDisplay by rememberUpdatedState(display)
-    val curRootCount by rememberUpdatedState(if (current.absolutePath == rootPath) volumes.count { it.removable } else 0)
-    DisposableEffect(scrollKey) {
-        onDispose {
-            try {
-                val idx = listState.firstVisibleItemIndex
-                val off = listState.firstVisibleItemScrollOffset
-                val head = curRootCount
-                val k = if (idx < head) null else curDisplay.getOrNull(idx - head)?.key
-                if (k != null) AppState.keepAnchor(scrollKey, AppState.ListAnchor(k, off, false))
-            } catch (_: Throwable) {}
-        }
+    var restoring by remember(scrollKey) { mutableStateOf(AppState.anchorOf(scrollKey) != null) }
+    fun headCount() = if (current.absolutePath == rootPath) volumes.count { it.removable } else 0
+    fun saveAnchorNow() {
+        if (restoring) return
+        try {
+            val idx = listState.firstVisibleItemIndex
+            val off = listState.firstVisibleItemScrollOffset
+            val k = curDisplay.getOrNull(idx - headCount())?.key ?: return
+            AppState.keepAnchor(scrollKey, AppState.ListAnchor(k, off, false))
+        } catch (_: Throwable) {}
     }
+    LaunchedEffect(scrollKey) {
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .collect { saveAnchorNow() }
+    }
+    DisposableEffect(scrollKey) { onDispose { saveAnchorNow() } }
     var anchorDone by remember(scrollKey) { mutableStateOf(false) }
     LaunchedEffect(scrollKey, display.size, loading, loadedPath) {
         if (anchorDone) return@LaunchedEffect
         if (loading || display.isEmpty()) return@LaunchedEffect
         anchorDone = true
-        val a = AppState.anchorOf(scrollKey) ?: return@LaunchedEffect
-        val head = if (current.absolutePath == rootPath) volumes.count { it.removable } else 0
-        val idx = display.indexOfFirst { it.key == a.key }
-        if (idx < 0) return@LaunchedEffect
-        try { listState.scrollToItem(idx + head, a.offset) } catch (_: Throwable) {}
+        val a = AppState.anchorOf(scrollKey)
+        if (a == null) {
+            restoring = false
+            return@LaunchedEffect
+        }
+        for (attempt in 1..3) {
+            val idx = curDisplay.indexOfFirst { it.key == a.key }
+            if (idx < 0) {
+                restoring = false
+                return@LaunchedEffect
+            }
+            try { listState.scrollToItem(idx + headCount(), a.offset) } catch (_: Throwable) {}
+            withFrameNanos {}
+            delay(70)
+            val curIdx = listState.firstVisibleItemIndex
+            if (curDisplay.getOrNull(curIdx - headCount())?.key == a.key) break
+        }
+        restoring = false
     }
-
     val selItems = remember(selected, display) { display.filter { selected.contains(it.key) } }
 
     fun runOp(title: String, block: suspend (p: (Float, String) -> Unit) -> String) {
