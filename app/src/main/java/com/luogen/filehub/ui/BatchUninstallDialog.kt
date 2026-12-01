@@ -145,7 +145,8 @@ fun BatchUninstallDialog(
                 Step.RUN -> Column {
                     Text(
                         if (UninstallCenter.currentLabel.isNotEmpty())
-                            "正在卸载 ${(UninstallCenter.doneCount + 1).coerceAtMost(UninstallCenter.total.coerceAtLeast(1))}/${UninstallCenter.total}：${UninstallCenter.currentLabel}"
+                            "正在卸载 ${(UninstallCenter.doneCount + 1).coerceAtMost(UninstallCenter.total.coerceAtLeast(1))}/${UninstallCenter.total}：${UninstallCenter.currentLabel}" +
+                                if (UninstallCenter.retrying) "（第一次没成功，正在重试）" else ""
                         else "正在卸载…",
                         fontSize = 13.sp,
                         maxLines = 2,
