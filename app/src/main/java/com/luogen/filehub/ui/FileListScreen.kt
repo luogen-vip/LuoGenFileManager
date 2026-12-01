@@ -1413,6 +1413,8 @@ private fun infoRows(item: FileItem): List<Pair<String, String>> {
         if (item.versionName.isNotEmpty()) rows.add("版本" to item.versionName)
         rows.add("大小" to item.size.toSizeText())
         rows.add("类型" to "已安装应用（Android App）")
+        if (item.installTime > 0) rows.add("安装时间" to item.installTime.toFullTime())
+        if (item.updateTime > 0 && item.updateTime != item.installTime) rows.add("最近更新" to item.updateTime.toFullTime())
         if (item.extra.isNotEmpty()) rows.add("来源" to item.extra)
         if (item.path.isNotEmpty()) rows.add("安装包路径" to item.path)
         return rows

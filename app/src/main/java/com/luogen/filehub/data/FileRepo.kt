@@ -256,22 +256,39 @@ class FileRepo(private val ctx: Context) {
             val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
             for (ai in apps) {
                 val label = pm.getApplicationLabel(ai).toString()
-                val version = try {
-                    pm.getPackageInfo(ai.packageName, 0).versionName ?: ""
-                } catch (_: Exception) { "" }
+                var version = ""
+                var installedAt = 0L
+                var updatedAt = 0L
+                try {
+                    val pi = pm.getPackageInfo(ai.packageName, 0)
+                    version = pi.versionName ?: ""
+                    installedAt = pi.firstInstallTime
+                    updatedAt = pi.lastUpdateTime
+                } catch (_: Exception) {}
                 val src = ai.publicSourceDir ?: ai.sourceDir ?: ""
                 list.add(
                     FileItem(
-                        path = src, name = ai.packageName, size = File(src).length(), modified = 0L,
+                        path = src, name = ai.packageName, size = apkSizeOf(src),
+                        // 按时间排序就用“首次安装时间”：降序=最新装的在最上面，升序=最早装的在最上面
+                        modified = installedAt,
                         id = ai.packageName, label = label, packageName = ai.packageName,
                         versionName = version,
-                        extra = if (ai.flags and ApplicationInfo.FLAG_SYSTEM != 0) "系统应用" else "第三方应用"
+                        extra = if (ai.flags and ApplicationInfo.FLAG_SYSTEM != 0) "系统应用" else "第三方应用",
+                        installTime = installedAt,
+                        updateTime = updatedAt
                     )
                 )
             }
         } catch (_: Exception) {
         }
         return list.sortedBy { it.label.lowercase() }
+    }
+
+    private fun apkSizeOf(path: String): Long {
+        if (path.isEmpty()) return 0L
+        val f = File(path)
+        val direct = try { if (f.exists()) f.length() else 0L } catch (_: Throwable) { 0L }
+        return direct
     }
 
     fun apkInfo(path: String): FileItem {
@@ -438,9 +455,9 @@ object Sorter {
     fun sort(items: List<FileItem>, mode: SortMode, asc: Boolean, dirsFirst: Boolean = false): List<FileItem> {
         val base = items.sortedWith(
             when (mode) {
-                SortMode.TIME -> compareBy { it.modified }
+                SortMode.TIME -> compareBy<FileItem> { it.modified }.thenBy { it.label.ifEmpty { it.name }.lowercase() }
                 SortMode.SIZE -> compareBy { it.size }
-                SortMode.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name.ifEmpty { it.label } }
+                SortMode.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.label.ifEmpty { it.name } }
             }
         ).let { if (asc) it else it.reversed() }
         return if (dirsFirst) base.sortedByDescending { it.isDir } else base
