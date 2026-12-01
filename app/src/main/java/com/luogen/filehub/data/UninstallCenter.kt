@@ -441,7 +441,7 @@ object UninstallCenter {
             // 结果页（完成/下一步）顺手点掉：不挡路就更快，挡路时也能被清掉
             dismissMode = true
             main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 120)
-            main.postDelayed({ verifyRemoved(pkg, name, 2) }, 200)
+            main.postDelayed({ verifyRemoved(pkg, name, 2) }, 140)
             return
         }
         // 用户自己顺手在别处卸掉了其中一个，从队列里剔掉就行
@@ -461,7 +461,7 @@ object UninstallCenter {
         val ctx = appCtx
         val still = ctx != null && isInstalled(ctx, pkg)
         if (still && left > 0) {
-            main.postDelayed({ verifyRemoved(pkg, name, left - 1) }, 400)
+            main.postDelayed({ verifyRemoved(pkg, name, left - 1) }, 320)
             return
         }
         if (still) {
@@ -481,9 +481,12 @@ object UninstallCenter {
         } else {
             finishOne(Result(name, pkg, true))
         }
+        // 点掉结果页的同时就把下一个发出去，不等它动画演完
+        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 40)
+        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 180)
         main.postDelayed({
             if (running) next()
-        }, 260)
+        }, 120)
     }
 
     private fun next() {
@@ -511,20 +514,16 @@ object UninstallCenter {
     }
 
     /**
-     * Android 10 以后，“看不见的界面”是没资格再拉起系统界面的：
-     * 上一个卸载弹窗还盖在上面、我们的界面没焦点时直接 startActivity，会被系统默默吃掉，
-     * 表现就是“这个应用压根没弹出来”。所以这里等焦点回来再发，最多等 1.2 秒兜底。
+     * 以前这里要等「我们的界面重新拿到焦点」才敢发下一个，焦点被上一个结果页占着时
+     * 每个应用都要白等 1.2 秒——这就是「下一个弹得慢」的主凶。
+     *
+     * 其实我们的界面一直在前台栈里（只是焦点被系统弹窗拿走），这种状态下 startActivity 是被允许的。
+     * 所以现在直接发；万一这一次被系统吃掉，scheduleSeenCheck 会在 1.2 秒内补发，
+     * 补发比干等快得多。
      */
     private fun tryLaunch() {
         val job = pendingLaunch ?: return
         if (!running || currentPkg != job.pkg) return
-        val act = activityRef?.get()
-        if (act != null && !act.hasWindowFocus()) {
-            main.postDelayed({
-                if (pendingLaunch === job && running) forceLaunch(job)
-            }, 1200)
-            return
-        }
         forceLaunch(job)
     }
 
@@ -541,7 +540,7 @@ object UninstallCenter {
         main.postDelayed({
             if (!running || currentPkg != job.pkg) return@postDelayed
             if (dialogSeen) return@postDelayed
-            if (retries >= 2) {
+            if (retries >= 3) {
                 // 连弹三次都没出来：基本就是系统拦了，别干等到超时
                 noteFailed("系统没有弹出卸载界面（可能被后台启动限制拦住了）")
                 return@postDelayed
@@ -549,7 +548,7 @@ object UninstallCenter {
             retries++
             pendingLaunch = job
             forceLaunch(job)
-        }, 1600L)
+        }, 1200L)
     }
 
     private fun scheduleTimeout(ms: Long) {
@@ -585,7 +584,7 @@ object UninstallCenter {
             finishOne(Result(name, pkg, true))
             main.postDelayed({
                 if (running) next()
-            }, 300)
+            }, 160)
             return
         }
         // 确认这个包确实还在，再把原因说得更准确
