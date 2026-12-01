@@ -164,9 +164,21 @@ object InstallCenter {
                     val pkg = if (ctx != null) try { pkgOf(ctx, job.path) } catch (_: Throwable) { null } else null
                     val already = ctx != null && pkg != null && isInstalled(ctx, pkg) &&
                         (!beforeInstalled || updateTimeOf(ctx, pkg) > beforeUpdate)
+                    // 无障碍可能根本读不到那一页（系统保护页）。8 秒连界面影子都没见着，直接换路。
+                    if (!already && !uiSeen && el > 8_000 && job.channel < 2) {
+                        job.channel++
+                        message = "8 秒没见到安装界面，换一种安装方式"
+                        stage = "换安装方式重试…"
+                        cancelTimeout()
+                        stopPoll()
+                        cur = null
+                        closing = false
+                        queue.add(0, job)
+                        nextAt = now
+                    }
                     // 只要能拿到任何系统窗口（检测页、转圈页、确认页）就不算它没了。
                     // 不再因为「界面看着没了」判取消——「正在检测」那种页包名千奇百怪，误杀太狠。
-                    if (!already && el > 25_000) {
+                    if (cur === job && !already && el > 25_000) {
                         stage = "等太久了，重试这一个"
                         fail("等了 25 秒系统还没装完（一直停在检测/转圈页）")
                     }
@@ -297,6 +309,24 @@ object InstallCenter {
             return
         }
         fail("卡在「$brief」：三种安装方式都被系统这一页挡住，这页连手指都点不动。建议到 设置 → 安全 → 应用安装 里关掉「外部来源应用检查 / 应用备案校验」再试")
+    }
+
+    /** 跳到系统的「应用安装 / 安全」设置页，让用户关掉备案校验 */
+    fun openInstallCheckSettings(ctx: Context) {
+        val tries = listOf(
+            "com.hihonor.systemmanager.action.SECURITY_SETTINGS",
+            "com.huawei.systemmanager.action.SECURITY_SETTINGS",
+            android.provider.Settings.ACTION_SECURITY_SETTINGS,
+            "com.hihonor.systemmanager.SECURITY_SETTINGS",
+            android.provider.Settings.ACTION_SETTINGS
+        )
+        for (a in tries) {
+            try {
+                ctx.startActivity(android.content.Intent(a).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                return
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     /** 用户自己点「跳过这个」：立刻记取消并下一个，不用等超时 */

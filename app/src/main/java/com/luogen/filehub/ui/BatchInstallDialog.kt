@@ -206,6 +206,16 @@ fun BatchInstallDialog(
 
                 InstStep.DONE -> Column(Modifier.fillMaxWidth().heightIn(max = 400.dp)) {
                     Text(InstallCenter.message ?: "已结束", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    if (InstallCenter.results.any { !it.ok && (it.reason.contains("备案") || it.reason.contains("挡住")) }) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "有安装包被系统的「未备案 / 境外应用」校验挡住 → 去关掉校验试试",
+                            fontSize = 12.sp, color = Color(0xFF2563EB),
+                            modifier = Modifier.clickable {
+                                try { InstallCenter.openInstallCheckSettings(ctx) } catch (_: Throwable) {}
+                            }
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(InstallCenter.results, key = { it.path }) { r ->

@@ -433,7 +433,8 @@ class UninstallService : AccessibilityService() {
         }
 
         // 不是标准安装器的包（比如荣耀系统管家）：页面里必须真有「安装」，否则不碰
-        if (!strict && !all.contains("安装")) return
+        // 例外：合规拦截页（未备案/境外应用）文字里常常只有「知道了 / 取消」，也必须处理
+        if (!strict && !all.contains("安装") && !complianceWords.any { all.contains(it) }) return
 
         // ⓪ 合规拦截页（未备案 / 境外应用）：先试一次「继续 / 知道了」，点不动就立刻换路
         if (!progressing && complianceWords.any { all.contains(it) }) {
@@ -444,7 +445,7 @@ class UninstallService : AccessibilityService() {
                 clickNode(hit)
                 return
             }
-            if (instSigTicks >= 4) {
+            if (instSigTicks >= 3) {
                 instSigTicks = 0
                 InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(30) ?: "未备案提示")
                 return
