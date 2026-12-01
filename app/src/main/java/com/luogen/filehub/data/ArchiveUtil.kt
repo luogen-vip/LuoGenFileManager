@@ -112,6 +112,7 @@ object ArchiveUtil {
     }
 
     fun isSupported(file: File): Boolean {
+        if (CrxUnwrap.isCrx(file)) return true
         if (splitGroupOf(file) != null) return true
         val e = effExt(file)
         if (e in ISOCAND && e !in ISOLIKE) return false
@@ -128,7 +129,8 @@ object ArchiveUtil {
 
     // ---------------- 列表 ----------------
 
-    fun list(file: File, password: String? = null): ArchiveResult {
+    fun list(rawFile: File, password: String? = null): ArchiveResult {
+        val file = CrxUnwrap.unwrap(rawFile)
         splitGroupOf(file)?.let { return listSplit(file, it) }
         val e = effExt(file)
         return try {
@@ -835,12 +837,13 @@ object ArchiveUtil {
     // ---------------- 解压 ----------------
 
     fun extract(
-        file: File,
+        rawFile: File,
         destDir: File,
         skipBroken: Boolean = true,
         password: String? = null,
         onProgress: (doneBytes: Long, totalBytes: Long, current: String) -> Unit = { _, _, _ -> }
     ): ArchiveResult {
+        val file = CrxUnwrap.unwrap(rawFile)
         splitGroupOf(file)?.let { return extractSplit(file, it, destDir, onProgress) }
         val e = effExt(file)
         if (!destDir.exists()) destDir.mkdirs()
@@ -875,8 +878,9 @@ object ArchiveUtil {
     }
 
     /** 只解压其中一个条目（zip/7z 支持精确解压，其余格式回退为整体解压） */
-    fun extractOne(file: File, entryName: String, destDir: File, password: String? = null): ArchiveResult {
+    fun extractOne(rawFile: File, entryName: String, destDir: File, password: String? = null): ArchiveResult {
         return try {
+            val file = CrxUnwrap.unwrap(rawFile)
             if (!destDir.exists()) destDir.mkdirs()
             val target = File(destDir, entryName)
             val e = effExt(file)
