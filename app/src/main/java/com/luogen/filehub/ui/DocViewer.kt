@@ -115,6 +115,7 @@ fun DocViewerScreen(nav: NavStack, path: String) {
     var showReplace by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     var statsText by remember { mutableStateOf("") }
+    var showArt by remember { mutableStateOf(false) }
 
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -257,7 +258,7 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                 Column {
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         for (s in listOf(12, 14, 16, 18, 20, 24, 28, 32, 40)) {
-                            TextButton(onClick = { showSize = false; run("window.wrapStyle('font-size:${s}px','字号')") }) {
+                            TextButton(onClick = { showSize = false; run("window.fmtSize($s)") }) {
                                 Text("$s", color = BrandBlue, fontSize = 13.sp)
                             }
                         }
@@ -289,8 +290,8 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                                         .border(1.dp, Color(0x33FFFFFF), CircleShape)
                                         .clickable {
                                             showColor = false
-                                            if (colorKind == "foreColor") run("window.wrapStyle('color:$c','字色')")
-                                            else run("window.wrapStyle('background-color:$c','高亮')")
+                                            if (colorKind == "foreColor") run("window.fmtColor('$c')")
+                                            else run("window.fmtBg('$c')")
                                         }
                                 )
                             }
@@ -401,6 +402,66 @@ fun DocViewerScreen(nav: NavStack, path: String) {
         )
     }
 
+    // ── 艺术字 ──
+    if (showArt) {
+        var artText by remember { mutableStateOf("罗根文件管家") }
+        var artStyle by remember { mutableStateOf(0) }
+        val artNames = listOf("落日金", "深海蓝", "霓虹紫", "薄荷绿", "琥珀黄")
+        val artColors = listOf(
+            listOf(0xFFFF2D55, 0xFFFF9500, 0xFFFFD60A),
+            listOf(0xFF00C6FF, 0xFF0072FF, 0xFF00C6FF),
+            listOf(0xFF8E2DE2, 0xFFFF0080, 0xFF8E2DE2),
+            listOf(0xFF11998E, 0xFF38EF7D, 0xFF11998E),
+            listOf(0xFFF7971E, 0xFFFFD200, 0xFFF7971E)
+        )
+        AlertDialog(
+            onDismissRequest = { showArt = false },
+            containerColor = SurfaceDark,
+            title = { Text("艺术字", color = TextMain, fontSize = 16.sp) },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = artText, onValueChange = { artText = it }, singleLine = true,
+                        label = { Text("文字") }
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        for (i in artNames.indices) {
+                            val cs = artColors[i]
+                            val on = artStyle == i
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (on) Color(0x33FFFFFF) else Color(0x11FFFFFF),
+                                modifier = Modifier.padding(end = 6.dp).clickable { artStyle = i }
+                            ) {
+                                Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                    for (c in cs) {
+                                        Box(Modifier.padding(horizontal = 1.dp).size(10.dp).background(Color(c), CircleShape))
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(artNames[i], color = if (on) BrandBlue else TextDim, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "光标放在正文里就直接插入一段艺术字；先选中文字再点，就是把那段字变成艺术字。",
+                        color = TextDim, fontSize = 11.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val t = artText.replace("\\", "").replace("'", "").replace("\n", " ")
+                    showArt = false
+                    run("window.wordArt('$t',$artStyle)")
+                }) { Text("插入", color = BrandBlue) }
+            },
+            dismissButton = { TextButton(onClick = { showArt = false }) { Text("取消", color = TextDim) } }
+        )
+    }
+
     if (showStats) {
         AlertDialog(
             onDismissRequest = { showStats = false },
@@ -470,17 +531,18 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                         EditBtn("撤销") { run("window.applyCmd('undo',null)") }
                         EditBtn("重做") { run("window.applyCmd('redo',null)") }
                         Divider1()
-                        EditBtn("粗体", bold = true) { run("window.toggleInline('B')") }
-                        EditBtn("斜体", italic = true) { run("window.toggleInline('I')") }
-                        EditBtn("下划线", underline = true) { run("window.toggleInline('U')") }
-                        EditBtn("~~删~~") { run("window.toggleInline('S')") }
-                        EditBtn("x²") { run("window.wrapStyle('vertical-align:super;font-size:0.75em','上标')") }
-                        EditBtn("x₂") { run("window.wrapStyle('vertical-align:sub;font-size:0.75em','下标')") }
+                        EditBtn("粗体", bold = true) { run("window.fmtToggle('b')") }
+                        EditBtn("斜体", italic = true) { run("window.fmtToggle('i')") }
+                        EditBtn("下划线", underline = true) { run("window.fmtToggle('u')") }
+                        EditBtn("~~删~~") { run("window.fmtToggle('s')") }
+                        EditBtn("x²") { run("window.fmtToggle('sup')") }
+                        EditBtn("x₂") { run("window.fmtToggle('sub')") }
+                        EditBtn("艺术字") { showArt = true }
                         Divider1()
                         EditBtn("字号") { showSize = true }
                         EditBtn("字色") { colorKind = "foreColor"; showColor = true }
                         EditBtn("高亮") { colorKind = "hiliteColor"; showColor = true }
-                        EditBtn("清格式") { run("window.applyCmd('removeFormat',null)") }
+                        EditBtn("清格式") { run("window.clearFmt()") }
                     }
                     BarRow {
                         EditBtn("正文") { run("window.setBlock('p')") }
