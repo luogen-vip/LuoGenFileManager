@@ -78,6 +78,8 @@ class UninstallService : AccessibilityService() {
     private var ackTried = false
     /** 这一页文字从什么时候开始一动不动：用来判断「它就是不肯走」 */
     private var installPageSince = 0L
+    /** 本次安装页第一次出现的时间：不依赖文字有没有变，纯按时间算 */
+    private var pageStartAt = 0L
     /** 应用市场页面：里面的「安装」全是推荐应用，绝不点 */
     private var marketBackAt = 0L
     private var lastBtnAt = 0L
@@ -429,7 +431,10 @@ class UninstallService : AccessibilityService() {
         if (InstallCenter.currentLabel != complianceJobLabel) {
             complianceJobLabel = InstallCenter.currentLabel
             complianceBacks = 0
+            pageStartAt = 0L
+            installPageSince = 0L
         }
+        if (pageStartAt == 0L) pageStartAt = System.currentTimeMillis()
         if (InstallCenter.currentLabel != ackJobLabel) {
             ackJobLabel = InstallCenter.currentLabel
             ackTried = false
@@ -461,17 +466,17 @@ class UninstallService : AccessibilityService() {
         val texts = ArrayList<String>()
         collectTexts(root, texts, 800)
         val all = texts.joinToString(" ").lowercase()
+        // 系统正在干活（检测/安装/校验/解包）时页面本来就不会变，这时候绝不能按返回键
+        val progressing = progressingWords.any { all.contains(it) }
         try {
             val short = pn.substringAfterLast('.')
             InstallCenter.setDebug(
-                "看到:$short 返回$complianceBacks 知$ackTried 静" +
-                    (if (installPageSince > 0) ((now - installPageSince) / 1000).toString() + "s" else "0s") +
-                    " " + (if (texts.isEmpty()) "无字" else texts.size.toString() + "段")
+                "看到:$short 返回$complianceBacks 知$ackTried 页" +
+                    ((now - pageStartAt) / 1000) + "s " +
+                    (if (texts.isEmpty()) "无字" else texts.size.toString() + "段") +
+                    (if (progressing) " 忙" else "")
             )
         } catch (_: Throwable) {}
-
-        // 系统正在干活（检测/安装/校验/解包）时页面本来就不会变，这时候绝不能按返回键
-        val progressing = progressingWords.any { all.contains(it) }
         // 页面是否还在动：连续几轮文字一模一样 = 我们点不动（有的 ROM 返回 true 却没反应）
         if (all == instPageSig) {
             instSigTicks++
@@ -585,17 +590,18 @@ class UninstallService : AccessibilityService() {
         // ⓪-2 硬兜底：这一页三秒完全没动过（点了也没反应），就当它是拦路的弹窗，按一次返回。
         //      以前全靠文字判断"是不是安装页"，一旦背后页面留着「继续安装」就会被误判成安装页，永远不按。
         //      现在不看文字：只要页面一动不动就按，每个包最多两次、间隔 1.4 秒。
-        val looksPrompt = ackTried || all.contains("知道了") || all.contains("取消安装") ||
-            all.contains("核准") || all.contains("境外")
-        if (!progressing && looksPrompt &&
+        val looksPrompt = all.contains("知道了") || all.contains("取消安装") ||
+            all.contains("核准") || all.contains("境外") || all.contains("备案") ||
+            pickAckBtn(root) != null
+        if (!progressing && !InstallCenter.closing && looksPrompt &&
             now - complianceBackAt > 1400 && complianceBacks < 2 &&
-            installPageSince > 0 && now - installPageSince > 3000
+            now - pageStartAt > 3500
         ) {
             complianceBacks++
             complianceBackAt = now
             installAt = now
             fastUntil = now + 3200
-            InstallCenter.log("静3秒，按第 $complianceBacks 次返回")
+            InstallCenter.log("卡住${(now - pageStartAt) / 1000}秒，按第 $complianceBacks 次返回")
             backOut(1)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 80)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 200)
