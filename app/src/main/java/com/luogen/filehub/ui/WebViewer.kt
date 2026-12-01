@@ -1,0 +1,196 @@
+package com.luogen.filehub.ui
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.view.ViewGroup
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.FileOps
+import com.luogen.filehub.model.FileItem
+import java.io.File
+
+/**
+ * 本地网页预览：用系统 WebView 真正把 HTML 渲染出来（能点链接、能滚动、能跑页面脚本），
+ * 顶栏留了「源码」随时切回纯文本看代码，也能丢给外部浏览器打开或直接分享文件。
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun WebViewerScreen(nav: NavStack, path: String) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    SystemBars(dark = false)
+    val file = remember(path) { File(path) }
+    var progress by remember { mutableStateOf(0) }
+    var webRef by remember { mutableStateOf<WebView?>(null) }
+    var title by remember { mutableStateOf(file.name) }
+    var toast by remember { mutableStateOf<String?>(null) }
+
+    // 页面里点返回：优先退回上一页，退到头才离开这个页面
+    BackHandler(enabled = true) {
+        val w = webRef
+        if (w != null && w.canGoBack()) w.goBack() else nav.pop()
+    }
+
+    LaunchedEffect(toast) {
+        val t = toast ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(2200)
+        if (toast == t) toast = null
+    }
+
+    Scaffold(
+        containerColor = BgDeep,
+        topBar = {
+            Column(Modifier.background(SurfaceDark)) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = { nav.pop() }) {
+                        Icon(Icons.Filled.ArrowBack, "返回", tint = TextMain)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            title, fontSize = 15.sp, color = TextMain, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            file.name, fontSize = 10.sp, color = TextDim, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { nav.push(Screen.TextView(path)) }) {
+                        Icon(Icons.Filled.Code, "源码", tint = BrandBlue)
+                    }
+                    IconButton(onClick = { webRef?.reload() }) {
+                        Icon(Icons.Filled.Refresh, "刷新", tint = TextMain)
+                    }
+                    IconButton(onClick = {
+                        val ok = try {
+                            val uri = android.provider.MediaStore.Files.getContentUri("external")
+                            // 外部浏览器打开：走 FileProvider，交给用户选浏览器
+                            FileOps.openWithOther(ctx, path, "text/html")
+                        } catch (_: Throwable) { false }
+                        toast = if (ok) null else "没有找到能打开网页的应用"
+                    }) {
+                        Icon(Icons.Filled.OpenInBrowser, "浏览器", tint = TextMain)
+                    }
+                    IconButton(onClick = {
+                        FileOps.share(ctx, listOf(FileItem(path = path, name = file.name, mime = "text/html")))
+                    }) {
+                        Icon(Icons.Filled.Share, "分享", tint = TextMain)
+                    }
+                }
+                if (progress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                        color = BrandBlue
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            if (!file.exists()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("这个网页文件已经不在了", color = TextDim)
+                }
+            } else {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { c ->
+                        WebView(c).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            setBackgroundColor(0xFFFFFFFF.toInt())
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                allowFileAccess = true
+                                allowContentAccess = true
+                                loadWithOverviewMode = true
+                                useWideViewPort = true
+                                setSupportZoom(true)
+                                builtInZoomControls = true
+                                displayZoomControls = false
+                                cacheMode = WebSettings.LOAD_DEFAULT
+                                defaultTextEncodingName = "UTF-8"
+                                // 本地网页常要读同目录的 css/js/图片，甚至发请求，这两个必须放开
+                                @Suppress("DEPRECATION")
+                                allowFileAccessFromFileURLs = true
+                                @Suppress("DEPRECATION")
+                                allowUniversalAccessFromFileURLs = true
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: android.webkit.WebResourceRequest?
+                                ): Boolean {
+                                    val url = request?.url?.toString() ?: return false
+                                    // http/https/file 都在本页内处理，其它协议（tel:、mailto: 等）交给系统
+                                    return if (url.startsWith("http") || url.startsWith("file") ||
+                                        url.startsWith("about") || url.startsWith("data") ||
+                                        url.startsWith("javascript")
+                                    ) false else {
+                                        try {
+                                            ctx.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        } catch (_: Throwable) {}
+                                        true
+                                    }
+                                }
+                            }
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(v: WebView?, newProgress: Int) {
+                                    progress = newProgress
+                                }
+
+                                override fun onReceivedTitle(v: WebView?, t: String?) {
+                                    if (!t.isNullOrBlank()) title = t
+                                }
+                            }
+                            webRef = this
+                            loadUrl(Uri.fromFile(file).toString())
+                        }
+                    },
+                    onRelease = { w ->
+                        try {
+                            w.stopLoading()
+                            w.loadUrl("about:blank")
+                            w.destroy()
+                        } catch (_: Throwable) {}
+                    }
+                )
+            }
+            toast?.let {
+                Surface(
+                    color = SurfaceDark, shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp)
+                ) { Text(it, fontSize = 12.sp, color = TextMain, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) }
+            }
+        }
+    }
+}

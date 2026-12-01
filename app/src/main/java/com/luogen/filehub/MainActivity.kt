@@ -473,6 +473,8 @@ sealed class Screen {
     /** 视频直接播放外部传来的 content:// 地址，不复制、不占空间 */
     data class ExternalVideo(val uri: String, val name: String) : Screen()
     data class TextView(val path: String) : Screen()
+    // 本地网页：用内置 WebView 真渲染（可切源码、可外部浏览器打开、可分享）
+    data class WebView(val path: String) : Screen()
     data class PdfView(val path: String) : Screen()
     data class ArchiveView(val path: String) : Screen()
     data class GlobalSearch(val query: String) : Screen()
@@ -494,6 +496,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.AudioView -> "audio|" + start
     is Screen.ExternalVideo -> "extvideo|" + enc(uri) + "|" + enc(name)
     is Screen.TextView -> "text|" + enc(path)
+    is Screen.WebView -> "web|" + enc(path)
     is Screen.PdfView -> "pdf|" + enc(path)
     is Screen.ArchiveView -> "archive|" + enc(path)
     is Screen.GlobalSearch -> "search|" + enc(query)
@@ -538,6 +541,7 @@ private fun routeToScreen(route: String): Screen? {
             if (hub.playlist.isEmpty()) null else Screen.AudioView(hub.playlist, hub.index.coerceIn(0, hub.playlist.size - 1))
         }
         "text" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.TextView(it.absolutePath) }
+        "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.WebView(it.absolutePath) }
         "pdf" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.PdfView(it.absolutePath) }
         "archive" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.ArchiveView(it.absolutePath) }
         "search" -> path(1)?.let { Screen.GlobalSearch(it) }
@@ -553,6 +557,8 @@ private fun routeToScreen(route: String): Screen? {
 }
 
 /** 统一的“打开文件”入口：按类型跳对应查看器 */
+private val WEB_EXT = setOf("html", "htm", "xhtml", "xht", "shtml", "shtm")
+
 fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileItem, siblings: List<com.luogen.filehub.model.FileItem>) {
     // 本应用加密的单文件：先要密码，解开到缓存再走正常打开流程
     if (com.luogen.filehub.data.FileCrypt.isEncrypted(item.name)) {
@@ -612,6 +618,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             }
             when {
                 ext == "pdf" -> nav.push(Screen.PdfView(item.path))
+                ext in WEB_EXT -> nav.push(Screen.WebView(item.path))
                 ext in com.luogen.filehub.data.TypeDetect.TEXT_EXT -> nav.push(Screen.TextView(item.path))
                 ext == "apk" || ext == "xapk" -> com.luogen.filehub.data.FileOps.installApk(ctx, item.path)
                 // 未知后缀（比如自己改的 tx2）：先嗅探内容，是文本就用内置查看器，不再甩给系统
