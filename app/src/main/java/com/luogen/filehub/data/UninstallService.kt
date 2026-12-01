@@ -55,11 +55,14 @@ class UninstallService : AccessibilityService() {
     private var installTyped = false
     private var installSig = ""
     private var installAt = 0L
+    private var installBoxClicks = 0
+    private var installStall = 0
     private var installDialogUp = false
     private var installGoneTicks = 0
 
     /** 外部主动催一次安装页（装完之后点「完成」用） */
     fun kickInstall() {
+        ensureInstallLoop()
         try { tryInstall() } catch (_: Throwable) {}
     }
     private var failureNotified = false
@@ -165,7 +168,7 @@ class UninstallService : AccessibilityService() {
             return
         }
         val root = rootInActiveWindow
-        val up = root != null && isInstaller(root.packageName?.toString() ?: "")
+        val up = root != null && isMaybeInstaller(root.packageName?.toString() ?: "")
         if (up) {
             installDialogUp = true
             installGoneTicks = 0
@@ -179,26 +182,25 @@ class UninstallService : AccessibilityService() {
         }
     }
 
-    private val installCtxWords = listOf(
-        "安装", "安装包", "应用", "install", "app"
-    )
-
-    /** 「继续安装 / 仍然安装 / 我已知晓 / 继续」这类推进按钮 */
+    /** 「继续安装 / 我已知晓 / 继续」这类推进按钮：只有 enabled 的才算，灰的说明还得先勾选 */
     private fun pickInstallBtn(root: AccessibilityNodeInfo, all: String): AccessibilityNodeInfo? {
         val cands = ArrayList<Cand>()
         walk(root) { n ->
+            if (!n.isEnabled) return@walk
             val t = labelOf(n) ?: return@walk
-            if (t.length > 14) return@walk
+            if (t.length > 16) return@walk
             val low = t.lowercase()
             if (avoidWords.any { low == it || low.contains(it) }) return@walk
             var score = 0
             when {
-                low.contains("无视风险") || low.contains("继续安装") || low.contains("仍然安装") || low.contains("仍要安装") -> score = 120
-                low == "安装" || low == "install" -> score = 110
-                low.contains("已了解") || low.contains("我已知晓") || low.contains("我知道了") || low.contains("知道了") -> score = 100
-                low.contains("同意") || low.contains("允许") -> score = 90
-                low == "确定" || low == "确认" || low == "ok" -> score = 80
-                low.contains("继续") || low.contains("下一步") || low.contains("下一步") -> score = 70
+                low.contains("无视风险") || low.contains("继续安装") ||
+                    low.contains("仍然安装") || low.contains("仍要安装") -> score = 120
+                low == "安装" || low == "install" || low.contains("安装应用") -> score = 110
+                low.contains("已了解") || low.contains("我已知晓") ||
+                    low.contains("我知道了") || low.contains("知道了") -> score = 100
+                low.contains("同意") || low.contains("允许") || low.contains("继续") -> score = 90
+                low == "确定" || low == "确认" || low == "ok" || low == "okay" || low == "好" -> score = 80
+                low.contains("下一步") || low.contains("下一个") -> score = 70
                 low == "是" || low == "yes" -> score = 40
             }
             if (score > 0) {
@@ -255,6 +257,32 @@ class UninstallService : AccessibilityService() {
         return hit
     }
 
+    /** 必须勾的那行字（有些 ROM 不用 CheckBox，整行点了才打勾） */
+    private fun findConsentText(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val keys = listOf("已了解", "我已阅读", "我已同意", "同意并", "已知晓", "承担风险", "未经", "安全检测")
+        var clickableHit: AccessibilityNodeInfo? = null
+        var textHit: AccessibilityNodeInfo? = null
+        walk(root) { n ->
+            if (clickableHit != null) return@walk
+            val t = labelOf(n) ?: return@walk
+            if (t.length in 4..60 && keys.any { t.contains(it) }) {
+                var x: AccessibilityNodeInfo? = n
+                var g = 0
+                while (x != null && g < 4) {
+                    if (x.isClickable) {
+                        clickableHit = x
+                        return@walk
+                    }
+                    x = x.parent
+                    g++
+                }
+                // 整行不可点也不要紧：记下这段文字，实在不行就点它的中心（很多 ROM 点文字也能勾上）
+                if (textHit == null) textHit = n
+            }
+        }
+        return clickableHit ?: textHit
+    }
+
     private fun setNodeText(n: AccessibilityNodeInfo, text: String): Boolean {
         return try {
             val args = android.os.Bundle().apply {
@@ -270,54 +298,76 @@ class UninstallService : AccessibilityService() {
         if (!InstallCenter.clickable) return
         val root = rootInActiveWindow ?: return
         val pn = root.packageName?.toString() ?: return
-        if (pn == packageName || !isInstaller(pn)) return
-        val onlyFinish = !InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy
+        if (pn == packageName) return
+        val strict = isInstaller(pn)
+        if (!strict && !isMaybeInstaller(pn)) return
+        if (root.windowId != installWin) {
+            installWin = root.windowId
+            installTyped = false
+            installBoxClicks = 0
+            installStall = 0
+        }
         val now = System.currentTimeMillis()
+        val onlyFinish = !InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy
         if (onlyFinish) {
             val t = pickFinishBtn(root) ?: return
-            if (now - installAt < 260) return
+            if (now - installAt < 240) return
             installAt = now
             clickNode(t)
             return
         }
-        if (now - installAt < 200) return
+        if (now - installAt < 180) return
 
         val texts = ArrayList<String>()
-        collectTexts(root, texts, 600)
+        collectTexts(root, texts, 800)
         val all = texts.joinToString(" ").lowercase()
 
-        // 纯净模式 / 安全模式：根本不让装第三方，自动点也没用，直接如实说
-        if (blockWords.any { all.contains(it) }) {
-            InstallCenter.noteBlocked("被手机系统的纯净模式/安全模式拦住了，需要你在设置里关掉它再装")
-            return
-        }
+        // 不是标准安装器的包（比如荣耀系统管家）：页面里必须真有「安装」，否则不碰
+        if (!strict && !all.contains("安装")) return
 
-        // 疑似捆绑，要求输入应用名称：自动把名字填进去（填错也能继续，但填对更顺）
-        if (typeWords.any { all.contains(it) }) {
-            val e = findEdit(root)
-            if (e != null) {
-                if (!installTyped) {
-                    installTyped = true
-                    if (setNodeText(e, InstallCenter.currentLabel)) {
-                        installAt = now
-                        return
-                    }
-                }
+        // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用
+        if (installBoxClicks < 4) {
+            val box = findUnchecked(root)
+            if (box != null) {
+                installBoxClicks++
+                installAt = now
+                clickNode(box)
+                return
+            }
+            val consent = findConsentText(root)
+            if (consent != null) {
+                installBoxClicks++
+                installAt = now
+                clickNode(consent)
+                return
             }
         }
 
-        // 先勾「我已阅读 / 已了解风险」这类勾选框，不勾后面按钮是灰的
-        val box = findUnchecked(root)
-        if (box != null) {
-            installAt = now
-            clickNode(box)
+        // ② 「疑似捆绑」要求输入应用名称
+        if (typeWords.any { all.contains(it) }) {
+            val e = findEdit(root)
+            if (e != null && !installTyped) {
+                installTyped = true
+                installAt = now
+                if (setNodeText(e, InstallCenter.currentLabel)) return
+            }
+        }
+
+        // ③ 失败页：把原因抄下来，点掉收尾
+        val failKey = failWords.firstOrNull { all.contains(it) }
+        if (failKey != null) {
+            val t = pickFinishBtn(root) ?: pickInstallBtn(root, all)
+            if (t != null) {
+                installAt = now
+                clickNode(t)
+            }
+            InstallCenter.noteBlocked(reasonOf(texts, failKey))
             return
         }
 
-        // 页面已经装完（有「已安装 / 安装完成」）才算成功。
-        // 但覆盖安装的确认页上也会写「已安装版本 x.x」，所以只要还看得到「继续安装 / 是否安装」就不算完成。
-        val strongInstall = all.contains("继续安装") || all.contains("仍然安装") || all.contains("仍要安装") ||
-            all.contains("安装此应用") || all.contains("是否安装") || all.contains("要安装")
+        // ④ 装完（有「已安装 / 安装完成」，但还看得到「继续安装」就不算）
+        val strongInstall = all.contains("继续安装") || all.contains("仍然安装") ||
+            all.contains("仍要安装") || all.contains("安装此应用") || all.contains("是否安装")
         if (doneWords.any { all.contains(it) } && !strongInstall) {
             InstallCenter.noteDoneFromUi()
             val t = pickFinishBtn(root)
@@ -328,12 +378,42 @@ class UninstallService : AccessibilityService() {
             return
         }
 
-        val t = pickInstallBtn(root, all) ?: return
+        // ⑤ 普通推进按钮
+        val t = pickInstallBtn(root, all)
+        if (t == null) {
+            val blockKey = blockWords.firstOrNull { all.contains(it) }
+            if (blockKey != null && ++installStall >= 8) {
+                installStall = 0
+                InstallCenter.noteBlocked(reasonOf(texts, blockKey))
+            }
+            return
+        }
+        installStall = 0
         installAt = now
         clickNode(t)
-
-        // 装完之后紧接着补一脚，页面一刷出来就点，不等下一次事件
         main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 200)
+    }
+
+    /** 失败原因：优先照抄页面上真正写的那句，别自己编 */
+    private fun reasonOf(texts: List<String>, key: String): String {
+        val raw = (texts.filter { t -> t.contains(key) }.maxByOrNull { it.length }
+            ?: texts.filter { t -> failWords.any { t.contains(it) } }.maxByOrNull { it.length }
+            ?: texts.maxByOrNull { it.length } ?: "").trim()
+        val low = raw.lowercase()
+        return when {
+            key.contains("纯净") || key.contains("仅允许") || key.contains("安全策略") ->
+                "手机开了纯净模式（只允许装应用市场里的应用），需要你先去设置里关掉"
+            low.contains("签名") ->
+                "签名不一致：和手机上已装的同名应用冲突了，得先卸载旧版再装"
+            (low.contains("版本") && (low.contains("低") || low.contains("old"))) || low.contains("降级") ->
+                "手机上已经装了更高的版本，系统不允许装低的（要降级得先卸载新版）"
+            low.contains("损坏") || low.contains("解析") || low.contains("无效") ->
+                "安装包损坏，或者它根本不是有效的 APK"
+            low.contains("空间") || low.contains("存储") ->
+                "手机存储空间不足，装不下"
+            raw.isNotEmpty() -> raw.take(80)
+            else -> "系统没有给出原因，安装被拒绝了"
+        }
     }
 
     private fun clickNode(n: AccessibilityNodeInfo) {
@@ -353,9 +433,16 @@ class UninstallService : AccessibilityService() {
     }
 
     private val avoidWords = listOf("取消", "关闭", "返回", "放弃", "不允许", "拒绝", "稍后", "以后再说", "退出", "cancel", "close", "back")
-    private val blockWords = listOf(
-        "纯净模式", "安全模式", "仅允许安装", "仅支持应用市场", "禁止安装", "不允许安装",
-        "安装被阻止", "已阻止安装", "无法安装此应用", "不能安装未知来源"
+
+    /** 真正的硬阻断：只有页面明确这么说、而且确实没有可点按钮时才算 */
+    private val blockWords = listOf("纯净模式", "仅允许安装应用市场", "仅支持应用市场安装", "安全策略禁止")
+
+    /** 失败/被拒的提示语：认得越多，给出的原因越准 */
+    private val failWords = listOf(
+        "安装失败", "安装未完成", "未安装", "无法安装", "不能安装", "禁止安装", "已阻止安装",
+        "安装被阻止", "不允许安装", "解析错误", "解析失败", "安装包损坏", "文件损坏", "无效的安装包",
+        "签名不一致", "签名冲突", "版本低于", "版本过低", "低于当前版本", "降级", "空间不足", "存储空间不足",
+        "INSTALL_FAILED"
     )
     private val typeWords = listOf("输入应用名称", "请输入应用名称", "确认应用名称", "应用名称后继续", "输入应用名")
     private val doneWords = listOf("安装完成", "应用已安装", "已安装", "安装成功", "installed")
@@ -383,6 +470,16 @@ class UninstallService : AccessibilityService() {
             try { UninstallCenter.noteDialogClosed() } catch (_: Throwable) {}
         }
     }
+
+    /**
+     * 安装界面不一定在 packageinstaller 里：荣耀/华为常放在「系统管家」，
+     * 有的 ROM 在应用市场里。这种宽松判定只给「安装」流程用，并且要求页面确实有「安装」字样，
+     * 免得在系统管家别的页面上乱点。
+     */
+    private fun isMaybeInstaller(p: String): Boolean =
+        isInstaller(p) || p.contains("systemmanager") || p.contains("appmarket") ||
+            p.contains("security") || p.contains("hihonor") || p.contains("huawei") ||
+            p.contains("packageinstall")
 
     private fun isInstaller(p: String): Boolean =
         p.contains("packageinstaller") ||
