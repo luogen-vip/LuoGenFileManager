@@ -6,11 +6,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import com.luogen.filehub.data.FileRepo
 import com.luogen.filehub.data.Prefs
 import com.luogen.filehub.model.Cat
+
+/**
+ * 当前这层页面是不是「被上面的查看页盖住了」。
+ * 盖住时，下面的列表绝不能再抢返回键——否则你在图片里按一下，它会在底下悄悄退回上一级，
+ * 表现就是「按一次没反应，按第二次直接跳回更上层」。
+ */
+val LocalPageCovered = compositionLocalOf { false }
 
 @Composable
 fun AppNav(ctx: Context, nav: NavStack) {
@@ -32,7 +41,9 @@ fun AppNav(ctx: Context, nav: NavStack) {
     val under = nav.stack.getOrNull(nav.stack.size - 2)
     val imgOverlay = if (cur is Screen.ImageView && under != null) cur else null
     Box(Modifier.fillMaxSize()) {
-        ScreenBody(ctx, nav, repo, if (imgOverlay != null) under!! else cur)
+        CompositionLocalProvider(LocalPageCovered provides (imgOverlay != null)) {
+            ScreenBody(ctx, nav, repo, if (imgOverlay != null) under!! else cur)
+        }
         if (imgOverlay != null) {
             ImageViewerScreen(nav, imgOverlay.paths, imgOverlay.start, imgOverlay.scope)
         }

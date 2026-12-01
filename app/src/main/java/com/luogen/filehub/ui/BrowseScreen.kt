@@ -175,7 +175,7 @@ fun BrowseScreen(
     }
 
     // 系统返回键：勾选 → 清搜索 → 上一级目录 → 退出，绝不从深层直接跳回总目录
-    BackHandler(enabled = true) {
+    BackHandler(enabled = !LocalPageCovered.current) {
         when {
             selected.isNotEmpty() -> selected = emptySet()
             query.isNotBlank() -> {
