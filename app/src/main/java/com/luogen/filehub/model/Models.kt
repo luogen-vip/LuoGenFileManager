@@ -31,7 +31,9 @@ data class FileItem(
     val packageName: String = "",
     val versionName: String = "",
     val extra: String = "",          // 附加信息，如原路径
-    val encrypted: Boolean = false
+    val encrypted: Boolean = false,
+    val installTime: Long = 0L,      // 已安装应用：首次安装时间
+    val updateTime: Long = 0L        // 已安装应用：最近更新时间
 ) {
     val ext: String get() = com.luogen.filehub.model.extOf(name)
     val key: String get() = if (id.isNotEmpty()) id else path
