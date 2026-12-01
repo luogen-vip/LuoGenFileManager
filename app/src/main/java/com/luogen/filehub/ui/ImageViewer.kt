@@ -88,6 +88,20 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     var zoomed by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
 
+    /**
+     * 返回键归图片页自己管。
+     * 图片页是「盖在列表上面」的，宿主列表并没有被销毁；如果它自己不下手，
+     * 这一下返回就会被下面的目录页吃掉（比如在子文件夹里，它会悄悄退回上一级），
+     * 表现就是「第一次点返回没反应，要再点一次才退出」。视频/文档是整页推进的，没有这个问题。
+     */
+    BackHandler(enabled = true) {
+        when {
+            selectMode -> selectMode = false
+            zoomed -> zoomed = false
+            else -> nav.pop()
+        }
+    }
+
     LaunchedEffect(pagerState.currentPage) {
         zoomed = false
         pages.getOrNull(pagerState.currentPage)?.let { Prefs.setLastViewer("image", it) }
