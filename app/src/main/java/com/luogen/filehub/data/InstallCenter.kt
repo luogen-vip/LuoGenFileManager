@@ -63,6 +63,12 @@ object InstallCenter {
     private var timeout: Runnable? = null
     private var poller: Runnable? = null
     private var ticker: Runnable? = null
+    /** 当前这个包是什么时候拉起的 / 安装界面最后一次出现在什么时候 */
+    private var launchedAt = 0L
+    private var lastUiAt = 0L
+    private var uiSeen = false
+    /** 收尾之后，到点才拉下一个（给「完成」页留退场时间） */
+    private var nextAt = 0L
 
     fun isInstalled(ctx: Context, pkg: String): Boolean = UninstallCenter.isInstalled(ctx, pkg)
 
@@ -128,7 +134,22 @@ object InstallCenter {
                     ticker = null
                     return
                 }
+                val now = System.currentTimeMillis()
+                val job = cur
+                if (job != null && !closing) {
+                    val el = now - launchedAt
+                    // ① 安装界面压根没起来（被系统拦掉、intent 被吞、或一起来就被清掉）
+                    if (!uiSeen && el > 4000) {
+                        fail("系统安装界面没起来（被系统拦掉或直接关掉了）", cancelled = true)
+                    } else if (uiSeen && now - lastUiAt > 2800 && el > 4000) {
+                        // ② 界面出现过又消失：安装程序已经不在了，别干等到超时
+                        fail("系统安装界面被关掉了（你取消了，或被系统清理）", cancelled = true)
+                    }
+                }
                 try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
+                if (cur == null && queue.isNotEmpty() && now >= nextAt) {
+                    try { next() } catch (_: Throwable) {}
+                }
                 main.postDelayed(this, 300)
             }
         }
@@ -170,6 +191,23 @@ object InstallCenter {
             return
         }
 
+        launchedAt = System.currentTimeMillis()
+        lastUiAt = 0L
+        uiSeen = false
+        saveProgress()
+        // 上一张「完成/失败」页还挂在屏幕上时，新的安装 intent 会被系统塞到它后面（看起来像没弹）
+        // 所以先等窗口退场，最多等 2.4 秒
+        launchWhenClear(ctx, job, pkg, 0)
+    }
+
+    private fun launchWhenClear(ctx: Context, job: Job, pkg: String?, attempt: Int) {
+        if (!running || cur !== job) return
+        val visible = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
+        if (visible && attempt < 8) {
+            try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
+            main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1) }, 300)
+            return
+        }
         val launched = try {
             FileOps.installApk(ctx, job.path)
         } catch (_: Throwable) {
@@ -179,9 +217,33 @@ object InstallCenter {
             fail("没能拉起系统安装器（安装包可能被移走了、或者位置读不到）")
             return
         }
+        launchedAt = System.currentTimeMillis()
         if (pkg != null) startPoll(pkg, job)
-        scheduleTimeout(if (auto) 90_000L else 180_000L)
-        saveProgress()
+        scheduleTimeout(if (auto) 55_000L else 180_000L)
+    }
+
+    /** 无障碍服务每次看到安装界面就报一声：界面还活着 */
+    fun noteUiAlive() {
+        if (!running) return
+        lastUiAt = System.currentTimeMillis()
+        uiSeen = true
+    }
+
+    /** 页面咬死点不动（系统保护，点了没反应）：别耗着，记原因往下走 */
+    fun noteStuck(text: String) {
+        if (!running || closing) return
+        fail("安装页点不动（系统把这个页面保护起来了），卡在「${text.take(24)}」")
+    }
+
+    /** 回到我们 App 时如果队列还在跑但停住了，立刻接着弹下一个 */
+    fun onAppResume() {
+        if (!running) return
+        if (cur == null && queue.isNotEmpty()) {
+            nextAt = 0L
+            try { next() } catch (_: Throwable) {}
+        } else {
+            try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
+        }
     }
 
     /** 每 300ms 问系统一次：包装上了没 / 更新了没。装上了立刻算成功，不等页面文字 */
@@ -235,14 +297,22 @@ object InstallCenter {
 
     /** 系统安装窗口没了。装完了由轮询接管；没装上就是用户自己取消了 */
     fun noteDialogClosed() {
-        if (!running || closing) return
-        val job = cur ?: return
+        if (!running) return
+        val job = cur
+        // 已经在收尾（等下一个）或者没有当前任务：窗口退了就赶紧拉下一个
+        if (job == null || closing) {
+            nextAt = System.currentTimeMillis()
+            return
+        }
         val ctx = appCtx ?: return
         val pkg = try { pkgOf(ctx, job.path) } catch (_: Throwable) { null }
         // 窗口关了不代表没在装：有些 ROM 把界面收掉后后台还在装。等 1.2 秒再看一眼
         main.postDelayed({
             if (!running || closing || cur !== job) return@postDelayed
-            if (pkg != null && isInstalled(ctx, pkg)) return@postDelayed
+            if (pkg != null && isInstalled(ctx, pkg)) {
+                succeed(job)
+                return@postDelayed
+            }
             fail("你在系统安装窗口里取消了安装", cancelled = true)
         }, 1200)
     }
@@ -259,7 +329,9 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 60)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 220)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 520)
-        main.postDelayed({ if (running) next() }, 420)
+        main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 900)
+        // 给「完成」页 1.2 秒退场，之后 next() 还会再等窗口真正消失
+        nextAt = System.currentTimeMillis() + 1200
     }
 
     private fun fail(reason: String, cancelled: Boolean = false) {
@@ -274,7 +346,9 @@ object InstallCenter {
         cancelTimeout()
         stopPoll()
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 140)
-        main.postDelayed({ if (running) next() }, 460)
+        main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 600)
+        main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 1100)
+        nextAt = System.currentTimeMillis() + 1300
     }
 
     private fun scheduleTimeout(ms: Long) {
