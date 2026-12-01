@@ -43,7 +43,11 @@ class UninstallService : AccessibilityService() {
     private var pending: Runnable? = null
     private var lastClickAt = 0L
     private var lastWindowId = -1
-    private var clicksInWindow = 0
+    /** 上一次点的是「哪一页的哪个按钮」：同一页同一个按钮 900ms 内不重复点，页面一变立刻能点 */
+    private var lastSig = ""
+    /** 系统卸载窗口现在在不在：它一消失就要有人告诉我们「这一单结束了」 */
+    private var dialogUp = false
+    private var goneTicks = 0
     private var failureNotified = false
     private var loop: Runnable? = null
 
@@ -65,7 +69,7 @@ class UninstallService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!UninstallCenter.autoRunning) return
+        if (!UninstallCenter.autoRunning && !UninstallCenter.canTidy) return
         // 有些 ROM 卸不掉系统应用时只弹一个 Toast（“系统应用无法卸载”），不弹任何页面：
         // 无障碍能收到 Toast 事件，这里把原因接住，立刻判定失败，不会干等到超时
         if (event != null && event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
@@ -81,12 +85,13 @@ class UninstallService : AccessibilityService() {
         val pkgName = root.packageName?.toString() ?: return
         if (pkgName == packageName) return
         if (!isInstaller(pkgName)) return
-        if (root.windowId == lastWindowId && clicksInWindow >= 2) return
+        dialogUp = true
+        goneTicks = 0
         pending?.let { main.removeCallbacks(it) }
         val act = Runnable { tryClick() }
         pending = act
         // 弹窗动画/内容还没铺好时点是点空的，等它稳定
-        main.postDelayed(act, 260)
+        main.postDelayed(act, 100)
         ensureLoop()
     }
 
@@ -96,18 +101,41 @@ class UninstallService : AccessibilityService() {
         val h = main
         val r = object : Runnable {
             override fun run() {
-                if (!UninstallCenter.autoRunning ||
-                    (UninstallCenter.expectedPackage == null && !UninstallCenter.dismissMode)
+                if ((!UninstallCenter.autoRunning && !UninstallCenter.canTidy) ||
+                    (UninstallCenter.autoRunning && UninstallCenter.expectedPackage == null && !UninstallCenter.dismissMode)
                 ) {
                     loop = null
                     return
                 }
+                try { checkDialogGone() } catch (_: Throwable) {}
                 try { tryClick() } catch (_: Throwable) {}
-                h.postDelayed(this, 300)
+                h.postDelayed(this, 180)
             }
         }
         loop = r
         h.postDelayed(r, 300)
+    }
+
+    /** 卸载窗口消失检测：手动卸载时用户点「取消」，系统不会给任何广播，只能靠这个 */
+    private fun checkDialogGone() {
+        if (!UninstallCenter.running) {
+            dialogUp = false
+            goneTicks = 0
+            return
+        }
+        val root = rootInActiveWindow
+        val up = root != null && isInstaller(root.packageName?.toString() ?: "")
+        if (up) {
+            dialogUp = true
+            goneTicks = 0
+            return
+        }
+        if (!dialogUp) return
+        if (++goneTicks >= 2) {
+            dialogUp = false
+            goneTicks = 0
+            try { UninstallCenter.noteDialogClosed() } catch (_: Throwable) {}
+        }
     }
 
     private fun isInstaller(p: String): Boolean =
@@ -116,21 +144,21 @@ class UninstallService : AccessibilityService() {
             p.contains("package_installer")
 
     private fun tryClick() {
-        if (!UninstallCenter.autoRunning) return
-        if (UninstallCenter.expectedPackage == null && !UninstallCenter.dismissMode) return
+        val auto = UninstallCenter.autoRunning
+        // 非自动模式（手动点、或者已经跑完在收尾）只允许关结果页，绝不替你点「卸载」
+        if (!auto && !UninstallCenter.canTidy) return
+        if (auto && UninstallCenter.expectedPackage == null && !UninstallCenter.dismissMode) return
         val root = rootInActiveWindow ?: return
         val pkgName = root.packageName?.toString() ?: return
         if (pkgName == packageName || !isInstaller(pkgName)) return
 
         if (root.windowId != lastWindowId) {
             lastWindowId = root.windowId
-            clicksInWindow = 0
             failureNotified = false
         }
-        if (clicksInWindow >= 2) return
         UninstallCenter.noteDialogSeen()
         val now = System.currentTimeMillis()
-        if (now - lastClickAt < 500) return
+        if (now - lastClickAt < 340) return
 
         val texts = ArrayList<String>()
         collectTexts(root, texts, 600)
@@ -140,13 +168,20 @@ class UninstallService : AccessibilityService() {
         // 一页一页地判断类型：失败页 / 结果页 / 确认页
         val isFailure = failureCtx.any { all.contains(it) }
         val isResult = doneCtx.any { all.contains(it) }
+        if (isFailure || isResult) UninstallCenter.noteResultSeen()
         val target = when {
             isFailure || isResult -> pickDismiss(root, all)
-            else -> pickConfirm(root, all, label)
+            auto -> pickConfirm(root, all, label)
+            else -> null
         } ?: return
 
+        // 同一个窗口里「卸载」和「完成」常常是同一页刷新出来的：
+        // 以前按窗口计数，点满 2 次就永久放弃这一页 → 结果页的「完成」永远没人点，只能手点。
+        // 现在改成按「页面签名 + 按钮文字」判重，页面一变就能再点，同一页也能隔 900ms 重试。
+        val sig = root.windowId.toString() + "/" + (labelOf(target) ?: "") + "/" + all.hashCode()
+        if (sig == lastSig && now - lastClickAt < 900) return
+        lastSig = sig
         lastClickAt = now
-        clicksInWindow++
         var node: AccessibilityNodeInfo? = target
         var guard = 0
         while (node != null && guard < 6) {
@@ -161,6 +196,8 @@ class UninstallService : AccessibilityService() {
         }
         if (!ok) tapCenter(target)
         UninstallCenter.noteClicked()
+        // 结果页/后续弹窗常常紧接着就来，再补一脚，不等下一次事件
+        main.postDelayed({ try { tryClick() } catch (_: Throwable) {} }, 220)
         if (isFailure && !failureNotified) {
             failureNotified = true
             UninstallCenter.noteFailed(failureReason(texts))

@@ -23,7 +23,14 @@ object UninstallCenter {
     data class Job(val pkg: String, val label: String)
 
     /** 每个应用的结果：成功的没有原因，失败的写清楚为什么 */
-    data class Result(val label: String, val pkg: String, val ok: Boolean, val reason: String = "")
+    data class Result(
+        val label: String,
+        val pkg: String,
+        val ok: Boolean,
+        val reason: String = "",
+        /** 用户自己点了「取消」：既不算成功，也不算失败 */
+        val cancelled: Boolean = false
+    )
 
     var results by mutableStateOf<List<Result>>(emptyList())
         private set
@@ -52,6 +59,10 @@ object UninstallCenter {
 
     val autoRunning: Boolean get() = running && auto
 
+    /** 允许无障碍「顺手关掉」系统的结果页（哪怕已经跑完/是手动模式，也别让完成按钮挡在那） */
+    var canTidy by mutableStateOf(false)
+        private set
+
     private val main = Handler(Looper.getMainLooper())
     private var queue = ArrayList<Job>()
     private var appCtx: Context? = null
@@ -65,6 +76,8 @@ object UninstallCenter {
     private var retries = 0
     /** 这一次的系统卸载弹窗到底有没有真的弹出来（无障碍服务看到窗口就置真） */
     private var dialogSeen = false
+    /** 这一次的系统窗口里出现过「已卸载 / 卸载失败」这类结果页 */
+    private var resultSeen = false
     private var clickDog: Runnable? = null
 
     /** 从 Dialog 里拿到的 Context 往往是被包了一层的，往上剥到 Activity */
@@ -183,9 +196,9 @@ object UninstallCenter {
         if (jobs.isEmpty() || running) return
         appCtx = ctx.applicationContext
         activityRef = findActivity(ctx)?.let { java.lang.ref.WeakReference(it) }
-        queue = ArrayList(jobs)
         auto = autoMode
         running = true
+        canTidy = true
         total = jobs.size
         doneCount = 0
         results = emptyList()
@@ -193,6 +206,24 @@ object UninstallCenter {
         currentPkg = null
         expectedPackage = null
         dismissMode = false
+        resultSeen = false
+        // 系统自带应用（没被更新过的）系统根不允许删：自动模式弹了也是白弹，还会卡在「完成」页。
+        // 这类直接秒判 + 给准确原因，不占用户时间；手动模式不拦，让用户自己去系统里试。
+        val runList = ArrayList<Job>()
+        if (autoMode) {
+            for (j in jobs) {
+                if (isSystemApp(ctx, j.pkg)) {
+                    results = results + Result(
+                        j.label, j.pkg, false,
+                        "系统自带应用：系统只允许卸载更新（还原成出厂版本），本体删不掉，已跳过"
+                    )
+                    doneCount += 1
+                } else runList.add(j)
+            }
+        } else {
+            runList.addAll(jobs)
+        }
+        queue = runList
         register(appCtx ?: return)
         next()
     }
@@ -211,12 +242,60 @@ object UninstallCenter {
         cancelClickDog()
         cancelTimeout()
         unregister()
+        canTidy = false
         if (reason != null) message = reason
     }
 
     /** 无障碍服务看到系统卸载窗口了：说明这次弹窗成功了，不需要重发 */
     fun noteDialogSeen() {
         dialogSeen = true
+        // 手动模式没有「我点了卸载」这个信号，只能一看到弹窗就开始盯包：包没了就是成功
+        if (!auto) currentPkg?.let { if (poller == null) startFastPoll(it) }
+    }
+
+    /** 无障碍服务在系统窗口里看到了「已卸载 / 卸载成功 / 卸载失败」这类结果页 */
+    fun noteResultSeen() {
+        resultSeen = true
+    }
+
+    /**
+     * 系统那个卸载窗口没了（被关掉 / 用户点取消 / 被系统收走）。
+     * 手动模式全靠这个判断「用户点了取消」：包还在、也没有结果页 → 就是取消。
+     */
+    fun noteDialogClosed() {
+        if (!running) return
+        val pkg = currentPkg ?: return
+        val ctx = appCtx ?: return
+        if (!isInstalled(ctx, pkg)) return   // 包真没了，广播/轮询会记成功
+        if (resultSeen) {
+            // 系统嘴上说卸载成功、包却还在：就是「只卸了更新」那一类
+            noteFailed("系统提示已卸载，但应用仍在（只卸掉了更新、还原成出厂版本）")
+            return
+        }
+        if (auto) return   // 自动模式弹窗消失交给点击看门狗判断，避免误判成取消
+        noteCancelled("你在系统弹窗里点了「取消」，没有卸载")
+    }
+
+    /** 用户自己取消了：单独一类，既不算成功也不算失败 */
+    fun noteCancelled(reason: String) {
+        if (!running) return
+        val pkg = currentPkg ?: return
+        finishOne(Result(currentLabel, pkg, false, reason, cancelled = true))
+        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 120)
+        main.postDelayed({ if (running) next() }, 260)
+    }
+
+    /** 收尾一个：清状态、计数、切到「只点关闭」模式 */
+    private fun finishOne(r: Result) {
+        results = results + r
+        currentPkg = null
+        expectedPackage = null
+        pendingLaunch = null
+        cancelClickDog()
+        cancelTimeout()
+        doneCount += 1
+        dismissMode = true
+        resultSeen = false
     }
 
     /**
@@ -229,17 +308,47 @@ object UninstallCenter {
         if (!running) return
         val pkg = currentPkg ?: return
         cancelClickDog()
+        // 点完就开高频轮询：这个包一消失（250ms 内）立刻算成功，不等广播、不等弹窗
+        startFastPoll(pkg)
         val r = Runnable {
             if (!running || currentPkg != pkg) return@Runnable
             noteFailed("点了卸载但系统没有完成（可能是系统应用被拒绝）")
         }
         clickDog = r
-        main.postDelayed(r, 5000L)
+        main.postDelayed(r, 2200L)
+    }
+
+    private var poller: Runnable? = null
+
+    /** 每 250ms 问一次系统「这个包还在不在」，最多问 6 秒；不在了就当场记成功 */
+    private fun startFastPoll(pkg: String) {
+        stopFastPoll()
+        val ctx = appCtx ?: return
+        var left = 24
+        val r = object : Runnable {
+            override fun run() {
+                if (!running || currentPkg != pkg || left-- <= 0) { poller = null; return }
+                if (!isInstalled(ctx, pkg)) {
+                    poller = null
+                    onRemoved(pkg)
+                    return
+                }
+                main.postDelayed(this, 250)
+            }
+        }
+        poller = r
+        main.postDelayed(r, 250)
+    }
+
+    private fun stopFastPoll() {
+        poller?.let { main.removeCallbacks(it) }
+        poller = null
     }
 
     private fun cancelClickDog() {
         clickDog?.let { main.removeCallbacks(it) }
         clickDog = null
+        stopFastPoll()
     }
 
     /** 窗口焦点回来了（系统弹窗关掉、我们重新可见）：把被系统拦住的发起补上 */
@@ -299,20 +408,20 @@ object UninstallCenter {
                 } else {
                     results = results + Result(name, pkg, true)
                 }
-            }, 350)
+            }, 160)
             currentPkg = null
             pendingLaunch = null
             cancelClickDog()
             doneCount += 1
             cancelTimeout()
+            resultSeen = false
             // 结果页（完成/下一步）顺手点掉：不挡路就更快，挡路时也能被清掉
             dismissMode = true
-            main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 320)
+            main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 120)
             // 不等结果页点完，立刻进入下一个：能自动弹的 ROM 走最快那条路
             main.postDelayed({
-                dismissMode = false
                 if (running) next()
-            }, 420)
+            }, 240)
             return
         }
         // 用户自己顺手在别处卸掉了其中一个，从队列里剔掉就行
@@ -333,7 +442,8 @@ object UninstallCenter {
             finish()
             return
         }
-        dismissMode = false
+        // 整批期间都允许点「完成/确定/关闭」这类收尾按钮：上个应用的结果页不点掉，下一个就弹不出来
+        dismissMode = true
         currentPkg = job.pkg
         currentLabel = job.label
         expectedPackage = if (auto) job.pkg else null
@@ -342,7 +452,7 @@ object UninstallCenter {
         cancelClickDog()
         pendingLaunch = job
         tryLaunch()
-        scheduleTimeout(if (auto) 12_000L else 90_000L)
+        scheduleTimeout(if (auto) 8_000L else 90_000L)
     }
 
     /**
@@ -376,7 +486,11 @@ object UninstallCenter {
         main.postDelayed({
             if (!running || currentPkg != job.pkg) return@postDelayed
             if (dialogSeen) return@postDelayed
-            if (retries >= 2) return@postDelayed
+            if (retries >= 2) {
+                // 连弹三次都没出来：基本就是系统拦了，别干等到超时
+                noteFailed("系统没有弹出卸载界面（可能被后台启动限制拦住了）")
+                return@postDelayed
+            }
             retries++
             pendingLaunch = job
             forceLaunch(job)
@@ -413,17 +527,10 @@ object UninstallCenter {
         val ctx = appCtx
         // 反着也要核对：广播可能没来，但包其实已经没了，这种要按成功算
         if (ctx != null && !isInstalled(ctx, pkg)) {
-            results = results + Result(name, pkg, true)
-            currentPkg = null
-            pendingLaunch = null
-            cancelClickDog()
-            doneCount += 1
-            cancelTimeout()
-            dismissMode = true
+            finishOne(Result(name, pkg, true))
             main.postDelayed({
-                dismissMode = false
                 if (running) next()
-            }, 500)
+            }, 300)
             return
         }
         // 确认这个包确实还在，再把原因说得更准确
@@ -433,29 +540,41 @@ object UninstallCenter {
         } else {
             reason
         }
-        results = results + Result(name, pkg, false, finalReason)
-        currentPkg = null
-        pendingLaunch = null
-        expectedPackage = null
-        doneCount += 1
-        cancelTimeout()
-        dismissMode = true
-        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 260)
+        finishOne(Result(name, pkg, false, finalReason))
+        // 失败大多停在「应用并未卸载/完成」的结果页上：多补几脚，别让那页挡着下一个
+        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 120)
+        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 480)
+        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 820)
         main.postDelayed({
-            dismissMode = false
             if (running) next()
-        }, 700)
+        }, 620)
     }
 
     private fun finish() {
         val ok = results.count { it.ok }
-        val bad = results.count { !it.ok }
+        val cancel = results.count { it.cancelled }
+        val bad = results.count { !it.ok && !it.cancelled }
         stop(null)
+        // 跑完也再收拾一下尾巴：系统那个「已卸载 · 完成」不点掉会一直挂在屏幕上
+        canTidy = true
+        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 150)
+        main.postDelayed({ try { UninstallService.instance?.kick() } catch (_: Throwable) {} }, 600)
+        main.postDelayed({ canTidy = false }, 1800)
         message = when {
             results.isEmpty() -> "没有应用被处理"
-            bad == 0 -> "已卸载 $ok 个应用"
-            ok == 0 -> "全部失败：$bad 个都没卸掉，原因见下面的列表"
-            else -> "成功 $ok 个，失败 $bad 个（原因见下面的列表）"
+            cancel == 0 && bad == 0 -> "已卸载 $ok 个应用"
+            ok == 0 && bad == 0 -> "全部取消：$cancel 个都没有卸载"
+            ok == 0 -> buildString {
+                append("没有一个卸载成功：失败 $bad 个")
+                if (cancel > 0) append("，取消 $cancel 个")
+                append("（原因见下面的列表）")
+            }
+            else -> buildString {
+                append("成功 $ok 个")
+                if (cancel > 0) append("，取消 $cancel 个")
+                if (bad > 0) append("，失败 $bad 个")
+                if (bad > 0) append("（原因见下面的列表）")
+            }
         }
         currentLabel = ""
     }
