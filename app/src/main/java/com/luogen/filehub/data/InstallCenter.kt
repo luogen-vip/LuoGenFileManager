@@ -112,6 +112,7 @@ object InstallCenter {
         cancelTimeout()
         stopPoll()
         stopTicker()
+        clearProgress()
         if (reason != null) message = reason
     }
 
@@ -180,6 +181,7 @@ object InstallCenter {
         }
         if (pkg != null) startPoll(pkg, job)
         scheduleTimeout(if (auto) 90_000L else 180_000L)
+        saveProgress()
     }
 
     /** 每 300ms 问系统一次：包装上了没 / 更新了没。装上了立刻算成功，不等页面文字 */
@@ -237,8 +239,12 @@ object InstallCenter {
         val job = cur ?: return
         val ctx = appCtx ?: return
         val pkg = try { pkgOf(ctx, job.path) } catch (_: Throwable) { null }
-        if (pkg != null && isInstalled(ctx, pkg)) return
-        fail("你在系统安装窗口里取消了安装", cancelled = true)
+        // 窗口关了不代表没在装：有些 ROM 把界面收掉后后台还在装。等 1.2 秒再看一眼
+        main.postDelayed({
+            if (!running || closing || cur !== job) return@postDelayed
+            if (pkg != null && isInstalled(ctx, pkg)) return@postDelayed
+            fail("你在系统安装窗口里取消了安装", cancelled = true)
+        }, 1200)
     }
 
     private fun succeed(job: Job) {
@@ -291,6 +297,44 @@ object InstallCenter {
         timeout = null
     }
 
+    /** 把「还没处理完的」记到本地：万一进程被系统杀掉，下次打开能告诉用户 */
+    private fun saveProgress() {
+        try {
+            val c = appCtx ?: return
+            val sp = c.getSharedPreferences("install_progress", Context.MODE_PRIVATE)
+            val left = ArrayList<String>()
+            cur?.let { left.add(it.path) }
+            queue.forEach { left.add(it.path) }
+            if (left.isEmpty()) sp.edit().remove("left").apply()
+            else sp.edit().putString("left", left.joinToString("\n")).apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun clearProgress() {
+        try {
+            val c = appCtx ?: return
+            c.getSharedPreferences("install_progress", Context.MODE_PRIVATE).edit().remove("left").apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 上次有没有没跑完的批量安装（进程被杀 / 被中断） */
+    fun interruptedCount(ctx: Context): Int = try {
+        val s = ctx.getSharedPreferences("install_progress", Context.MODE_PRIVATE)
+            .getString("left", "") ?: ""
+        s.split("\n").count { it.isNotBlank() }
+    } catch (_: Throwable) {
+        0
+    }
+
+    fun clearInterrupted(ctx: Context) {
+        try {
+            ctx.getSharedPreferences("install_progress", Context.MODE_PRIVATE).edit().remove("left").apply()
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun finish() {
         val ok = results.count { it.ok }
         val cancel = results.count { it.cancelled }
@@ -302,6 +346,7 @@ object InstallCenter {
         cancelTimeout()
         stopPoll()
         stopTicker()
+        clearProgress()
         // 最后一个「完成」也帮你点掉
         tidy = true
         listOf(80L, 300L, 650L, 1100L, 1700L, 2500L).forEach { ms ->

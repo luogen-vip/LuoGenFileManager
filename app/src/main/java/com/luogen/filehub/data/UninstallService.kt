@@ -57,6 +57,8 @@ class UninstallService : AccessibilityService() {
     private var installAt = 0L
     private var installBoxClicks = 0
     private var installStall = 0
+    /** 上次点勾选的时间：点完等它刷新，1.2 秒内不再点，免得「勾上→又被点掉→再勾上」来回跳 */
+    private var consentAt = 0L
     private var installDialogUp = false
     private var installGoneTicks = 0
 
@@ -325,11 +327,13 @@ class UninstallService : AccessibilityService() {
         // 不是标准安装器的包（比如荣耀系统管家）：页面里必须真有「安装」，否则不碰
         if (!strict && !all.contains("安装")) return
 
-        // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用
-        if (installBoxClicks < 4) {
+        // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用。
+        //    点完必须等页面刷新：以前 150ms 一轮，勾上又被自己点掉，来回跳。
+        if (installBoxClicks < 6 && now - consentAt > 1200) {
             val box = findUnchecked(root)
             if (box != null) {
                 installBoxClicks++
+                consentAt = now
                 installAt = now
                 clickNode(box)
                 return
@@ -337,8 +341,19 @@ class UninstallService : AccessibilityService() {
             val consent = findConsentText(root)
             if (consent != null) {
                 installBoxClicks++
+                consentAt = now
                 installAt = now
                 clickNode(consent)
+                return
+            }
+        }
+
+        // ①.5 「要不要开启安全模式 / 纯净模式」这类插播弹窗：能关就关，弹几次关几次
+        if (promoWords.any { all.contains(it) }) {
+            val d = pickPromoDismiss(root)
+            if (d != null) {
+                installAt = now
+                clickNode(d)
                 return
             }
         }
@@ -394,6 +409,45 @@ class UninstallService : AccessibilityService() {
         main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 200)
     }
 
+    /** 关掉「开启安全模式 / 纯净模式」这类插播弹窗：文字按钮优先，没有文字就点右上角的 × */
+    private fun pickPromoDismiss(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val cands = ArrayList<Cand>()
+        walk(root) { n ->
+            val t = labelOf(n) ?: return@walk
+            val low = t.lowercase()
+            if (t.length > 12) return@walk
+            var score = when {
+                low.contains("暂不") || low.contains("不开启") || low.contains("先不用") ||
+                    low.contains("以后再说") || low.contains("跳过") || low.contains("不了") ||
+                    low.contains("残忍拒绝") || low.contains("下次再说") -> 130
+                low == "关闭" || low == "取消" || low == "close" || low == "cancel" -> 110
+                low == "×" || low == "x" || low == "✕" -> 120
+                else -> 0
+            }
+            if (score > 0) {
+                if (n.isClickable) score += 8
+                cands.add(Cand(n, score))
+            }
+        }
+        val byText = best(cands)
+        if (byText != null) return byText
+        // 纯图标的 ×：找右上角可点的那个
+        var corner: AccessibilityNodeInfo? = null
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        walk(root) { n ->
+            if (corner != null || !n.isClickable) return@walk
+            val cls = n.className?.toString().orEmpty()
+            if (!cls.contains("Image") && !cls.contains("Button") && !cls.contains("View")) return@walk
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            if (r.width() in 1..200 && r.height() in 1..200 &&
+                r.centerY() < screenH * 0.3f && r.centerX() > screenW * 0.72f
+            ) corner = n
+        }
+        return corner
+    }
+
     /** 失败原因：优先照抄页面上真正写的那句，别自己编 */
     private fun reasonOf(texts: List<String>, key: String): String {
         val raw = (texts.filter { t -> t.contains(key) }.maxByOrNull { it.length }
@@ -443,6 +497,11 @@ class UninstallService : AccessibilityService() {
         "安装被阻止", "不允许安装", "解析错误", "解析失败", "安装包损坏", "文件损坏", "无效的安装包",
         "签名不一致", "签名冲突", "版本低于", "版本过低", "低于当前版本", "降级", "空间不足", "存储空间不足",
         "INSTALL_FAILED"
+    )
+    /** 「叫你去开安全模式/纯净模式」的插播弹窗 */
+    private val promoWords = listOf(
+        "开启安全模式", "开启纯净模式", "启用安全模式", "启用纯净模式", "开启安全防护",
+        "启动安全模式", "开启应用安全", "开启保护模式", "纯净模式更安全", "安全模式可"
     )
     private val typeWords = listOf("输入应用名称", "请输入应用名称", "确认应用名称", "应用名称后继续", "输入应用名")
     private val doneWords = listOf("安装完成", "应用已安装", "已安装", "安装成功", "installed")
