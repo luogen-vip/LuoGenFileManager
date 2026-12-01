@@ -633,17 +633,16 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 // 未知后缀（比如自己改的 tx2）：先嗅探内容，是文本就用内置查看器，不再甩给系统
                 else -> if (com.luogen.filehub.data.TypeDetect.looksText(file)) {
                     nav.push(Screen.TextView(item.path))
-                } else if (item.path.startsWith(com.luogen.filehub.data.ExternalOpen.dir(ctx).absolutePath + File.separator)) {
-                    // 从别的 App 转进来的文件、应用内确实预览不了：转给别的应用打开，
-                    // 并且把自己的入口排除掉，避免“选自己→再弹选择器→再选自己”的死循环
-                    val handed = com.luogen.filehub.data.FileOps.openWithOther(ctx, item.path, item.mime)
-                    if (!handed) {
-                        android.widget.Toast.makeText(
-                            ctx, "这个文件应用内打不开，也没有其他应用能打开它", android.widget.Toast.LENGTH_LONG
-                        ).show()
-                    }
                 } else {
-                    com.luogen.filehub.data.FileOps.openWith(ctx, item.path, item.mime)
+                    // 不认识的格式也先给一页「这是什么文件、为什么打不开、文件头长啥样」，
+                    // 不再一上来就弹系统选择框；要交给别的应用，页面顶部的「其它应用」随时能点
+                    val page = try {
+                        com.luogen.filehub.data.FileIntro.page(ctx, file)
+                    } catch (_: Throwable) { null }
+                    if (page != null) nav.push(Screen.WebView(page.absolutePath))
+                    else android.widget.Toast.makeText(
+                        ctx, "这个文件读不出来：可能被删除、没有权限，或存储卡已拔出", android.widget.Toast.LENGTH_LONG
+                    ).show()
                 }
             }
         }

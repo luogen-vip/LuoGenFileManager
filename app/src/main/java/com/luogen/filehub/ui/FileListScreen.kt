@@ -185,12 +185,27 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     }
     val pathHit = pathRes?.takeIf { it.kind == PathProbe.FILE || it.kind == PathProbe.DIR }
 
-    val filtered = remember(items, query, favFilter) {
+    // 媒体库索引有延迟：刚下载的文件可能还没进索引。搜索时再落磁盘按名字扫一遍，避免「明明在却搜不到」
+    var extra by remember(cat) { mutableStateOf<List<com.luogen.filehub.model.FileItem>>(emptyList()) }
+    LaunchedEffect(cat, query) {
+        if (query.isBlank()) {
+            extra = emptyList()
+        } else {
+            kotlinx.coroutines.delay(200)
+            extra = withContext(Dispatchers.IO) {
+                runCatching { com.luogen.filehub.data.QuickFind.search(cat, query) }.getOrDefault(emptyList())
+            }
+        }
+    }
+
+    val filtered = remember(items, query, favFilter, extra) {
         var list = items
         if (query.isNotBlank()) {
             list = list.filter {
                 it.name.contains(query, true) || it.label.contains(query, true) || it.packageName.contains(query, true)
             }
+            // 磁盘上真实扫到的结果补齐进来（同一个文件只留一份）
+            list = (list + extra.filter { it.name.contains(query, true) }).distinctBy { it.path }
         }
         if (favFilter != null) list = list.filter { itemCat(it) == favFilter }
         list

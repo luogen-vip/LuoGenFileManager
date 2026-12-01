@@ -18,7 +18,8 @@ object DocHtml {
 
     val EXT = setOf(
         "docx", "docm", "dotx", "doc", "dot", "xlsx", "xlsm", "pptx", "pptm",
-        "odt", "ods", "odp", "rtf", "wps", "et", "dps"
+        "odt", "ods", "odp", "rtf", "wps", "et", "dps",
+        "db", "sqlite", "sqlite3", "db3", "sqlitedb"
     )
 
     fun supports(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in EXT
@@ -38,6 +39,7 @@ object DocHtml {
                 "odt", "ods", "odp" -> Result(OdfConv.html(file), null)
                 "rtf" -> Result(RtfConv.html(file), null)
                 "doc", "dot", "wps" -> Result(DocOldConv.html(file), OLD_DOC_NOTE)
+                "db", "sqlite", "sqlite3", "db3", "sqlitedb" -> Result(SqliteConv.html(file), null)
                 else -> Result(errorPage("不认识的文档类型", "后缀 .$ext 不在内置渲染范围里，可以试试「其它应用打开」。"), null)
             }
         } catch (e: Throwable) {

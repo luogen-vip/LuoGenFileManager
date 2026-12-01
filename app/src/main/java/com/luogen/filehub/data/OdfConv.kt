@@ -298,6 +298,8 @@ internal object RtfConv {
                                         var code = v ?: 0
                                         if (code < 0) code += 65536
                                         out.append(esc(code.toChar().toString()))
+                                        // Word 会在 \uNNNN 后面补一个替代字符（通常是 ?），要吃掉它
+                                        if (k < src.length && src[k] == '?') k++
                                     }
                                     "trowd" -> if (!inTable) { out.append("</p><table>"); inTable = true }
                                     "cell", "cellx" -> if (inTable) out.append("</td><td>")
