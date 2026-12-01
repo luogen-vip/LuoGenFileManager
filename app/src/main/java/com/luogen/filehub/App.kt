@@ -22,6 +22,10 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
+        // 改名成功后立刻让列表里的那一条换成新名字，不用等媒体库重建索引
+        com.luogen.filehub.data.FileOps.onRenamed = { oldPath, newPath ->
+            try { com.luogen.filehub.ui.AppState.renameInCache(oldPath, newPath) } catch (_: Throwable) {}
+        }
 
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, e ->

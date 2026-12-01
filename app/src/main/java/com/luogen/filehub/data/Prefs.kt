@@ -163,6 +163,72 @@ object Prefs {
         commit { putString("orig_names", obj.toString()) }
     }
 
+    // ---------- 改名映射（解决 MediaStore 索引滞后：改完名列表还是旧名字/旧路径） ----------
+    private fun renamesObj(): JSONObject? = try {
+        JSONObject(sp.getString("renames", "{}") ?: "{}")
+    } catch (_: Exception) { null }
+
+    private fun saveRenames(obj: JSONObject) {
+        // 只留最近 400 条，避免无限长大
+        try {
+            if (obj.length() > 400) {
+                val keys = obj.keys().asSequence().toList()
+                keys.take(keys.size - 400).forEach { obj.remove(it) }
+            }
+        } catch (_: Exception) {}
+        commit { putString("renames", obj.toString()) }
+    }
+
+    /** 记下「旧路径 → 新路径」，列表查询时据此把 MediaStore 里的旧记录换成新名字 */
+    fun recordRename(oldPath: String, newPath: String) {
+        if (oldPath == newPath) return
+        val obj = renamesObj() ?: JSONObject()
+        try { obj.put(oldPath, newPath) } catch (_: Exception) {}
+        saveRenames(obj)
+    }
+
+    fun forgetRename(oldPath: String) {
+        val obj = renamesObj() ?: return
+        if (obj.has(oldPath)) { obj.remove(oldPath); saveRenames(obj) }
+    }
+
+    /** 把列表里 MediaStore 还留着的旧路径/旧名字换成改名后的真实值，并去掉重复项 */
+    fun applyRenames(items: List<com.luogen.filehub.model.FileItem>): List<com.luogen.filehub.model.FileItem> {
+        val obj = renamesObj() ?: return items
+        if (obj.length() == 0) return items
+        var touched = false
+        val out = ArrayList<com.luogen.filehub.model.FileItem>(items.size)
+        for (it in items) {
+            val np = try { obj.optString(it.path, "") } catch (_: Exception) { "" }
+            if (np.isEmpty()) { out.add(it); continue }
+            val nf = java.io.File(np)
+            if (nf.exists()) {
+                touched = true
+                out.add(
+                    it.copy(
+                        path = np,
+                        name = nf.name,
+                        size = if (nf.isFile) nf.length() else it.size,
+                        modified = if (nf.lastModified() > 0) nf.lastModified() else it.modified,
+                        mime = if (it.mime.isEmpty()) com.luogen.filehub.data.TypeDetect.mimeOf(nf.name) else it.mime
+                    )
+                )
+            } else {
+                forgetRename(it.path)
+                out.add(it)
+            }
+        }
+        return if (touched) out.distinctBy { it.path } else out
+    }
+
+    /** 让系统媒体库立刻重新登记这两个路径，别让索引一直记着旧名字 */
+    fun scanPaths(vararg paths: String) {
+        val c = appCtx ?: return
+        try {
+            android.media.MediaScannerConnection.scanFile(c, paths, null, null)
+        } catch (_: Throwable) {}
+    }
+
     fun moveOriginal(from: String, to: String) {
         val obj = try { JSONObject(sp.getString("orig_names", "{}") ?: "{}") } catch (_: Exception) { JSONObject() }
         val v = obj.optString(from, "")

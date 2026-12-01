@@ -522,7 +522,9 @@ fun BrowseScreen(
                                         DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; showRename = item })
                                         DropdownMenuItem(text = { Text("恢复默认名") }, onClick = {
                                             menu = false
-                                            toast = FileOps.restoreDefault(item) ?: "已恢复"
+                                            val wasDefault = FileOps.defaultNameOf(item) == item.name
+                                            val err = FileOps.restoreDefault(item)
+                                            toast = err ?: if (wasDefault) "本来就是默认名字" else "已恢复默认名"
                                             AppState.markDataChanged()
                                         })
                                         DropdownMenuItem(text = { Text(if (Prefs.isFav(item.path)) "取消收藏" else "收藏") }, onClick = {

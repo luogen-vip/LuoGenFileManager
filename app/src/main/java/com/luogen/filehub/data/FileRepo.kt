@@ -77,7 +77,8 @@ class FileRepo(private val ctx: Context) {
             }
         } catch (_: Exception) {
         }
-        return out
+        // 媒体库索引有延迟：刚改完名的文件可能还挂着旧名字/旧路径，这里按改名记录纠正
+        return try { Prefs.applyRenames(out) } catch (_: Throwable) { out }
     }
 
     private fun countUri(uri: Uri, selection: String? = null): Int = try {
