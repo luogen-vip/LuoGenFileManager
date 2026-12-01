@@ -145,6 +145,7 @@ fun BrowseScreen(
         try { listState.scrollToItem(0) } catch (_: Throwable) {}
     }
 
+
     fun saveQuery() = AppState.setBrowseQuery(stateKey, current.absolutePath, query)
 
     // 切目录：先把当前目录的搜索词存起来，再把目标目录上次的搜索词恢复出来
@@ -241,6 +242,32 @@ fun BrowseScreen(
             val f = if (query.isBlank()) items else items.filter { it.name.contains(query, true) }
             Sorter.sort(f, sortMode, asc, dirsFirst = true)
         }
+    }
+
+    // ---- 进出位置归位：记住“第一眼看到的那一项”，回来按项找回 ----
+    val curDisplay by rememberUpdatedState(display)
+    val curRootCount by rememberUpdatedState(if (current.absolutePath == rootPath) volumes.count { it.removable } else 0)
+    DisposableEffect(scrollKey) {
+        onDispose {
+            try {
+                val idx = listState.firstVisibleItemIndex
+                val off = listState.firstVisibleItemScrollOffset
+                val head = curRootCount
+                val k = if (idx < head) null else curDisplay.getOrNull(idx - head)?.key
+                if (k != null) AppState.keepAnchor(scrollKey, AppState.ListAnchor(k, off, false))
+            } catch (_: Throwable) {}
+        }
+    }
+    var anchorDone by remember(scrollKey) { mutableStateOf(false) }
+    LaunchedEffect(scrollKey, display.size, loading, loadedPath) {
+        if (anchorDone) return@LaunchedEffect
+        if (loading || display.isEmpty()) return@LaunchedEffect
+        anchorDone = true
+        val a = AppState.anchorOf(scrollKey) ?: return@LaunchedEffect
+        val head = if (current.absolutePath == rootPath) volumes.count { it.removable } else 0
+        val idx = display.indexOfFirst { it.key == a.key }
+        if (idx < 0) return@LaunchedEffect
+        try { listState.scrollToItem(idx + head, a.offset) } catch (_: Throwable) {}
     }
 
     val selItems = remember(selected, display) { display.filter { selected.contains(it.key) } }
