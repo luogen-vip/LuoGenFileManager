@@ -134,6 +134,8 @@ class MainActivity : ComponentActivity() {
         try { com.luogen.filehub.data.QuickShortcuts.refresh(this) } catch (_: Throwable) {}
         // 每次回前台都重读一次无障碍状态：从设置里刚开/刚关都能立刻反映
         try { com.luogen.filehub.data.UninstallCenter.watch(this); com.luogen.filehub.data.UninstallCenter.refreshAcc() } catch (_: Throwable) {}
+        // 批量安装还在跑：从系统安装页退回我们这里，立刻把下一个接着弹出来
+        try { com.luogen.filehub.data.InstallCenter.onAppResume() } catch (_: Throwable) {}
         // 兜底：万一 onCreate 那一下没接到（系统重建、intent 被后置等），回到前台时再认一次
         try {
             val req = externalReqOf(intent)

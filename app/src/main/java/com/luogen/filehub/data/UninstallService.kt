@@ -57,6 +57,19 @@ class UninstallService : AccessibilityService() {
     private var installAt = 0L
     private var installBoxClicks = 0
     private var installStall = 0
+    /** 上一次点完之后页面文字快照：一样说明这一击被系统吞了 */
+    private var instPageSig = ""
+    private var instSigTicks = 0
+    /** 页面咬死不动时，所有点击改成坐标手势（能绕过部分 ROM 的保护策略） */
+    private var gestureForced = false
+
+    /** 安装界面现在是不是还在屏幕上（Center 拉起下一个之前要等它退场） */
+    fun installerVisible(): Boolean = try {
+        val r = rootInActiveWindow
+        r != null && isMaybeInstaller(r.packageName?.toString() ?: "")
+    } catch (_: Throwable) {
+        false
+    }
     /** 上次点勾选的时间：点完等它刷新，1.2 秒内不再点，免得「勾上→又被点掉→再勾上」来回跳 */
     private var consentAt = 0L
     private var installDialogUp = false
@@ -174,6 +187,7 @@ class UninstallService : AccessibilityService() {
         if (up) {
             installDialogUp = true
             installGoneTicks = 0
+            try { InstallCenter.noteUiAlive() } catch (_: Throwable) {}
             return
         }
         if (!installDialogUp) return
@@ -320,9 +334,26 @@ class UninstallService : AccessibilityService() {
         }
         if (now - installAt < 180) return
 
+        try { InstallCenter.noteUiAlive() } catch (_: Throwable) {}
+
         val texts = ArrayList<String>()
         collectTexts(root, texts, 800)
         val all = texts.joinToString(" ").lowercase()
+
+        // 页面是否还在动：连续几轮文字一模一样 = 我们点不动（有的 ROM 返回 true 却没反应）
+        if (all == instPageSig) {
+            instSigTicks++
+            if (instSigTicks >= 3) gestureForced = true
+            if (instSigTicks >= 14) {
+                instSigTicks = 0
+                InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(40) ?: "这个页面")
+                return
+            }
+        } else {
+            instPageSig = all
+            instSigTicks = 0
+            gestureForced = false
+        }
 
         // 不是标准安装器的包（比如荣耀系统管家）：页面里必须真有「安装」，否则不碰
         if (!strict && !all.contains("安装")) return
@@ -376,6 +407,7 @@ class UninstallService : AccessibilityService() {
                 installAt = now
                 clickNode(t)
             }
+            // 先把「完成/确定/知道了」点掉再交差，别让下一个安装被这张失败页挡住
             InstallCenter.noteBlocked(reasonOf(texts, failKey))
             return
         }
@@ -483,13 +515,18 @@ class UninstallService : AccessibilityService() {
         } catch (_: Throwable) {
             false
         }
-        if (!ok) tapCenter(n)
+        // ok==true 也可能被安全策略吞掉（未备案/风险页最常见），这种情况必须补坐标手势
+        if (!ok || gestureForced) tapCenter(n)
     }
 
     private val avoidWords = listOf("取消", "关闭", "返回", "放弃", "不允许", "拒绝", "稍后", "以后再说", "退出", "cancel", "close", "back")
 
     /** 真正的硬阻断：只有页面明确这么说、而且确实没有可点按钮时才算 */
-    private val blockWords = listOf("纯净模式", "仅允许安装应用市场", "仅支持应用市场安装", "安全策略禁止")
+    private val blockWords = listOf(
+        "纯净模式", "仅允许安装应用市场", "仅支持应用市场安装", "安全策略禁止",
+        "未备案", "没有备案", "未完成备案", "工信部", "开发者验证", "未通过开发者验证",
+        "未经安全审核", "无法验证开发者", "未上架应用市场"
+    )
 
     /** 失败/被拒的提示语：认得越多，给出的原因越准 */
     private val failWords = listOf(
@@ -501,7 +538,8 @@ class UninstallService : AccessibilityService() {
     /** 「叫你去开安全模式/纯净模式」的插播弹窗 */
     private val promoWords = listOf(
         "开启安全模式", "开启纯净模式", "启用安全模式", "启用纯净模式", "开启安全防护",
-        "启动安全模式", "开启应用安全", "开启保护模式", "纯净模式更安全", "安全模式可"
+        "启动安全模式", "开启应用安全", "开启保护模式", "纯净模式更安全", "安全模式可",
+        "暂不开启", "不开启安全"
     )
     private val typeWords = listOf("输入应用名称", "请输入应用名称", "确认应用名称", "应用名称后继续", "输入应用名")
     private val doneWords = listOf("安装完成", "应用已安装", "已安装", "安装成功", "installed")
