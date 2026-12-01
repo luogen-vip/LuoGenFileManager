@@ -158,7 +158,7 @@ class UninstallService : AccessibilityService() {
         }
         UninstallCenter.noteDialogSeen()
         val now = System.currentTimeMillis()
-        if (now - lastClickAt < 340) return
+        if (now - lastClickAt < 220) return
 
         val texts = ArrayList<String>()
         collectTexts(root, texts, 600)
@@ -268,8 +268,9 @@ class UninstallService : AccessibilityService() {
     private fun pickDismiss(root: AccessibilityNodeInfo, all: String): AccessibilityNodeInfo? {
         val hasDone = doneCtx.any { all.contains(it) }
         val hasFail = failureCtx.any { all.contains(it) }
-        // 只在“结果页 / 失败页”上点，避免把还没点确认的卸载弹窗点掉
-        if (!hasDone && !hasFail && !all.contains("完成") && !all.contains("成功")) return null
+        // 只在真正的「结果页 / 失败页」上点：一定要有「已卸载 / 卸载失败」这类结论文字。
+        // 光看到「完成 / 成功」不算数——有的确认页文案里就带这几个字，点了等于替你点了确定。
+        if (!hasDone && !hasFail) return null
         val dismissWords = listOf(
             "完成", "完成卸载", "好的", "我知道了", "知道了", "关闭", "确定", "确认",
             "下一步", "下一个", "继续", "ok", "done", "next", "continue", "close"
