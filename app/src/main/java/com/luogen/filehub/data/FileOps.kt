@@ -153,6 +153,9 @@ object FileOps {
         return ok
     }
 
+    /** 改名成功后通知界面：把列表里这一条立刻换成新名字，不用等重新扫描 */
+    var onRenamed: ((oldPath: String, newPath: String) -> Unit)? = null
+
     /** 重命名，返回错误信息（成功返回 null） */
     fun rename(item: FileItem, newName: String): String? {
         val src = File(item.path)
@@ -171,29 +174,53 @@ object FileOps {
             Prefs.removeFav(item.path)
             Prefs.addFav(target.absolutePath)
         }
+        afterRename(item.path, target.absolutePath)
         return null
     }
 
-    /** 恢复默认名（原名 + 用文件头识别真实类型修正后缀） */
+    /** 改名/恢复默认名之后统一收尾：记映射、让媒体库重新登记、通知界面就地更新 */
+    private fun afterRename(oldPath: String, newPath: String) {
+        try { Prefs.recordRename(oldPath, newPath) } catch (_: Throwable) {}
+        try { Prefs.scanPaths(oldPath, newPath) } catch (_: Throwable) {}
+        try { onRenamed?.invoke(oldPath, newPath) } catch (_: Throwable) {}
+    }
+
+    /** 这个文件「恢复默认名」之后应该叫什么（不真的改，只算） */
+    fun defaultNameOf(item: FileItem): String {
+        val f = File(item.path)
+        val orig = Prefs.originalOf(item.path) ?: item.name
+        val realExt = try { TypeDetect.detectByMagic(f) } catch (_: Throwable) { null }
+        val origExt = orig.substringAfterLast('.', "")
+        return if (origExt.isEmpty() && realExt != null) "$orig.$realExt" else orig
+    }
+
+    /** 改名后同步收藏、原始名记录里那条路径 */
+    private fun remapPath(oldPath: String, newPath: String) {
+        try { Prefs.moveOriginal(oldPath, newPath) } catch (_: Throwable) {}
+        try {
+            if (Prefs.isFav(oldPath)) { Prefs.removeFav(oldPath); Prefs.addFav(newPath) }
+        } catch (_: Throwable) {}
+    }
+
+    /** 恢复默认名（原名 + 用文件头识别真实类型修正后缀）；成功或本来就是默认名返回 null */
     fun restoreDefault(item: FileItem): String? {
         val f = File(item.path)
         if (!f.exists()) return "文件不存在"
-        val orig = Prefs.originalOf(item.path) ?: item.name
-        val realExt = TypeDetect.detectByMagic(f)
-        val origExt = orig.substringAfterLast('.', "")
-        // 有记录就严格恢复记录的原名（含原后缀）；只有原名没后缀时才用文件头补后缀
-        val targetName = if (origExt.isEmpty() && realExt != null) "$orig.$realExt" else orig
-        if (targetName == f.name) return "已经是默认名称"
+        val targetName = defaultNameOf(item)
+        if (targetName == f.name) return null
+        if (targetName.contains('/') || targetName.contains('\\')) return "原名里有非法字符"
         val target = File(f.parentFile, targetName)
         if (target.exists() && target.absolutePath != f.absolutePath) {
             val n = uniqueTarget(f.parentFile, targetName)
-            if (!f.renameTo(n)) return "恢复失败"
-            Prefs.moveOriginal(f.absolutePath, n.absolutePath)
-            return "已恢复为 ${n.name}"
+            if (!f.renameTo(n)) return "恢复失败（可能被占用或没有权限）"
+            remapPath(f.absolutePath, n.absolutePath)
+            afterRename(f.absolutePath, n.absolutePath)
+            return null
         }
-        if (!f.renameTo(target)) return "恢复失败"
-        Prefs.moveOriginal(item.path, target.absolutePath)
-        return "已恢复为 $targetName"
+        if (!f.renameTo(target)) return "恢复失败（可能被占用或没有权限）"
+        remapPath(f.absolutePath, target.absolutePath)
+        afterRename(f.absolutePath, target.absolutePath)
+        return null
     }
 
     fun createFolder(dir: File, name: String): File? {

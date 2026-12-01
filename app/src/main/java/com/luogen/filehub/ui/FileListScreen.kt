@@ -909,8 +909,26 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 runOp("正在恢复默认名") {
                     withContext(Dispatchers.IO) {
                         var ok = 0
-                        list.forEach { s -> if (FileOps.restoreDefault(s) == null) ok++ }
-                        "处理完成：$ok/${list.size}"
+                        var skipped = 0
+                        var fail = 0
+                        var errMsg = ""
+                        list.forEach { s ->
+                            val f = File(s.path)
+                            if (!f.exists()) {
+                                fail++
+                                if (errMsg.isEmpty()) errMsg = "文件不存在"
+                                return@forEach
+                            }
+                            val target = FileOps.defaultNameOf(s)
+                            if (target == f.name) { skipped++; return@forEach }
+                            val e = FileOps.restoreDefault(s)
+                            if (e == null) ok++ else { fail++; if (errMsg.isEmpty()) errMsg = e }
+                        }
+                        val sb = StringBuilder("恢复默认名：")
+                        if (ok > 0) sb.append("已恢复 $ok 项") else sb.append("没有需要恢复的")
+                        if (skipped > 0) sb.append(" · $skipped 项本来就是默认名")
+                        if (fail > 0) sb.append(" · $fail 项失败（").append(errMsg).append("）")
+                        sb.toString()
                     }
                 }
             }
@@ -1363,7 +1381,9 @@ private fun ListCell(
                         DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; onRename(item) })
                         DropdownMenuItem(text = { Text("恢复默认名") }, onClick = {
                             menu = false
-                            onMsg(FileOps.restoreDefault(item) ?: "已恢复")
+                            val wasDefault = FileOps.defaultNameOf(item) == item.name
+                            val err = FileOps.restoreDefault(item)
+                            onMsg(err ?: if (wasDefault) "本来就是默认名字" else "已恢复默认名")
                             onRefresh()
                         })
                         DropdownMenuItem(text = { Text(if (Prefs.isFav(item.path)) "取消收藏" else "收藏") }, onClick = {

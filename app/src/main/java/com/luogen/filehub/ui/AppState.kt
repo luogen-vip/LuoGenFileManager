@@ -189,6 +189,30 @@ object AppState {
      * 某个文件被编辑/保存后调用：只把各缓存列表里这一条的大小和时间换成磁盘真实值，
      * 不清缓存、不触发重新扫描，返回列表时立刻就是新大小。
      */
+    /**
+     * 改名后立刻把缓存列表里那一条换成新路径/新名字：
+     * 不用等 MediaStore 重建索引、也不用重新扫描，返回列表时看到的就是新名字。
+     */
+    fun renameInCache(oldPath: String, newPath: String) {
+        val f = java.io.File(newPath)
+        val newName = f.name
+        val size = if (f.isFile) f.length() else 0L
+        val modified = f.lastModified().takeIf { it > 0 } ?: System.currentTimeMillis()
+        var changed = false
+        for (k in lists.keys.toList()) {
+            val l = lists[k] ?: continue
+            if (l.none { it.path == oldPath }) continue
+            lists[k] = l.map { item ->
+                if (item.path == oldPath)
+                    item.copy(path = newPath, name = newName, size = size, modified = modified)
+                else item
+            }
+            listsAt[k] = System.currentTimeMillis()
+            changed = true
+        }
+        if (changed) fileVersion++
+    }
+
     fun patchFile(path: String) {
         val f = java.io.File(path)
         val size = if (f.isFile) f.length() else 0L
