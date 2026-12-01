@@ -80,6 +80,9 @@ class UninstallService : AccessibilityService() {
     private var installPageSince = 0L
     /** 本次安装页第一次出现的时间：不依赖文字有没有变，纯按时间算 */
     private var pageStartAt = 0L
+    /** 页面文字段数上次变化的时间：页面还在变就说明系统还在推进，绝不能按返回 */
+    private var lastSegAt = 0L
+    private var lastSegCount = -1
     /** 应用市场页面：里面的「安装」全是推荐应用，绝不点 */
     private var marketBackAt = 0L
     private var lastBtnAt = 0L
@@ -433,6 +436,8 @@ class UninstallService : AccessibilityService() {
             complianceBacks = 0
             pageStartAt = 0L
             installPageSince = 0L
+            lastSegAt = 0L
+            lastSegCount = -1
         }
         if (pageStartAt == 0L) pageStartAt = System.currentTimeMillis()
         if (InstallCenter.currentLabel != ackJobLabel) {
@@ -468,13 +473,15 @@ class UninstallService : AccessibilityService() {
         val all = texts.joinToString(" ").lowercase()
         // 系统正在干活（检测/安装/校验/解包）时页面本来就不会变，这时候绝不能按返回键
         val progressing = progressingWords.any { all.contains(it) }
+        if (texts.size != lastSegCount) { lastSegCount = texts.size; lastSegAt = System.currentTimeMillis() }
         try {
             val short = pn.substringAfterLast('.')
             InstallCenter.setDebug(
                 "pi返$complianceBacks 知$ackTried " +
                     ((now - pageStartAt) / 1000) + "s " +
                     (if (texts.isEmpty()) "无字" else texts.size.toString() + "段") +
-                    (if (progressing) "忙" else "")
+                    (if (progressing) "忙" else "") +
+                    (if (lastSegAt > 0) "静" + ((now - lastSegAt) / 1000) + "s" else "")
             )
         } catch (_: Throwable) {}
         // 页面是否还在动：连续几轮文字一模一样 = 我们点不动（有的 ROM 返回 true 却没反应）
@@ -594,9 +601,13 @@ class UninstallService : AccessibilityService() {
         // 这台机器上未备案弹窗是叠在「正在检测」页上的，那页永远显示在检测，
         // 于是「进度正常就不许按」这条规则把自己锁死了，25 秒都在等，一次都没按。
         // 真检测两三秒就过去了，超过 5.5 秒还在检测 = 实际上被弹窗挡住走不动了。
+        // 关键：页面还在变（段数在跳）说明系统还在推进，这时候按返回就是替用户点取消。
+        // 奥里昂商店那次就是：11段 → 25段 正在变，我们 5 秒一到照按，直接把它按成「取消安装」。
+        val quietFor = if (lastSegAt > 0) now - lastSegAt else now - pageStartAt
         val idleEnough = now - pageStartAt > 3500
-        val busyTooLong = now - pageStartAt > 5500
+        val busyTooLong = now - pageStartAt > 5500 && quietFor > 4500
         if (!InstallCenter.closing && now - complianceBackAt > 1400 && complianceBacks < 2 &&
+            quietFor > 2000 &&
             (busyTooLong || (!progressing && idleEnough))
         ) {
             complianceBacks++
