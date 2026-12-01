@@ -355,6 +355,34 @@ object FileOps {
         }
     }
 
+    /**
+     * 第三条通道：ACTION_INSTALL_PACKAGE。
+     * 它直接进系统安装器，不经过「用文件打开 APK」那条链路，
+     * 荣耀/华为把「未备案 / 境外应用」提示挂在文件打开链路上的时候，这条路常常不触发。
+     */
+    fun installApkViaInstaller(ctx: Context, path: String): Boolean {
+        val f = File(path)
+        if (!f.exists()) return false
+        if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) return false
+        val uri = try {
+            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+        } catch (_: Throwable) {
+            return false
+        }
+        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            data = uri
+            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+            putExtra(Intent.EXTRA_INSTALLER_PACKAGE_NAME, ctx.packageName)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            ctx.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun installApk(ctx: Context, path: String): Boolean {
         val f = File(path)
         if (!f.exists()) return false
