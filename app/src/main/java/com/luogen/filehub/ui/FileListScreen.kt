@@ -140,7 +140,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     }
 
     // 返回键：勾选 → 清搜索词回到分类内容 → 再按才退出
-    BackHandler(enabled = selected.isNotEmpty() || query.isNotBlank()) {
+    BackHandler(enabled = !LocalPageCovered.current && (selected.isNotEmpty() || query.isNotBlank())) {
         if (selected.isNotEmpty()) selected = emptySet()
         else {
             query = ""
