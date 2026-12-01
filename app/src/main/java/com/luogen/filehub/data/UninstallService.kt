@@ -71,6 +71,8 @@ class UninstallService : AccessibilityService() {
     private var complianceBacks = 0
     /** 极速窗口：返回之后这段时间里，扫描和点击间隔压到最短，抢在系统把流程拆掉之前点完 */
     private var fastUntil = 0L
+    /** 按返回是按「哪个包」记的：同一个包最多只按一次，绝不连按 */
+    private var complianceJobLabel = ""
     /** 应用市场页面：里面的「安装」全是推荐应用，绝不点 */
     private var marketBackAt = 0L
     private var lastBtnAt = 0L
@@ -415,6 +417,10 @@ class UninstallService : AccessibilityService() {
         if (pn == packageName) return
         val strict = isInstaller(pn)
         if (!strict && !isMaybeInstaller(pn)) return
+        if (InstallCenter.currentLabel != complianceJobLabel) {
+            complianceJobLabel = InstallCenter.currentLabel
+            complianceBacks = 0
+        }
         if (root.windowId != installWin) {
             installWin = root.windowId
             installTyped = false
@@ -499,8 +505,7 @@ class UninstallService : AccessibilityService() {
                 all.contains("仍安装") || all.contains("安装此应用") || all.contains("已了解") ||
                 all.contains("我已知晓") || all.contains("确认安装")
             if (!hasMainConfirm) {
-                // 纯提示层：先正经点一次「知道了 / 我已知晓」（不是按返回，按返回必取消）。
-                // 点得动就继续；点不动就换通道，让新界面把它盖过去。
+                // 纯提示层：① 先正经点一次「知道了」，点得动就继续
                 if (clickTries < 1) {
                     val ack = pickAckBtn(root)
                     if (ack != null) {
@@ -509,6 +514,19 @@ class UninstallService : AccessibilityService() {
                         clickNode(ack)
                         return
                     }
+                }
+                // ② 点不动：按「一次」返回（连按第二下就真取消了），然后立刻极速抢点勾选+继续安装
+                if (complianceBacks < 1 && now - complianceBackAt > 2500) {
+                    complianceBacks++
+                    complianceBackAt = now
+                    installAt = now
+                    fastUntil = now + 3200
+                    backOut(1)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 60)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 160)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 300)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 480)
+                    return
                 }
             }
             if (hasMainConfirm) {
@@ -525,7 +543,7 @@ class UninstallService : AccessibilityService() {
 
         // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用。
         //    点完必须等页面刷新：以前 150ms 一轮，勾上又被自己点掉，来回跳。
-        val consentCool = if (now < fastUntil) 350L else 1200L
+        val consentCool = if (now < fastUntil) 250L else 1200L
         if (installBoxClicks < 6 && now - consentAt > consentCool) {
             val box = findUnchecked(root)
             if (box != null) {
