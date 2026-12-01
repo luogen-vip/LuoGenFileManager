@@ -80,8 +80,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var items by remember(cacheKey) { mutableStateOf(AppState.cached(cacheKey) ?: emptyList()) }
     var loading by remember(cacheKey) { mutableStateOf(AppState.cached(cacheKey) == null) }
     var query by remember(cat) { mutableStateOf(AppState.catQuery(cat)) }
-    var sortMode by remember { mutableStateOf(Prefs.sortMode()) }
-    var asc by remember { mutableStateOf(Prefs.sortAsc()) }
+    // 排序只属于当前分类：图片里改成按名称，视频/文档/压缩包/音频都不跟着变
+    val sortScope = remember(cat) { "cat_" + cat.name }
+    var sortMode by remember(sortScope) { mutableStateOf(Prefs.sortMode(sortScope)) }
+    var asc by remember(sortScope) { mutableStateOf(Prefs.sortAsc(sortScope)) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     // 搜索时的勾选和分类列表的勾选互不干扰：
     // 进搜索（包括贴路径）先把原来的勾选存起来、界面上不显示；
@@ -498,7 +500,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         },
                                         onClick = {
                                             if (sortMode == m) asc = !asc else { sortMode = m; asc = false }
-                                            Prefs.setSort(sortMode, asc)
+                                            Prefs.setSort(sortScope, sortMode, asc)
                                             sortExpanded = false
                                         }
                                     )
@@ -998,7 +1000,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                         // 按时间排序，新建的就是最新的，直接出现在最上面
                         sortMode = SortMode.TIME
                         asc = false
-                        Prefs.setSort(sortMode, asc)
+                        Prefs.setSort(sortScope, sortMode, asc)
                         force++
                         scope.launch {
                             // 等媒体库把新文件收进去再刷一次，免得刚建完列表里还是旧的顺序
