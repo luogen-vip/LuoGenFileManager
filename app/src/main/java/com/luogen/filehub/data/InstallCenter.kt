@@ -62,6 +62,7 @@ object InstallCenter {
     private var beforeUpdate = 0L
     private var timeout: Runnable? = null
     private var poller: Runnable? = null
+    private var ticker: Runnable? = null
 
     fun isInstalled(ctx: Context, pkg: String): Boolean = UninstallCenter.isInstalled(ctx, pkg)
 
@@ -96,6 +97,7 @@ object InstallCenter {
         closing = false
         tidy = false
         next()
+        startTicker()
     }
 
     fun stop(reason: String? = null) {
@@ -109,7 +111,33 @@ object InstallCenter {
         cur = null
         cancelTimeout()
         stopPoll()
+        stopTicker()
         if (reason != null) message = reason
+    }
+
+    /**
+     * 光靠无障碍事件不可靠：有的 ROM 的安装界面不发事件，或者我们启动时事件已经错过。
+     * 这里每 300ms 主动催一次，保证一定有人去看那一页。
+     */
+    private fun startTicker() {
+        stopTicker()
+        val r = object : Runnable {
+            override fun run() {
+                if (!running) {
+                    ticker = null
+                    return
+                }
+                try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
+                main.postDelayed(this, 300)
+            }
+        }
+        ticker = r
+        main.postDelayed(r, 300)
+    }
+
+    private fun stopTicker() {
+        ticker?.let { main.removeCallbacks(it) }
+        ticker = null
     }
 
     private fun next() {
@@ -273,6 +301,7 @@ object InstallCenter {
         currentLabel = ""
         cancelTimeout()
         stopPoll()
+        stopTicker()
         // 最后一个「完成」也帮你点掉
         tidy = true
         listOf(80L, 300L, 650L, 1100L, 1700L, 2500L).forEach { ms ->
