@@ -379,6 +379,8 @@ object InstallCenter {
             nextAt = System.currentTimeMillis()
             return
         }
+        // 本次任务压根没见过安装界面（可能出现的是上一个任务的残留窗口），不许判取消
+        if (!uiSeen) return
         val ctx = appCtx ?: return
         val pkg = try { pkgOf(ctx, job.path) } catch (_: Throwable) { null }
         // 窗口关了不代表没在装：有些 ROM 把界面收掉后后台还在装。等 1.2 秒再看一眼
@@ -389,7 +391,7 @@ object InstallCenter {
                 return@postDelayed
             }
             fail("你在系统安装窗口里取消了安装", cancelled = true)
-        }, 1200)
+        }, 1500)
     }
 
     private fun succeed(job: Job) {
@@ -408,7 +410,7 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 520)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 900)
         // 给「完成」页 1.2 秒退场，之后 next() 还会再等窗口真正消失
-        nextAt = System.currentTimeMillis() + 1200
+        nextAt = System.currentTimeMillis() + 900
     }
 
     private fun fail(reason: String, cancelled: Boolean = false) {
@@ -427,7 +429,7 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 140)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 600)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 1100)
-        nextAt = System.currentTimeMillis() + 1300
+        nextAt = System.currentTimeMillis() + 900
     }
 
     private fun scheduleTimeout(ms: Long) {
