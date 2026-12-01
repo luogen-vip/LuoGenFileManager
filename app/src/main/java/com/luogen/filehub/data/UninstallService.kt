@@ -76,6 +76,8 @@ class UninstallService : AccessibilityService() {
     /** 「知道了」按「包」只试一次：试过了就按返回，绝不无限重复点同一个点不动的按钮 */
     private var ackJobLabel = ""
     private var ackTried = false
+    /** 这一页文字从什么时候开始一动不动：用来判断「它就是不肯走」 */
+    private var installPageSince = 0L
     /** 应用市场页面：里面的「安装」全是推荐应用，绝不点 */
     private var marketBackAt = 0L
     private var lastBtnAt = 0L
@@ -461,6 +463,7 @@ class UninstallService : AccessibilityService() {
         // 页面是否还在动：连续几轮文字一模一样 = 我们点不动（有的 ROM 返回 true 却没反应）
         if (all == instPageSig) {
             instSigTicks++
+            if (instSigTicks == 1) installPageSince = now
             if (instSigTicks >= 3) gestureForced = true
             if (!progressing) {
                 // 备案 / 安全审核这类拦截页：确实点过几次还没反应，才换通道
@@ -479,6 +482,7 @@ class UninstallService : AccessibilityService() {
         } else {
             instPageSig = all
             instSigTicks = 0
+            installPageSince = 0L
             clickTries = 0
             gestureForced = false
         }
@@ -501,27 +505,35 @@ class UninstallService : AccessibilityService() {
             }
         }
 
-        // ⓪ 合规拦截页（未备案 / 境外应用）：
-        //    这页的「知道了」点不动，但按一下返回只是关掉这个提示，下面的安装流程还在。
-        if (!progressing && complianceWords.any { all.contains(it) }) {
-            // 关键区分：页面上还有「继续安装 / 已了解风险」这类主确认按钮 → 这是安装页，
-            // 按返回就会取消安装，绝对不能按。只有纯提示层（只剩「知道了 / 取消安装」）才可以按返回。
+        // ⓪ 合规拦截页（ICP 核准 / 未备案 / 境外应用）
+        //    「未查询到此应用的 ICP 核准信息」是叠在安装页上的模态弹窗：
+        //    背后的安装页里还留着「继续安装」的按钮，按老逻辑会被当成安装页，于是永远不按返回。
+        //    所以这里用「核准」这种只有拦截弹窗才有的字眼做硬判据，命中就直接当提示层处理。
+        val icpBlock = all.contains("核准信息") || all.contains("核准政策") || all.contains("核准申诉") ||
+            all.contains("境外应用") || all.contains("单机应用") || all.contains("icp核准") ||
+            all.contains("icp 核准")
+        val complianceHit = complianceWords.any { all.contains(it) }
+        if (complianceHit || icpBlock) {
             val hasMainConfirm = all.contains("继续安装") || all.contains("仍要安装") ||
                 all.contains("仍安装") || all.contains("安装此应用") || all.contains("已了解") ||
                 all.contains("我已知晓") || all.contains("确认安装")
-            if (!hasMainConfirm) {
-                // 纯提示层：① 每个包只试一次「知道了」，点得动就继续
+            val ackBtn = pickAckBtn(root)
+            // 纯提示层：ICP 拦截弹窗一律算；其它合规页要求没有主确认按钮
+            val promptOnly = icpBlock || (!hasMainConfirm && ackBtn != null) ||
+                (!hasMainConfirm && complianceHit && !all.contains("安装"))
+            if (promptOnly && (icpBlock || !progressing)) {
+                // ① 每个包只试一次「知道了」，并且 350ms 后马上回来看——没反应就立刻按返回
                 if (!ackTried) {
                     ackTried = true
                     installAt = now
-                    val ack = pickAckBtn(root)
-                    if (ack != null) {
-                        clickNode(ack)
+                    if (ackBtn != null) {
+                        clickNode(ackBtn)
+                        main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 350)
                         return
                     }
                 }
-                // ② 点不动：按「一次」返回（连按第二下就真取消了），然后立刻极速抢点勾选+继续安装
-                if (complianceBacks < 1 && now - complianceBackAt > 900) {
+                // ② 按一次返回（每个包最多两次、间隔 1.4 秒；连按才会真取消）
+                if (complianceBacks < 2 && now - complianceBackAt > 1400) {
                     complianceBacks++
                     complianceBackAt = now
                     installAt = now
@@ -531,19 +543,30 @@ class UninstallService : AccessibilityService() {
                     main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 160)
                     main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 300)
                     main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 480)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 700)
                     return
                 }
-            }
-            if (hasMainConfirm) {
-                // 是安装页：往下走正常的勾选 + 继续安装流程
-            } else if (complianceBacks >= 0) {
-                // 返回按过了还是这页：换安装方式，别再按（再按就取消安装了）
-                if (now - complianceBackAt > 1500) {
+                // ③ 按过了还赖在这页：换安装方式
+                if (now - complianceBackAt > 1800) {
                     complianceBackAt = now
                     InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(30) ?: "未备案提示")
                 }
                 return
             }
+        } else if (!progressing && ackTried && complianceBacks < 2 &&
+            installPageSince > 0 && now - installPageSince > 5000 &&
+            now - complianceBackAt > 1400 &&
+            pickAckBtn(root) != null && !all.contains("继续安装") && !all.contains("仍要安装")
+        ) {
+            // 兜底：页面上明明只有「知道了」，五秒一动不动，就是不认字也得按一次返回（用户实测这是唯一出路）
+            complianceBacks++
+            complianceBackAt = now
+            fastUntil = now + 3200
+            backOut(1)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 80)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 220)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 420)
+            return
         }
 
         // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用。
