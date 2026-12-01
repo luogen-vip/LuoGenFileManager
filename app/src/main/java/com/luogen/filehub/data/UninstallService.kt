@@ -62,6 +62,9 @@ class UninstallService : AccessibilityService() {
     private var instSigTicks = 0
     /** 页面咬死不动时，所有点击改成坐标手势（能绕过部分 ROM 的保护策略） */
     private var gestureForced = false
+    /** 上一次点的按钮文字 + 时间：同一按钮 900ms 内不重复点，避免页面来回跳 */
+    private var lastBtnLabel = ""
+    private var lastBtnAt = 0L
 
     /** 按返回键把卡死的页面退掉（拦截页按钮点不动时用这个） */
     fun backOut(times: Int) {
@@ -342,7 +345,7 @@ class UninstallService : AccessibilityService() {
             clickNode(t)
             return
         }
-        if (now - installAt < 180) return
+        if (now - installAt < 320) return
 
         try { InstallCenter.noteUiAlive() } catch (_: Throwable) {}
 
@@ -453,9 +456,14 @@ class UninstallService : AccessibilityService() {
             return
         }
         installStall = 0
+        val lbl = labelOf(t) ?: ""
+        // 同一个按钮在页面还没变化前不重复猛点（会把 ROM 的勾选/确认点乱）
+        if (lbl.isNotEmpty() && lbl == lastBtnLabel && now - lastBtnAt < 900 && instSigTicks <= 1) return
+        lastBtnLabel = lbl
+        lastBtnAt = now
         installAt = now
         clickNode(t)
-        main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 200)
+        main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 320)
     }
 
     /** 关掉「开启安全模式 / 纯净模式」这类插播弹窗：文字按钮优先，没有文字就点右上角的 × */

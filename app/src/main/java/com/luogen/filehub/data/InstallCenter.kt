@@ -72,6 +72,11 @@ object InstallCenter {
     private var uiSeen = false
     /** 收尾之后，到点才拉下一个（给「完成」页留退场时间） */
     private var nextAt = 0L
+    /** 每次开新任务 +1：旧任务的延时回调看到代次不对就自己作废，绝不抢跑 */
+    private var launchToken = 0
+    /** 给界面看的实时状态：正在等确认页 / 正在安装 / 已装好 */
+    var stage by mutableStateOf("")
+        private set
 
     fun isInstalled(ctx: Context, pkg: String): Boolean = UninstallCenter.isInstalled(ctx, pkg)
 
@@ -118,6 +123,8 @@ object InstallCenter {
         closing = false
         currentLabel = ""
         cur = null
+        launchToken++
+        stage = ""
         cancelTimeout()
         stopPoll()
         stopTicker()
@@ -139,14 +146,29 @@ object InstallCenter {
                 }
                 val now = System.currentTimeMillis()
                 val job = cur
-                if (job != null && !closing) {
+                // 每轮都主动看一眼安装界面还在不在（有些 ROM 压根不发无障碍事件）
+                if (job != null) {
+                    val visible = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
+                    if (visible) {
+                        lastUiAt = now
+                        uiSeen = true
+                    }
+                }
+                if (job != null && !closing && !job.sessionTried) {
                     val el = now - launchedAt
-                    // ① 安装界面压根没起来（被系统拦掉、intent 被吞、或一起来就被清掉）
-                    if (!uiSeen && el > 4000) {
-                        fail("系统安装界面没起来（被系统拦掉或直接关掉了）", cancelled = true)
-                    } else if (uiSeen && now - lastUiAt > 2800 && el > 4000) {
-                        // ② 界面出现过又消失：安装程序已经不在了，别干等到超时
-                        fail("系统安装界面被关掉了（你取消了，或被系统清理）", cancelled = true)
+                    val ctx = appCtx
+                    val pkg = if (ctx != null) try { pkgOf(ctx, job.path) } catch (_: Throwable) { null } else null
+                    val already = ctx != null && pkg != null && isInstalled(ctx, pkg) &&
+                        (!beforeInstalled || updateTimeOf(ctx, pkg) > beforeUpdate)
+                    if (!already) {
+                        // 只有「确实什么都没发生」才放弃，不再因为界面安静两秒就冤枉
+                        if (!uiSeen && el > 12_000) {
+                            stage = "界面一直没出来，换下一个"
+                            fail("等 12 秒系统安装界面都没出来（被系统拦掉或 intent 被吞了）", cancelled = true)
+                        } else if (uiSeen && !isInstallerVisibleNow() && now - lastUiAt > 3500) {
+                            stage = "安装界面被关掉，换下一个"
+                            fail("系统安装界面被关掉了（你取消了，或被系统清理）", cancelled = true)
+                        }
                     }
                 }
                 try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
@@ -159,6 +181,9 @@ object InstallCenter {
         ticker = r
         main.postDelayed(r, 300)
     }
+
+    private fun isInstallerVisibleNow(): Boolean =
+        try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
 
     private fun stopTicker() {
         ticker?.let { main.removeCallbacks(it) }
@@ -173,8 +198,10 @@ object InstallCenter {
         }
         val ctx = appCtx ?: run { finish(); return }
         cur = job
+        launchToken++
         currentLabel = job.label
         closing = false
+        stage = if (job.sessionTried) "换通道重试：正在交给系统安装器…" else "正在拉起系统安装界面…"
         val pkg = pkgOf(ctx, job.path)
         beforeInstalled = pkg != null && isInstalled(ctx, pkg)
         beforeUpdate = if (beforeInstalled && pkg != null) updateTimeOf(ctx, pkg) else 0L
@@ -198,17 +225,18 @@ object InstallCenter {
         lastUiAt = 0L
         uiSeen = false
         saveProgress()
+        val token = launchToken
         // 上一张「完成/失败」页还挂在屏幕上时，新的安装 intent 会被系统塞到它后面（看起来像没弹）
         // 所以先等窗口退场，最多等 2.4 秒
-        launchWhenClear(ctx, job, pkg, 0)
+        launchWhenClear(ctx, job, pkg, 0, token)
     }
 
-    private fun launchWhenClear(ctx: Context, job: Job, pkg: String?, attempt: Int) {
-        if (!running || cur !== job) return
+    private fun launchWhenClear(ctx: Context, job: Job, pkg: String?, attempt: Int, token: Int) {
+        if (!running || cur !== job || token != launchToken) return
         val visible = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
         if (visible && attempt < 8) {
             try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
-            main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1) }, 300)
+            main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1, token) }, 300)
             return
         }
         // 第一次走常规打开方式；如果在「未备案」那种页面卡死过，就换 Session 通道再来
@@ -229,7 +257,8 @@ object InstallCenter {
         }
         launchedAt = System.currentTimeMillis()
         if (pkg != null) startPoll(pkg, job)
-        scheduleTimeout(if (auto) 55_000L else 180_000L)
+        scheduleTimeout(if (job.sessionTried) 70_000L else if (auto) 45_000L else 180_000L)
+        stage = "正在安装，请稍等…"
     }
 
     /** 无障碍服务每次看到安装界面就报一声：界面还活着 */
@@ -365,6 +394,8 @@ object InstallCenter {
 
     private fun succeed(job: Job) {
         if (!running) return
+        message = "✓ 已安装 ${job.label}"
+        stage = "已安装成功，准备下一个"
         results = results + Result(job.label, job.path, true)
         doneCount += 1
         closing = true
@@ -383,6 +414,8 @@ object InstallCenter {
     private fun fail(reason: String, cancelled: Boolean = false) {
         if (!running) return
         val job = cur
+        message = if (cancelled) "— 已取消 ${job?.label ?: ""}" else "✕ ${job?.label ?: ""}：$reason"
+        stage = if (cancelled) "已取消，准备下一个" else "安装失败，准备下一个"
         if (job != null) {
             results = results + Result(job.label, job.path, false, reason, cancelled)
             doneCount += 1
@@ -456,6 +489,8 @@ object InstallCenter {
     }
 
     private fun finish() {
+        launchToken++
+        stage = ""
         val ok = results.count { it.ok }
         val cancel = results.count { it.cancelled }
         val bad = results.count { !it.ok && !it.cancelled }
