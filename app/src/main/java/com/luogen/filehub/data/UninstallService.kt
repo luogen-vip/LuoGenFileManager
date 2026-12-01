@@ -549,6 +549,7 @@ class UninstallService : AccessibilityService() {
                     complianceBackAt = now
                     installAt = now
                     fastUntil = now + 3200
+                    InstallCenter.log("按了第 $complianceBacks 次返回")
                     backOut(1)
                     main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 60)
                     main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 160)
@@ -569,6 +570,7 @@ class UninstallService : AccessibilityService() {
             !all.contains("继续安装") && !all.contains("仍要安装") && !all.contains("安装此应用")
         ) {
             // 兜底：页面上明明只有「知道了」，五秒一动不动，就是不认字也得按一次返回（用户实测这是唯一出路）
+            InstallCenter.log("卡住5秒，按第 ${complianceBacks + 1} 次返回")
             complianceBacks++
             complianceBackAt = now
             fastUntil = now + 3200

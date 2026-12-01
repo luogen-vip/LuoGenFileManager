@@ -51,8 +51,31 @@ object InstallCenter {
     /** 诊断行：无障碍此刻到底看到了什么页面（给用户截图看，也方便定位问题） */
     var debugLine by mutableStateOf("")
         private set
-    fun setDebug(v: String) { debugLine = v }
+
+    /** 安装过程记录：系统安装页在前台时用户看不到对话框，所以这些要留到结果页给用户看 */
+    var logs by mutableStateOf<List<String>>(emptyList())
+        private set
+
+    private fun stamp(): String {
+        val c = java.util.Calendar.getInstance()
+        return "%02d:%02d:%02d".format(
+            c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE), c.get(java.util.Calendar.SECOND)
+        )
+    }
+
+    fun log(msg: String) {
+        val line = stamp() + " " + msg.take(60)
+        val old = logs
+        if (old.isNotEmpty() && old.last().substringAfter(' ') == line.substringAfter(' ')) return
+        val next = ArrayList(old)
+        next.add(line)
+        while (next.size > 24) next.removeAt(0)
+        logs = next
+    }
+
+    fun setDebug(v: String) { debugLine = v; log(v) }
     fun clearDebug() { debugLine = "" }
+    fun clearLogs() { logs = emptyList() }
 
     /** 装完了，正在点「完成」收尾：这期间无障碍只点关闭类按钮 */
     var closing by mutableStateOf(false)
@@ -138,6 +161,8 @@ object InstallCenter {
         total = jobs.size
         doneCount = 0
         results = emptyList()
+        logs = emptyList()
+        debugLine = ""
         message = null
         currentLabel = ""
         closing = false
@@ -237,6 +262,7 @@ object InstallCenter {
 
     private fun next() {
         val job = queue.removeFirstOrNull()
+        if (job != null) log("开始装 ${job.label}")
         if (job == null) {
             finish()
             return
@@ -338,6 +364,7 @@ object InstallCenter {
     /** 页面咬死点不动（系统保护，点了没反应）：别耗着，记原因往下走 */
     fun noteStuck(text: String) {
         if (!running || closing) return
+        log("卡在「${text.take(12)}」，换安装方式")
         val job = cur ?: return
         val brief = text.take(20)
         job.stuckCount++
@@ -460,6 +487,7 @@ object InstallCenter {
     /** 系统自己把这次安装取消掉了（备案校验拦下后常见）：不重试，直接下一个 */
     fun noteCancelledBySystem() {
         if (!running || closing) return
+        log("系统自己取消了这次安装")
         val job = cur ?: return
         job.retried = true
         fail("系统把这次安装取消掉了（多半是被备案/安全校验拦下后自动取消）", cancelled = true)
@@ -497,6 +525,7 @@ object InstallCenter {
 
     private fun succeed(job: Job) {
         if (!running) return
+        log("装好了 ${job.label}")
         message = "✓ 已安装 ${job.label}"
         stage = "已安装成功，准备下一个"
         results = results + Result(job.label, job.path, true)
@@ -644,5 +673,9 @@ object InstallCenter {
                 if (bad > 0) append("，失败 $bad 个（原因见下面的列表）")
             }
         }
+        // 单点安装没有对话框，用 Toast 报一声结果
+        try {
+            appCtx?.let { android.widget.Toast.makeText(it, message ?: "安装结束", android.widget.Toast.LENGTH_LONG).show() }
+        } catch (_: Throwable) {}
     }
 }

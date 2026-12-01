@@ -3,6 +3,8 @@ package com.luogen.filehub.ui
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -223,6 +225,18 @@ fun BatchInstallDialog(
                                 try { InstallCenter.openInstallCheckSettings(ctx) } catch (_: Throwable) {}
                             }
                         )
+                    }
+                    if (InstallCenter.logs.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("过程记录（遇到卡住照这个发我）", fontSize = 11.sp, color = Color(0xFF9AA4B2))
+                        Column(
+                            Modifier.fillMaxWidth().heightIn(max = 132.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            InstallCenter.logs.takeLast(10).forEach {
+                                Text(it, fontSize = 10.sp, color = Color(0xFF8A93A6), maxLines = 1)
+                            }
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {

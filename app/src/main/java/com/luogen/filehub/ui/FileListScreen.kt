@@ -1212,7 +1212,17 @@ private fun openByCat(
     }
     if (cat == Cat.APP) {
         if (appTab == 1) {
-            FileOps.installApkWhy(ctx, item.path)?.let { toast(it) }
+            // 单点安装也要接管：以前这里直接丢给系统安装器，无障碍根本没启动，
+            // 所以那个未备案弹窗永远没人按返回
+            val nm = item.label.ifEmpty { item.name }
+            try {
+                com.luogen.filehub.data.InstallCenter.start(
+                    ctx, listOf(com.luogen.filehub.data.InstallCenter.Job(item.path, nm)), true
+                )
+                toast("开始自动安装 $nm")
+            } catch (_: Throwable) {
+                FileOps.installApkWhy(ctx, item.path)?.let { toast(it) }
+            }
         } else {
             FileOps.launchApp(ctx, item.packageName)?.let { toast(it) }
         }
@@ -1372,7 +1382,16 @@ private fun ListCell(
                     } else if (cat == Cat.APP && appTab == 1) {
                         DropdownMenuItem(text = { Text("安装") }, onClick = {
                             menu = false
-                            FileOps.installApkWhy(ctx, item.path)?.let { onMsg(it) }
+                            try {
+                                com.luogen.filehub.data.InstallCenter.start(
+                                    ctx,
+                                    listOf(com.luogen.filehub.data.InstallCenter.Job(item.path, item.label.ifEmpty { item.name })),
+                                    true
+                                )
+                                onMsg("开始自动安装")
+                            } catch (_: Throwable) {
+                                FileOps.installApkWhy(ctx, item.path)?.let { onMsg(it) }
+                            }
                         })
                         DropdownMenuItem(text = { Text("分享") }, onClick = { menu = false; FileOps.share(ctx, listOf(item)) })
                         DropdownMenuItem(text = { Text("移入回收站") }, onClick = {
