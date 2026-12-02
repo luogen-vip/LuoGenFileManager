@@ -152,6 +152,13 @@ class UninstallService : AccessibilityService() {
     fun kickInstall() {
         ensureInstallLoop()
         try { tryInstall() } catch (_: Throwable) {}
+        // 兜底：主逻辑两秒没动过任何东西（该点没点/点空了）→ 引擎补一次勾选或「继续安装」。
+        // 只做这两件事，绝不补返回，避免把安装按成「取消安装」。
+        try {
+            if (InstallCenter.autoRunning && System.currentTimeMillis() - installAt > 2000) {
+                AutoInstallEngine.assist(this)
+            }
+        } catch (_: Throwable) {}
     }
     private var failureNotified = false
     private var loop: Runnable? = null
@@ -467,10 +474,6 @@ class UninstallService : AccessibilityService() {
         val strict = isInstaller(pn)
         // 有的 ROM 把安装弹窗挂在别的进程里：自动安装进行中时，只要不是我们自己的界面就都处理
         if (!strict && !isMaybeInstaller(pn) && !InstallCenter.autoRunning) return
-        // 自动安装：全交给新引擎（多窗口扫描 + 手势点击 + 分层勾选），它认不出这一屏才回落到旧逻辑
-        if (InstallCenter.autoRunning) {
-            try { if (AutoInstallEngine.handle(this)) return } catch (_: Throwable) {}
-        }
         try {
             InstallCenter.setDebugQuiet("窗口：" + pn.substringAfterLast('.') + "（进来了）")
         } catch (_: Throwable) {}
@@ -516,6 +519,9 @@ class UninstallService : AccessibilityService() {
 
         val texts = ArrayList<String>()
         collectTexts(root, texts, 800)
+        // 安装器之外的窗口（安全中心浮层、风险页、设置页）也把文字并进来，
+        // 否则「明明屏上有字，判断说没有」→ 该点不点、该返回不返回
+        try { AutoInstallEngine.otherWindowTexts(this).forEach { if (texts.size < 900) texts.add(it) } } catch (_: Throwable) {}
         val all = texts.joinToString(" ").lowercase()
         // 刚按完返回：这一秒半什么都不点，只看着。否则会把「还在渲染的安装页」当成可点页面乱点，
         // 系统就判成「没确认风险就装」，直接取消（奥里昂商店就是这么被取消的）
