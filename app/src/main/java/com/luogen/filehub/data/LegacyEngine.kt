@@ -340,7 +340,7 @@ object LegacyEngine {
             val target = if (textCy0 > 0) {
                 checkables.minByOrNull { Math.abs(it.bounds.centerY() - textCy0) } ?: checkables.first()
             } else checkables.first()
-            gestureTap(svc, target.bounds.centerX(), target.bounds.centerY())
+            tapSmart(svc, target.node, target.bounds.centerX(), target.bounds.centerY())
             return true
         }
         // 策略2：类名是 CheckBox/Switch/RadioButton
@@ -351,7 +351,7 @@ object LegacyEngine {
                         n.className.contains("Switch") || n.className.contains("ToggleButton") ||
                         n.className.contains("CheckedTextView"))
                 ) {
-                    gestureTap(svc, n.bounds.centerX(), n.bounds.centerY())
+                    tapSmart(svc, n.node, n.bounds.centerX(), n.bounds.centerY())
                     return true
                 }
             }
@@ -370,7 +370,7 @@ object LegacyEngine {
                     !containsAny(n.label, DANGER_KEYS) && !containsAny(n.label, RECO_KEYS)
             }.minByOrNull { Math.abs(it.bounds.width() - it.bounds.height()) }
             if (sq != null) {
-                gestureTap(svc, sq.bounds.centerX(), sq.bounds.centerY())
+                tapSmart(svc, sq.node, sq.bounds.centerX(), sq.bounds.centerY())
                 return true
             }
             return false
@@ -413,7 +413,7 @@ object LegacyEngine {
                         !containsAny(it.label, DANGER_KEYS) && !containsAny(it.label, RECO_KEYS)
                 }.minByOrNull { it.bounds.width() }
                 if (row != null) {
-                    gestureTap(svc, row.bounds.centerX(), row.bounds.centerY())
+                    tapSmart(svc, row.node, row.bounds.centerX(), row.bounds.centerY())
                     return true
                 }
                 return false
@@ -449,7 +449,7 @@ object LegacyEngine {
                         !containsAny(n.label, DANGER_KEYS) && !containsAny(n.label, PROMO_AREA_KEYS)
                 }.minByOrNull { it.bounds.width() * it.bounds.height() }
                 if (row != null) {
-                    gestureTap(svc, row.bounds.centerX(), row.bounds.centerY())
+                    tapSmart(svc, row.node, row.bounds.centerX(), row.bounds.centerY())
                     return true
                 }
                 return false
@@ -568,8 +568,8 @@ object LegacyEngine {
         }
     }
 
-    private fun gestureTap(svc: AccessibilityService, x: Int, y: Int) {
-        if (x <= 0 || y <= 0) return
+    private fun gestureTap(svc: AccessibilityService, x: Int, y: Int): Boolean {
+        if (x <= 0 || y <= 0) return false
         val now = System.currentTimeMillis()
         var px = x
         var py = y
@@ -581,19 +581,37 @@ object LegacyEngine {
             py = y + 6
             gx = px / 40
             gy = py / 40
-            if ("$gx,$gy" == lastGestureKey && now - lastGestureTime < 600) return
+            if ("$gx,$gy" == lastGestureKey && now - lastGestureTime < 600) return false
         }
         tapSeq++
         lastGestureKey = "$gx,$gy"
         lastGestureTime = now
         val fx = px
         val fy = py
-        try {
+        return try {
             val path = Path().apply { moveTo(fx.toFloat(), fy.toFloat()) }
             val stroke = GestureDescription.StrokeDescription(path, 0, 60)
-            svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
-        } catch (_: Exception) {
+            val ok = svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+            if (!ok) InstallCenter.log("手势点击被系统拒绝：无障碍没开「手势/触摸」权限，勾选只能靠节点点击")
+            ok
+        } catch (_: Throwable) {
+            InstallCenter.log("手势点击异常：无障碍手势权限不可用")
+            false
         }
+    }
+
+    /** 优先用无障碍节点点击（不依赖手势权限），节点点不动再用手势坐标兜底 */
+    private fun tapSmart(svc: AccessibilityService, node: AccessibilityNodeInfo?, x: Int, y: Int): Boolean {
+        if (node != null) {
+            val ok = try { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Throwable) { false }
+            if (ok) return true
+            try {
+                val p = node.parent
+                if (p != null && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            } catch (_: Throwable) {
+            }
+        }
+        return gestureTap(svc, x, y)
     }
 
     private fun doBack(svc: AccessibilityService, allText: String) {
