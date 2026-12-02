@@ -576,6 +576,10 @@ class UninstallService : AccessibilityService() {
         //    「未查询到此应用的 ICP 核准信息」是叠在安装页上的模态弹窗：
         //    背后的安装页里还留着「继续安装」的按钮，按老逻辑会被当成安装页，于是永远不按返回。
         //    所以这里用「核准」这种只有拦截弹窗才有的字眼做硬判据，命中就直接当提示层处理。
+        if (all.contains("正在安装") || all.contains("正在优化") || all.contains("正在解包") ||
+            all.contains("正在准备") || all.contains("安装中")) {
+            InstallCenter.noteInstalling()
+        }
         val icpBlock = all.contains("核准信息") || all.contains("核准政策") || all.contains("核准申诉") ||
             all.contains("境外应用") || all.contains("单机应用") || all.contains("icp核准") ||
             all.contains("icp 核准")
@@ -600,7 +604,7 @@ class UninstallService : AccessibilityService() {
                     }
                 }
                 // ② 按一次返回（每个包最多两次、间隔 1.4 秒；连按才会真取消）
-                if (complianceBacks < 1 && now - complianceBackAt > 600) {
+                if (complianceBacks < 1 && now - complianceBackAt > 400) {
                     complianceBacks++
                     complianceBackAt = now
                     installAt = now
@@ -612,8 +616,8 @@ class UninstallService : AccessibilityService() {
                     main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1250)
                     return
                 }
-                // ③ 按过了还赖在这页：换安装方式
-                if (now - complianceBackAt > 1800) {
+                // ③ 按过了还赖在这页：跳过（不再换通道反复拉起）
+                if (now - complianceBackAt > 3000) {
                     complianceBackAt = now
                     InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(30) ?: "未备案提示")
                 }
