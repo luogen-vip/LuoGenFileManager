@@ -769,9 +769,10 @@ class UninstallService : AccessibilityService() {
         }
 
         // ①.5 「要不要开启安全模式 / 纯净模式 / 安全中心发现风险」这类插播弹窗：能关就关，弹几次关几次
-        val promoHit = promoWords.any { all.contains(it) } ||
-            all.contains("安全中心") || all.contains("安全检测") || all.contains("发现风险") ||
-            all.contains("风险应用") || all.contains("威胁") || all.contains("病毒")
+        // 注意：绝不能在「正在检测 / 正在安装」的页面上做这件事——那页的「取消」就是取消安装。
+        val promoHit = !progressing && (promoWords.any { all.contains(it) } ||
+            all.contains("安全中心") || all.contains("发现风险") ||
+            all.contains("风险应用") || all.contains("威胁") || all.contains("病毒"))
         if (promoHit && pickInstallBtn(root, all) == null) {
             val d = pickPromoDismiss(root)
             if (d != null) {
@@ -870,7 +871,7 @@ class UninstallService : AccessibilityService() {
                 low.contains("暂不") || low.contains("不开启") || low.contains("先不用") ||
                     low.contains("以后再说") || low.contains("跳过") || low.contains("不了") ||
                     low.contains("残忍拒绝") || low.contains("下次再说") -> 130
-                low == "关闭" || low == "取消" || low == "close" || low == "cancel" -> 110
+                low == "关闭" || low == "close" -> 110
                 low == "×" || low == "x" || low == "✕" -> 120
                 else -> 0
             }
