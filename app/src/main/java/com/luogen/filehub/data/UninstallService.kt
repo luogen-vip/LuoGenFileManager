@@ -559,21 +559,21 @@ class UninstallService : AccessibilityService() {
                     installAt = now
                     if (ackBtn != null) {
                         clickNode(ackBtn)
-                        main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 350)
+                        main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 200)
                         return
                     }
                 }
                 // ② 按一次返回（每个包最多两次、间隔 1.4 秒；连按才会真取消）
-                if (complianceBacks < 1 && now - complianceBackAt > 1400) {
+                if (complianceBacks < 1 && now - complianceBackAt > 600) {
                     complianceBacks++
                     complianceBackAt = now
                     installAt = now
                     fastUntil = 0L
-                    observeUntil = now + 1500
+                    observeUntil = now + 900
                     InstallCenter.log("按了第 $complianceBacks 次返回，先等页面画完")
                     backOut(1)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1550)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1900)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 950)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1250)
                     return
                 }
                 // ③ 按过了还赖在这页：换安装方式
@@ -609,10 +609,11 @@ class UninstallService : AccessibilityService() {
         // 关键：页面还在变（段数在跳）说明系统还在推进，这时候按返回就是替用户点取消。
         // 奥里昂商店那次就是：11段 → 25段 正在变，我们 5 秒一到照按，直接把它按成「取消安装」。
         val quietFor = if (lastSegAt > 0) now - lastSegAt else now - pageStartAt
-        val idleEnough = now - pageStartAt > 3500
-        val busyTooLong = now - pageStartAt > 5500 && quietFor > 4500
-        if (!InstallCenter.closing && now - complianceBackAt > 1400 && complianceBacks < 1 &&
-            quietFor > 2000 &&
+        // 用户实测：这一页只要挡住不动，1 秒多就该按返回；等 4~5 秒纯属干耗。
+        val idleEnough = now - pageStartAt > 1200
+        val busyTooLong = now - pageStartAt > 1500 && quietFor > 1200
+        if (!InstallCenter.closing && now - complianceBackAt > 1200 && complianceBacks < 1 &&
+            quietFor > 1100 &&
             (busyTooLong || (!progressing && idleEnough))
         ) {
             complianceBacks++
