@@ -365,7 +365,7 @@ object InstallCenter {
     private fun launchWhenClear(ctx: Context, job: Job, pkg: String?, attempt: Int, token: Int) {
         if (!running || cur !== job || token != launchToken) return
         val visible = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
-        if (visible && attempt < 40) {
+        if (visible && attempt < 60) {
             // 只等，不去点里面的东西：正在装的那个安装器碰一下就变成「取消安装」。
             // 如果是上一个包留下的「完成/取消」收尾页赖着，就把它点掉，让窗口真正退场。
             if (attempt == 4 || attempt == 12 || attempt == 24) {
@@ -377,7 +377,7 @@ object InstallCenter {
         if (visible) {
             // 等了 12 秒窗口还在：绝不在这里再拉起一个（那就会一层叠一层、结果互相覆盖）。
             // 直接停下整批，把话说明白。
-            log("上一个安装页 12 秒都没退出，停止后续，避免叠层")
+            log("上一个安装页 18 秒都没退出，停止后续，避免叠层")
             queue.clear()
             fail("上一个安装页一直没退出（系统卡住了），为免叠着安装已停下：请手动把那个页面点掉（完成/取消），再重新发起")
             return

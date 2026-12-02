@@ -69,8 +69,6 @@ class UninstallService : AccessibilityService() {
     /** 备案提示页：只有「纯提示层」才按一次返回；按完进入极速连招窗口 */
     private var complianceBackAt = 0L
     private var complianceBacks = 0
-    /** 只靠「只有取消/知道了」这种通用判据按的返回次数：每个包最多 1 次，避免把正在画的安装页退掉 */
-    private var genericBacks = 0
     /** 极速窗口：返回之后这段时间里，扫描和点击间隔压到最短，抢在系统把流程拆掉之前点完 */
     private var fastUntil = 0L
     /** 按返回是按「哪个包」记的：同一个包最多只按一次，绝不连按 */
@@ -78,9 +76,6 @@ class UninstallService : AccessibilityService() {
     /** 「知道了」按「包」只试一次：试过了就按返回，绝不无限重复点同一个点不动的按钮 */
     private var ackJobLabel = ""
     private var ackTried = false
-    /** 「知道了」点过几次 / 上一次点的时间：点不动才轮到按返回 */
-    private var ackTries = 0
-    private var ackAt = 0L
     /** 这一页文字从什么时候开始一动不动：用来判断「它就是不肯走」 */
     private var installPageSince = 0L
     /** 本次安装页第一次出现的时间：不依赖文字有没有变，纯按时间算 */
@@ -95,17 +90,13 @@ class UninstallService : AccessibilityService() {
     private var lastBtnAt = 0L
 
     /** 按返回键把卡死的页面退掉（拦截页按钮点不动时用这个） */
-    fun backOut(times: Int): Boolean {
+    fun backOut(times: Int) {
         val n = times.coerceIn(1, 3)
-        // 第一下同步发，才能知道系统到底接没接（偶尔会被吞掉，返回 false）
-        var ok = false
-        try { ok = performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
-        for (i in 1 until n) {
+        for (i in 0 until n) {
             main.postDelayed({
                 try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
             }, i * 260L)
         }
-        return ok
     }
 
     /** 安装界面现在是不是还在屏幕上（Center 拉起下一个之前要等它退场） */
@@ -117,8 +108,6 @@ class UninstallService : AccessibilityService() {
     }
     /** 上次点勾选的时间：点完等它刷新，1.2 秒内不再点，免得「勾上→又被点掉→再勾上」来回跳 */
     private var consentAt = 0L
-    /** 上一次点「继续安装」的时间：点完之后系统在装，8 秒内绝不允许任何返回 */
-    private var continueAt = 0L
     private var installDialogUp = false
     private var installGoneTicks = 0
 
@@ -481,7 +470,6 @@ class UninstallService : AccessibilityService() {
         if (InstallCenter.currentLabel != complianceJobLabel) {
             complianceJobLabel = InstallCenter.currentLabel
             complianceBacks = 0
-            genericBacks = 0
             pageStartAt = 0L
             installPageSince = 0L
             lastSegAt = 0L
@@ -492,8 +480,6 @@ class UninstallService : AccessibilityService() {
         if (InstallCenter.currentLabel != ackJobLabel) {
             ackJobLabel = InstallCenter.currentLabel
             ackTried = false
-            ackTries = 0
-            ackAt = 0L
         }
         if (root.windowId != installWin) {
             installWin = root.windowId
@@ -528,6 +514,9 @@ class UninstallService : AccessibilityService() {
 
         // 系统正在干活（检测/安装/校验/解包）时页面本来就不会变，这时候绝不能按返回键
         val progressing = progressingWords.any { all.contains(it) }
+        if (progressing) {
+            try { InstallCenter.noteInstalling() } catch (_: Throwable) {}
+        }
         if (texts.size != lastSegCount) { lastSegCount = texts.size; lastSegAt = System.currentTimeMillis() }
         try {
             val short = pn.substringAfterLast('.')
@@ -588,17 +577,10 @@ class UninstallService : AccessibilityService() {
         //    「未查询到此应用的 ICP 核准信息」是叠在安装页上的模态弹窗：
         //    背后的安装页里还留着「继续安装」的按钮，按老逻辑会被当成安装页，于是永远不按返回。
         //    所以这里用「核准」这种只有拦截弹窗才有的字眼做硬判据，命中就直接当提示层处理。
-        if (all.contains("正在安装") || all.contains("正在优化") || all.contains("正在解包") ||
-            all.contains("正在准备") || all.contains("安装中")) {
-            InstallCenter.noteInstalling()
-        }
         val icpBlock = all.contains("核准信息") || all.contains("核准政策") || all.contains("核准申诉") ||
             all.contains("境外应用") || all.contains("单机应用") || all.contains("icp核准") ||
-            all.contains("icp 核准") || all.contains("未查询到") || all.contains("未备案") ||
-            all.contains("备案信息") || all.contains("未完成备案") || all.contains("开发者验证") ||
-            all.contains("未通过安全") || all.contains("未经安全") || all.contains("安全审核")
+            all.contains("icp 核准")
         val complianceHit = complianceWords.any { all.contains(it) }
-        val quietFor = if (lastSegAt > 0) now - lastSegAt else now - pageStartAt
         if (complianceHit || icpBlock) {
             val hasMainConfirm = all.contains("继续安装") || all.contains("仍要安装") ||
                 all.contains("仍安装") || all.contains("安装此应用") || all.contains("已了解") ||
@@ -608,46 +590,50 @@ class UninstallService : AccessibilityService() {
             val promptOnly = icpBlock || (!hasMainConfirm && ackBtn != null) ||
                 (!hasMainConfirm && complianceHit && !all.contains("安装"))
             if (promptOnly && (icpBlock || !progressing)) {
-                // ① 先老老实实点「知道了 / 确定」，最多 3 轮（每轮等 0.7 秒看退没退）。
-                //    用户实测：这页刚弹出来时马上按返回，系统会把它当成「取消安装」；
-                //    等它稳定、先试按钮，返回才被当成「关弹窗」。
-                if (ackTries < 3 && ackBtn != null && now - ackAt > 700) {
-                    ackTries++
-                    ackAt = now
+                // ① 每个包只试一次「知道了」，并且 350ms 后马上回来看——没反应就立刻按返回
+                if (!ackTried) {
                     ackTried = true
                     installAt = now
-                    clickNode(ackBtn)
-                    InstallCenter.log("点了第 $ackTries 次「知道了」，看弹窗退不退")
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 700)
-                    return
+                    if (ackBtn != null) {
+                        clickNode(ackBtn)
+                        main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 200)
+                        return
+                    }
                 }
-                // ② 按钮点不动 → 等页面彻底稳定（进页 2 秒、文字不再变化 1.5 秒）再按一次返回
-                val pageStable = now - pageStartAt > 2000 && quietFor > 1500
-                if (complianceBacks < 1 && pageStable && now - complianceBackAt > 1200) {
+                // ② 按一次返回（每个包最多两次、间隔 1.4 秒；连按才会真取消）
+                if (complianceBacks < 1 && now - complianceBackAt > 600) {
                     complianceBacks++
                     complianceBackAt = now
                     installAt = now
                     fastUntil = 0L
-                    observeUntil = now + 1200
-                    InstallCenter.log("弹窗点不动、页面已稳定，按 1 次返回关它")
-                    val did = backOut(1)
-                    if (!did) {
-                        InstallCenter.log("系统没接这次返回，0.3 秒后补一次")
-                        main.postDelayed({
-                            try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
-                        }, 300)
-                    }
+                    observeUntil = now + 900
+                    InstallCenter.log("按了第 $complianceBacks 次返回，先等页面画完")
+                    backOut(1)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 950)
                     main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1250)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1700)
                     return
                 }
-                // ③ 还赖着：跳过（不再换通道反复拉起）
-                if (now - complianceBackAt > 5000 && complianceBacks >= 1) {
+                // ③ 按过了还赖在这页：换安装方式
+                if (now - complianceBackAt > 1800) {
                     complianceBackAt = now
                     InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(30) ?: "未备案提示")
                 }
                 return
             }
+        } else if (!progressing && complianceBacks < 2 && now - installAt > 5000 &&
+            now - complianceBackAt > 1400 &&
+            !all.contains("继续安装") && !all.contains("仍要安装") && !all.contains("安装此应用")
+        ) {
+            // 兜底：页面上明明只有「知道了」，五秒一动不动，就是不认字也得按一次返回（用户实测这是唯一出路）
+            InstallCenter.log("卡住5秒，按第 ${complianceBacks + 1} 次返回")
+            complianceBacks++
+            complianceBackAt = now
+            fastUntil = now + 3200
+            backOut(1)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 80)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 220)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 420)
+            return
         }
 
         // ⓪-2 硬兜底：这一页三秒完全没动过（点了也没反应），就当它是拦路的弹窗，按一次返回。
@@ -659,56 +645,30 @@ class UninstallService : AccessibilityService() {
         // 真检测两三秒就过去了，超过 5.5 秒还在检测 = 实际上被弹窗挡住走不动了。
         // 关键：页面还在变（段数在跳）说明系统还在推进，这时候按返回就是替用户点取消。
         // 奥里昂商店那次就是：11段 → 25段 正在变，我们 5 秒一到照按，直接把它按成「取消安装」。
-        // quietFor 在下面统一算（这里只算一次，供所有分支用）
+        val quietFor = if (lastSegAt > 0) now - lastSegAt else now - pageStartAt
+        // 用户实测：这一页只要挡住不动，1 秒多就该按返回；等 4~5 秒纯属干耗。
+        val idleEnough = now - pageStartAt > 1200
+        val busyTooLong = now - pageStartAt > 1500 && quietFor > 1200
         // 用户实测：有的包压根不弹备案，直接就是「勾选 + 继续安装」；这时候按返回=替他取消。
         // 所以只要页面上真的有安装操作，就交给下面的勾选/点按钮走，绝不按返回。
         val hasInstallUi = all.contains("继续安装") || all.contains("仍要安装") || all.contains("仍安装") ||
             all.contains("安装此应用") || all.contains("已了解") || all.contains("我已知晓") ||
             all.contains("确认安装") || all.contains("继续")
-        // 铁律（用户多次纠正）：只有确认是「未备案 / 境外应用」拦截层才按返回。
-        // 「正在准备安装应用」这种加载页、以及任何还能勾选/继续的页面，一律不按——
-        // 以前这里只要页面 1 秒没动就按，包大一点准备慢一点，直接被按成取消。
-        // 有些弹窗一句「备案」都不写，就是一层盖在安装页上的提示（只有「取消 / 知道了」，没有可点的安装按钮）。
-        // 这种只能靠返回关掉。判据：页面上找不到可用的安装按钮、也没有待勾选框、不是「正在安装」、静止 2.5 秒。
-        val hasEnabledInstallBtn = pickInstallBtn(root, all) != null
-        val hasCheckbox = findUnchecked(root) != null
-        val hasCancelish = all.contains("取消") || all.contains("知道了") || all.contains("确定") ||
-            all.contains("关闭") || all.contains("我已知晓")
-        val blockingLayer = !progressing && !hasEnabledInstallBtn && !hasCheckbox && hasCancelish &&
-            findConsentText(root) == null && quietFor > 1800 && now - pageStartAt > 1800
-
-        // ① 明确认得出「未备案 / 合规校验」：允许补按（弹窗没关掉才会走到这里，关掉就没这段字了）
-        val namedLayer = icpBlock || complianceHit
-        if (!InstallCenter.closing && namedLayer &&
-            now - complianceBackAt > 5000 && complianceBacks < 3 &&
-            now - continueAt > 8000 && quietFor > 1200
+        if (!hasInstallUi && !InstallCenter.closing && now - complianceBackAt > 1200 && complianceBacks < 1 &&
+            quietFor > 1100 &&
+            (busyTooLong || (!progressing && idleEnough))
         ) {
             complianceBacks++
             complianceBackAt = now
             installAt = now
             fastUntil = 0L
             observeUntil = now + 1500
-            InstallCenter.log("挡住${(now - pageStartAt) / 1000}秒，按第 $complianceBacks 次返回（${if (icpBlock) "未备案层" else "合规校验层"}）")
+            InstallCenter.log(
+                "卡住${(now - pageStartAt) / 1000}秒${if (progressing) "（它还说在检测）" else ""}，按第 $complianceBacks 次返回"
+            )
             backOut(1)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1550)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1900)
-            return
-        }
-        // ② 认不出字、但明显是拦路提示层：只按 1 次，而且必须在「上一次返回 8 秒之后」。
-        //    这条冷却就是防「弹窗刚关、安装页还没画出来，又被按了一下直接取消」。
-        if (!InstallCenter.closing && blockingLayer && genericBacks < 1 &&
-            now - complianceBackAt > 8000 && now - continueAt > 8000
-        ) {
-            genericBacks++
-            complianceBacks++
-            complianceBackAt = now
-            installAt = now
-            fastUntil = 0L
-            observeUntil = now + 2500
-            InstallCenter.log("页面上只剩「取消/知道了」，按 1 次返回（之后 8 秒不再按，等它画出来）")
-            backOut(1)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 2400)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 3000)
             return
         }
 
@@ -745,35 +705,28 @@ class UninstallService : AccessibilityService() {
 
         // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用。
         //    点完必须等页面刷新：以前 150ms 一轮，勾上又被自己点掉，来回跳。
-        val consentCool = 700L
+        val consentCool = if (now < fastUntil) 250L else 800L
         if (now - consentAt > consentCool) {
-            val box = findUnchecked(root) ?: findConsentText(root)
+            val box = findUnchecked(root)
             if (box != null) {
                 installBoxClicks++
                 consentAt = now
                 installAt = now
-                // 偶数次改点文字左边：不少 ROM 的勾选框是自绘的，点圆心没反应，点它左边方框才勾上
-                if (installBoxClicks % 2 == 0) tapLeftOf(box) else clickNode(box)
-                if (installBoxClicks <= 3 || installBoxClicks % 5 == 0)
-                    InstallCenter.log("勾风险确认（第 $installBoxClicks 次，${if (installBoxClicks % 2 == 0) "点框" else "点行"}）")
-                main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 650)
+                clickNode(box)
                 return
-            } else if (all.contains("继续安装") || all.contains("已了解") || all.contains("未经")) {
-                // 页面上明明有这些字，却一个都点不到：把这一页的文字采样记下来，方便对照
-                if (now - consentAt > 4000) {
-                    consentAt = now
-                    val sample = texts.filter { it.isNotBlank() && it.length in 2..24 }.take(4).joinToString(" / ")
-                    InstallCenter.log("没找到勾选框（${texts.size} 段）｜$sample")
-                }
+            }
+            val consent = findConsentText(root)
+            if (consent != null) {
+                installBoxClicks++
+                consentAt = now
+                installAt = now
+                clickNode(consent)
+                return
             }
         }
 
-        // ①.5 「要不要开启安全模式 / 纯净模式 / 安全中心发现风险」这类插播弹窗：能关就关，弹几次关几次
-        // 注意：绝不能在「正在检测 / 正在安装」的页面上做这件事——那页的「取消」就是取消安装。
-        val promoHit = !progressing && (promoWords.any { all.contains(it) } ||
-            all.contains("安全中心") || all.contains("发现风险") ||
-            all.contains("风险应用") || all.contains("威胁") || all.contains("病毒"))
-        if (promoHit && pickInstallBtn(root, all) == null) {
+        // ①.5 「要不要开启安全模式 / 纯净模式」这类插播弹窗：能关就关，弹几次关几次
+        if (!progressing && promoWords.any { all.contains(it) }) {
             val d = pickPromoDismiss(root)
             if (d != null) {
                 installAt = now
@@ -821,21 +774,6 @@ class UninstallService : AccessibilityService() {
         // ⑤ 普通推进按钮
         val t = pickInstallBtn(root, all, strict)
         if (t == null) {
-            // 「继续安装」变灰 = 风险确认那一下没勾上（系统只认勾，不认提醒文字）。
-            // 这时候干等只会超时，必须回头把勾补上。
-            val looksInstallDead = all.contains("继续安装") || all.contains("仍要安装") ||
-                all.contains("已了解") || all.contains("未经") || all.contains("风险")
-            if (looksInstallDead && now - consentAt > 500 && installBoxClicks < 10) {
-                val box = findUnchecked(root) ?: findConsentText(root)
-                if (box != null) {
-                    consentAt = now
-                    installBoxClicks++
-                    clickNode(box)
-                    InstallCenter.log("「继续安装」是灰的，先补勾风险确认（第 $installBoxClicks 次）")
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 550)
-                    return
-                }
-            }
             val blockKey = blockWords.firstOrNull { all.contains(it) }
             if (blockKey != null && ++installStall >= 8) {
                 installStall = 0
@@ -854,8 +792,6 @@ class UninstallService : AccessibilityService() {
         // 点完「继续安装」先安静一会儿：系统这时候正在弹「输入应用名称」，
         // 我们再补点就等于是「风险没确认就硬装」，会直接被判取消
         observeUntil = now + 1000
-        if (lbl.contains("继续安装") || lbl.contains("仍要安装") || lbl.contains("确认安装")) continueAt = now
-        if (lbl.isNotEmpty()) InstallCenter.log("点「${lbl.take(8)}」（第 ${clickTries} 次）")
         clickNode(t)
         main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1100)
     }
@@ -959,6 +895,7 @@ class UninstallService : AccessibilityService() {
     )
     /** 「叫你去开安全模式/纯净模式」的插播弹窗 */
     private val promoWords = listOf(
+        "安全中心", "安全检测", "发现风险", "风险应用", "存在风险", "威胁", "病毒", "恶意",
         "开启安全模式", "开启纯净模式", "启用安全模式", "启用纯净模式", "开启安全防护",
         "启动安全模式", "开启应用安全", "开启保护模式", "纯净模式更安全", "安全模式可",
         "暂不开启", "不开启安全"
@@ -1237,24 +1174,6 @@ class UninstallService : AccessibilityService() {
             }
         }
         return hit
-    }
-
-    /** 点「文字左边」：自绘勾选框常在这一行最左边，点圆心没反应，点这里才勾上 */
-    private fun tapLeftOf(node: AccessibilityNodeInfo) {
-        try {
-            val r = Rect()
-            node.getBoundsInScreen(r)
-            if (r.width() <= 0 || r.height() <= 0) return
-            val x = (r.left - 26 * resources.displayMetrics.density).coerceAtLeast(4f)
-            val y = r.exactCenterY()
-            if (onDangerButton(x, y)) return
-            val path = Path().apply { moveTo(x, y) }
-            val g = GestureDescription.Builder()
-                .addStroke(GestureDescription.StrokeDescription(path, 0L, 60L))
-                .build()
-            dispatchGesture(g, null, null)
-        } catch (_: Throwable) {
-        }
     }
 
     private fun tapCenter(node: AccessibilityNodeInfo) {
