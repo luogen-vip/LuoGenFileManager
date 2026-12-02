@@ -155,7 +155,13 @@ object InstallCenter {
     }
 
     fun start(ctx: Context, jobs: List<Job>, autoMode: Boolean) {
-        if (jobs.isEmpty() || running) return
+        if (jobs.isEmpty()) return
+        // 上一轮还没收尾（最常见是反复点同一个包）：先把它彻底停掉，
+        // 否则旧的定时器/轮询还在跑，会一直报「正在安装」，界面也停在上一个包的结果上
+        if (running) {
+            try { stop(null) } catch (_: Throwable) {}
+            System.gc()
+        }
         appCtx = ctx.applicationContext
         queue = ArrayList(jobs)
         auto = autoMode
@@ -167,8 +173,11 @@ object InstallCenter {
         debugLine = ""
         message = null
         currentLabel = ""
+        stage = ""
         closing = false
         tidy = false
+        lastUiAt = 0L
+        uiSeen = false
         next()
         startTicker()
     }
