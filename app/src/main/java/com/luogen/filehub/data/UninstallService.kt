@@ -752,22 +752,27 @@ class UninstallService : AccessibilityService() {
                 installBoxClicks++
                 consentAt = now
                 installAt = now
-                clickNode(box)
+                // 偶数次改点文字左边：不少 ROM 的勾选框是自绘的，点圆心没反应，点它左边方框才勾上
+                if (installBoxClicks % 2 == 0) tapLeftOf(box) else clickNode(box)
                 if (installBoxClicks <= 3 || installBoxClicks % 5 == 0)
-                    InstallCenter.log("勾风险确认（第 $installBoxClicks 次）")
+                    InstallCenter.log("勾风险确认（第 $installBoxClicks 次，${if (installBoxClicks % 2 == 0) "点框" else "点行"}）")
                 main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 650)
                 return
             } else if (all.contains("继续安装") || all.contains("已了解") || all.contains("未经")) {
-                // 页面上明明有这些字，却一个都点不到：记一笔，方便对照日志
+                // 页面上明明有这些字，却一个都点不到：把这一页的文字采样记下来，方便对照
                 if (now - consentAt > 4000) {
                     consentAt = now
-                    InstallCenter.log("看到继续安装页，但没找到可点的勾选框（${texts.size} 段文字）")
+                    val sample = texts.filter { it.isNotBlank() && it.length in 2..24 }.take(4).joinToString(" / ")
+                    InstallCenter.log("没找到勾选框（${texts.size} 段）｜$sample")
                 }
             }
         }
 
-        // ①.5 「要不要开启安全模式 / 纯净模式」这类插播弹窗：能关就关，弹几次关几次
-        if (promoWords.any { all.contains(it) }) {
+        // ①.5 「要不要开启安全模式 / 纯净模式 / 安全中心发现风险」这类插播弹窗：能关就关，弹几次关几次
+        val promoHit = promoWords.any { all.contains(it) } ||
+            all.contains("安全中心") || all.contains("安全检测") || all.contains("发现风险") ||
+            all.contains("风险应用") || all.contains("威胁") || all.contains("病毒")
+        if (promoHit && pickInstallBtn(root, all) == null) {
             val d = pickPromoDismiss(root)
             if (d != null) {
                 installAt = now
@@ -1231,6 +1236,24 @@ class UninstallService : AccessibilityService() {
             }
         }
         return hit
+    }
+
+    /** 点「文字左边」：自绘勾选框常在这一行最左边，点圆心没反应，点这里才勾上 */
+    private fun tapLeftOf(node: AccessibilityNodeInfo) {
+        try {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            if (r.width() <= 0 || r.height() <= 0) return
+            val x = (r.left - 26 * resources.displayMetrics.density).coerceAtLeast(4f)
+            val y = r.exactCenterY()
+            if (onDangerButton(x, y)) return
+            val path = Path().apply { moveTo(x, y) }
+            val g = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0L, 60L))
+                .build()
+            dispatchGesture(g, null, null)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun tapCenter(node: AccessibilityNodeInfo) {
