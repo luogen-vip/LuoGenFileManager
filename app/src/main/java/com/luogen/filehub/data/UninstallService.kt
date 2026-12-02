@@ -734,16 +734,17 @@ class UninstallService : AccessibilityService() {
 
 
         // ②.5 系统已经在取消这次安装（多半是备案校验拦下后自动取消）：别再点，立刻记掉
-        if (all.contains("正在取消") || all.contains("安装已取消") || all.contains("已取消安装") ||
-            all.contains("取消安装中")
-        ) {
+        val cancelPage = all.contains("正在取消") || all.contains("安装已取消") ||
+            all.contains("已取消安装") || all.contains("取消安装中")
+        if (cancelPage && !hasInstallUi) {
             InstallCenter.noteCancelledBySystem()
             return
         }
 
-        // ③ 失败页：把原因抄下来，点掉收尾
+        // ③ 失败页：只有「没有可继续操作」时才算真失败。
+        //    「未经安全审核 / 疑似捆绑」这类只是提醒，勾选一下还能继续装，绝不能报失败。
         val failKey = failWords.firstOrNull { all.contains(it) }
-        if (failKey != null) {
+        if (failKey != null && !hasInstallUi) {
             val t = pickFinishBtn(root) ?: pickInstallBtn(root, all)
             if (t != null) {
                 installAt = now

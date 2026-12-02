@@ -229,17 +229,10 @@ object InstallCenter {
                     val pkg = if (ctx != null) try { pkgOf(ctx, job.path) } catch (_: Throwable) { null } else null
                     val already = ctx != null && pkg != null && isInstalled(ctx, pkg) &&
                         (!beforeInstalled || updateTimeOf(ctx, pkg) > beforeUpdate)
-                    // 无障碍可能根本读不到那一页（系统保护页）。8 秒连界面影子都没见着，直接换路。
-                    if (!already && !uiSeen && el > 8_000 && job.channel < 2) {
-                        job.channel++
-                        message = "8 秒没见到安装界面，换一种安装方式"
-                        stage = "换安装方式重试…"
-                        cancelTimeout()
-                        stopPoll()
-                        cur = null
-                        closing = false
-                        queue.add(0, job)
-                        nextAt = now
+                    // 8 秒连安装界面影子都没见着：说明系统没接住这次请求。
+                    // 以前会换通道再拉一次，结果和可能在进行的安装叠在一起——现在直接判这一个没起来，跳过。
+                    if (!already && !uiSeen && el > 10_000) {
+                        fail("10 秒都没出现系统安装界面：系统没接住这次安装请求，跳过这一个")
                     }
                     // 只要能拿到任何系统窗口（检测页、转圈页、确认页）就不算它没了。
                     // 不再因为「界面看着没了」判取消——「正在检测」那种页包名千奇百怪，误杀太狠。
@@ -337,21 +330,21 @@ object InstallCenter {
     private fun launchWhenClear(ctx: Context, job: Job, pkg: String?, attempt: Int, token: Int) {
         if (!running || cur !== job || token != launchToken) return
         val visible = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
-        if (visible && attempt < 18) {
-            // 只等，不再去戳它：正在装的那个安装器一点都不能碰，碰一下就变成「取消安装」
+        if (visible && attempt < 40) {
+            // 只等，不去点里面的东西：正在装的那个安装器碰一下就变成「取消安装」。
+            // 如果是上一个包留下的「完成/取消」收尾页赖着，就把它点掉，让窗口真正退场。
+            if (attempt == 4 || attempt == 12 || attempt == 24) {
+                try { UninstallService.instance?.dismissLeftover() } catch (_: Throwable) {}
+            }
             main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1, token) }, 300)
             return
         }
         if (visible) {
-            // 等了 5 秒多安装器还占着屏幕：先看是不是上一个包留下的「完成/取消」页赖着不走
-            if (attempt == 6 || attempt == 12) {
-                try { UninstallService.instance?.dismissLeftover() } catch (_: Throwable) {}
-            }
-            log("安装器还被上一个安装占着，先等它结束，不叠加")
-            cur = null
-            closing = false
-            queue.add(0, job)
-            nextAt = System.currentTimeMillis() + 1500
+            // 等了 12 秒窗口还在：绝不在这里再拉起一个（那就会一层叠一层、结果互相覆盖）。
+            // 直接停下整批，把话说明白。
+            log("上一个安装页 12 秒都没退出，停止后续，避免叠层")
+            queue.clear()
+            fail("上一个安装页一直没退出（系统卡住了），为免叠着安装已停下：请手动把那个页面点掉（完成/取消），再重新发起")
             return
         }
         // 三条路依次兜底：直接进系统安装器 → Session → 打开安装包
@@ -389,26 +382,12 @@ object InstallCenter {
     /** 页面咬死点不动（系统保护，点了没反应）：别耗着，记原因往下走 */
     fun noteStuck(text: String) {
         if (!running || closing) return
-        log("卡在「${text.take(12)}」，换安装方式")
+        log("卡在「${text.take(12)}」，跳过这一个")
         val job = cur ?: return
         val brief = text.take(20)
         job.stuckCount++
-        if (job.channel < 2) {
-            // 逐级换通道：直接进安装器 → Session → 打开安装包。不按返回键，避免替用户取消
-            job.channel++
-            message = "「$brief」这页点不动，换第 ${job.channel + 1} 种安装方式再试"
-            stage = "换安装方式重试…"
-            main.postDelayed({
-                if (!running) return@postDelayed
-                cur = null
-                closing = false
-                queue.add(0, job)
-                nextAt = 0L
-                try { next() } catch (_: Throwable) {}
-            }, 1400)
-            return
-        }
-        fail("卡在「$brief」：三种安装方式都被系统这一页挡住，这页连手指都点不动。建议到 设置 → 安全 → 应用安装 里关掉「外部来源应用检查 / 应用备案校验」再试")
+        // 用户要求：不要换通道反复拉起。反复拉起正是「一个还没完、新的又混起来」的根源。
+        fail("卡在「$brief」：这一页我们点不动，已跳过。需要的话到 设置 → 安全 → 应用安装 关掉「外部来源应用检查 / 应用备案校验」再装")
     }
 
     /** 跳到系统的「应用安装 / 安全」设置页，让用户关掉备案校验 */
@@ -577,8 +556,8 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 220)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 520)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 900)
-        // 给「完成」页 1.2 秒退场，之后 next() 还会再等窗口真正消失
-        nextAt = System.currentTimeMillis() + 900
+        // 给「完成」页 1.5 秒退场，之后 launchWhenClear 还会一直等窗口真的消失才拉起下一个
+        nextAt = System.currentTimeMillis() + 1500
         returnToAppIfLast()
     }
 
@@ -618,7 +597,7 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 140)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 600)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 1100)
-        nextAt = System.currentTimeMillis() + 900
+        nextAt = System.currentTimeMillis() + 1500
         returnToAppIfLast()
     }
 
