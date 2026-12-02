@@ -480,6 +480,19 @@ object LegacyEngine {
     }
 
     /** 主推进按钮：宁可少点，也不要点到「安装此应用的人也安装了」里的推荐应用 */
+    /** 推荐区（「安装此应用的人也安装了 / 还喜欢」）最上面那条文字的 y；没有就返回 -1 */
+    private fun promoTopY(nodes: List<N>): Int {
+        var top = -1
+        for (n in nodes) {
+            if (n.label.isBlank()) continue
+            if (!containsAny(n.label, PROMO_AREA_KEYS)) continue
+            val y = n.bounds.top
+            if (y <= 0) continue
+            if (top < 0 || y < top) top = y
+        }
+        return top
+    }
+
     private fun pickPositive(nodes: List<N>, allowDisabled: Boolean = false): AccessibilityNodeInfo? {
         val exact = listOf(
             "继续安装", "仍要安装", "我仍要安装", "仍然安装", "无视风险", "坚持安装",
@@ -487,12 +500,15 @@ object LegacyEngine {
         )
         val h = SYS_H
         val w = SYS_W
+        // 整页出现推荐标题时，它的上方才是真正的安装按钮，下方全是推荐卡片，一律不点
+        val promoTop = promoTopY(nodes)
         // 1) 精确的推进文案：必须是「底部的大按钮」（推荐卡片里的安装按钮又小又靠上）
         nodes.firstOrNull { n ->
             n.node != null && (n.enabled || allowDisabled) &&
                 exact.any { n.label.trim().equals(it, true) } &&
                 !inPromoArea(n.node) && !containsAny(n.label, DANGER_KEYS) &&
-                n.bounds.width() > w * 0.30f && n.bounds.centerY() > h * 0.50f
+                n.bounds.width() > w * 0.30f && n.bounds.centerY() > h * 0.50f &&
+                (promoTop < 0 || n.bounds.top < promoTop - 24)
         }?.let { return it.node }
         // 2) 裸「安装 / install」：必须是大按钮 + 屏幕下半部 + 不在推荐区 + 整页没有推荐标题
         val promoPage = PROMO_AREA_KEYS.any { nodes.any { n -> n.label.contains(it) } }
@@ -502,6 +518,7 @@ object LegacyEngine {
                 (n.label.trim().equals("安装", true) || n.label.trim().equals("install", true)) &&
                 !inPromoArea(n.node) && n.bounds.centerY() > h * 0.60f &&
                 n.bounds.width() > w * 0.50f &&
+                (promoTop < 0 || n.bounds.top < promoTop - 24) &&
                 !containsAny(n.label, DANGER_KEYS)
         }?.let { return it.node }
         return null
