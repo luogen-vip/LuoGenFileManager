@@ -305,6 +305,89 @@ object AutoInstallEngine {
         return true
     }
 
+    /** 扫所有窗口的节点；返回 (活动窗口包名, 节点) */
+    private fun scan(svc: AccessibilityService): Pair<String, ArrayList<N>> {
+        val out = ArrayList<N>()
+        var activePkg = ""
+        try {
+            val ws = svc.windows
+            if (ws != null) {
+                for (w in ws) {
+                    if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+                    val r = try { w.root } catch (_: Throwable) { null } ?: continue
+                    val p = r.packageName?.toString() ?: continue
+                    if (p == svc.packageName) continue
+                    if (activePkg.isEmpty() && (w.isFocused || w.isActive)) activePkg = p
+                    collect(r, out, 0)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        if (out.isEmpty()) {
+            val r = svc.rootInActiveWindow ?: return Pair("", out)
+            val p = r.packageName?.toString() ?: return Pair("", out)
+            if (p != svc.packageName) {
+                activePkg = p
+                collect(r, out, 0)
+            }
+        }
+        return Pair(activePkg, out)
+    }
+
+    /**
+     * 安装器之外那些窗口的文字（安全中心浮层、风险页、设置页）。
+     * 主逻辑只看活动窗口，浮层里的字它读不到，就会「该点不点」。
+     */
+    fun otherWindowTexts(svc: AccessibilityService): List<String> {
+        val out = ArrayList<String>()
+        try {
+            val activeRootPkg = svc.rootInActiveWindow?.packageName?.toString()
+            val ws = svc.windows ?: return out
+            for (w in ws) {
+                if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
+                val r = try { w.root } catch (_: Throwable) { null } ?: continue
+                val p = r.packageName?.toString() ?: continue
+                if (p == svc.packageName) continue
+                if (w.isFocused || w.isActive) continue
+                if (p == activeRootPkg && out.isEmpty()) {
+                    // 同一包的另一层窗口，照样收
+                }
+                val tmp = ArrayList<N>()
+                collect(r, tmp, 0)
+                for (n in tmp) if (n.label.isNotBlank()) out.add(n.label)
+                if (out.size > 200) break
+            }
+        } catch (_: Throwable) {
+        }
+        return out
+    }
+
+    /**
+     * 兜底补刀：主逻辑两秒动不了的时候，只做「勾选」和「点继续安装/安装」两件事。
+     * 绝不按返回 —— 返回在安装页上等于取消安装。
+     */
+    fun assist(svc: AccessibilityService) {
+        if (!InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy) return
+        val (pkg, nodes) = scan(svc)
+        if (nodes.isEmpty()) return
+        val texts = nodes.map { it.label }.filter { it.isNotBlank() }
+        if (texts.isEmpty()) return
+        val low = texts.joinToString("\n").lowercase()
+        val hasCheck = containsAny(low, CHECK_CONTEXT_KEYS)
+        if (!isInstallerPkg(pkg) && installScore(low) < 2 && !hasCheck) return
+        if (containsAny(low, WAIT_KEYS)) return
+        if (containsAny(low, DONE_KEYS) || containsAny(low, FAIL_KEYS)) return
+
+        if (hasCheck && tapCheckbox(svc, nodes, texts, low)) return
+
+        val pos = findButton(nodes, listOf(listOf("继续安装")))
+            ?: findButton(nodes, listOf(listOf("安装", "install")))
+        if (pos != null) {
+            lastPositiveAt = System.currentTimeMillis()
+            act("兜底点「${labelOf(pos).ifBlank { "安装" }}」") { tapNode(svc, pos) }
+        }
+    }
+
     // ---------------- 勾选 ----------------
 
     private fun tapCheckbox(
