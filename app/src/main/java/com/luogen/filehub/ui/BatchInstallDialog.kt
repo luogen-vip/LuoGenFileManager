@@ -1,6 +1,7 @@
 package com.luogen.filehub.ui
 
 import android.provider.Settings
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
@@ -38,11 +39,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.drawable.toBitmap
 import com.luogen.filehub.data.InstallCenter
 import com.luogen.filehub.data.UninstallCenter
 import com.luogen.filehub.model.FileItem
@@ -78,6 +81,20 @@ fun BatchInstallDialog(
     }
 
     LaunchedEffect(step) {
+        if (step == InstStep.PERM_UNKNOWN) {
+            while (true) {
+                val ok = android.os.Build.VERSION.SDK_INT < 26 ||
+                    runCatching { ctx.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+                if (ok) {
+                    step = InstStep.CONFIRM
+                    break
+                }
+                delay(400)
+            }
+        }
+    }
+
+    LaunchedEffect(step) {
         if (step == InstStep.RUN) {
             while (InstallCenter.running) {
                 if (InstallCenter.auto) UninstallCenter.refreshAcc()
@@ -99,6 +116,7 @@ fun BatchInstallDialog(
                 when (step) {
                     InstStep.CHOOSE -> if (remaining.isEmpty()) "没有要安装的安装包" else "安装 ${remaining.size} 个应用"
                     InstStep.PERM -> "需要无障碍权限"
+                    InstStep.PERM_UNKNOWN -> "需要「安装未知应用」权限"
                     InstStep.CONFIRM -> "确认开始安装 ${remaining.size} 个？"
                     InstStep.RUN -> "正在安装"
                     InstStep.DONE -> "安装结果"
@@ -132,6 +150,17 @@ fun BatchInstallDialog(
                     }
                     Spacer(Modifier.height(8.dp))
                     ApkList(remaining) { item -> remaining.removeAll { it.key == item.key } }
+                }
+
+                InstStep.PERM_UNKNOWN -> Column {
+                    Text(
+                        "这一个包要装，得先在系统设置里允许我们「安装未知应用」。开完回到这里，选好的 ${remaining.size} 个还在，不用重选。",
+                        fontSize = 13.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text("路径：设置 → 应用 → 罗根文件管家 → 安装未知应用 → 允许", fontSize = 12.sp, color = Color(0xFF6B778C))
+                    Spacer(Modifier.height(10.dp))
+                    Text("已经打开的，回来就会自动跳到「确认开始安装」。", fontSize = 12.sp, color = Color(0xFF6B778C))
                 }
 
                 InstStep.PERM -> Column {
@@ -285,8 +314,34 @@ fun BatchInstallDialog(
                     if (UninstallCenter.refreshAcc()) step = InstStep.CONFIRM else step = InstStep.PERM
                 }) { Text("自动安装", color = if (remaining.isEmpty()) Color(0xFFB6BECD) else Color(0xFF2563EB)) }
                 InstStep.PERM -> TextButton(onClick = { UninstallCenter.openAccessibilitySettings(ctx) }) { Text("去开启") }
+                InstStep.PERM_UNKNOWN -> TextButton(onClick = {
+                    try {
+                        ctx.startActivity(
+                            android.content.Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:" + ctx.packageName)
+                            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    } catch (_: Throwable) {}
+                }) { Text("去允许") }
                 InstStep.CONFIRM -> TextButton(enabled = remaining.isNotEmpty(), onClick = {
                     if (remaining.isEmpty()) return@TextButton
+                    // 没允许「安装未知应用」就先别启动：以前是在安装流程里被踢去设置，
+                    // 回来整批已经结束，用户还得重新选一遍
+                    val unknownOk = android.os.Build.VERSION.SDK_INT < 26 ||
+                        runCatching { ctx.packageManager.canRequestPackageInstalls() }.getOrDefault(true)
+                    if (!unknownOk) {
+                        try {
+                            ctx.startActivity(
+                                android.content.Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    android.net.Uri.parse("package:" + ctx.packageName)
+                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (_: Throwable) {}
+                        step = InstStep.PERM_UNKNOWN
+                        return@TextButton
+                    }
                     InstallCenter.start(ctx, jobs, true)
                     step = InstStep.RUN
                 }) { Text("开始安装", color = if (remaining.isEmpty()) Color(0xFFB6BECD) else Color(0xFF2563EB)) }
@@ -298,10 +353,25 @@ fun BatchInstallDialog(
             when (step) {
                 InstStep.CHOOSE -> TextButton(enabled = remaining.isNotEmpty(), onClick = {
                     if (remaining.isEmpty()) return@TextButton
+                    val unknownOk = android.os.Build.VERSION.SDK_INT < 26 ||
+                        runCatching { ctx.packageManager.canRequestPackageInstalls() }.getOrDefault(true)
+                    if (!unknownOk) {
+                        try {
+                            ctx.startActivity(
+                                android.content.Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    android.net.Uri.parse("package:" + ctx.packageName)
+                                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (_: Throwable) {}
+                        step = InstStep.PERM_UNKNOWN
+                        return@TextButton
+                    }
                     InstallCenter.start(ctx, jobs, false)
                     step = InstStep.RUN
                 }) { Text("手动逐个装", color = if (remaining.isEmpty()) Color(0xFFB6BECD) else Color(0xFF2563EB)) }
                 InstStep.PERM -> TextButton(onClick = { onDismiss() }) { Text("稍后") }
+                InstStep.PERM_UNKNOWN -> TextButton(onClick = { onDismiss() }) { Text("稍后") }
                 InstStep.CONFIRM -> TextButton(onClick = { onDismiss() }) { Text("取消") }
                 InstStep.RUN -> {}
                 InstStep.DONE -> {}
@@ -310,7 +380,7 @@ fun BatchInstallDialog(
     )
 }
 
-private enum class InstStep { CHOOSE, PERM, CONFIRM, RUN, DONE }
+private enum class InstStep { CHOOSE, PERM, PERM_UNKNOWN, CONFIRM, RUN, DONE }
 
 @Composable
 private fun ApkList(apps: List<FileItem>, onRemove: ((FileItem) -> Unit)? = null) {
@@ -328,11 +398,27 @@ private fun ApkRow(item: FileItem, onRemove: ((FileItem) -> Unit)? = null) {
             .background(Color(0xFFF7F9FC)).padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val ctx = LocalContext.current
+        val icon = remember(item.path) {
+            runCatching {
+                val pm = ctx.packageManager
+                val ai = pm.getPackageArchiveInfo(item.path, 0) ?: return@runCatching null
+                val app = ai.applicationInfo ?: return@runCatching null
+                // 不设 sourceDir 的话 loadIcon 读不到资源，只会回一个系统默认图标
+                app.sourceDir = item.path
+                app.publicSourceDir = item.path
+                pm.getApplicationIcon(app).toBitmap(96, 96).asImageBitmap()
+            }.getOrNull()
+        }
         Box(
             Modifier.size(34.dp).clip(RoundedCornerShape(9.dp)).background(Color(0xFFE8EEF9)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Filled.Android, null, modifier = Modifier.size(20.dp), tint = Color(0xFF2563EB))
+            if (icon != null) {
+                Image(bitmap = icon, contentDescription = null, modifier = Modifier.size(34.dp))
+            } else {
+                Icon(Icons.Filled.Android, null, modifier = Modifier.size(20.dp), tint = Color(0xFF2563EB))
+            }
         }
         Spacer(Modifier.width(9.dp))
         Column(Modifier.weight(1f)) {

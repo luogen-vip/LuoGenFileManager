@@ -23,6 +23,8 @@ object InstallCenter {
         var retried: Boolean = false
         /** 「点不动」出现过几次（第一次只换通道，不当失败） */
         var stuckCount: Int = 0
+        /** 「安装未知应用」权限还没开时，等了多少轮（每轮 1.5 秒） */
+        var permTries: Int = 0
     }
 
     data class Result(
@@ -365,7 +367,7 @@ object InstallCenter {
             // （以前拿不准就一律报「已经装过同一个版本」，把升级包也挡住了）。
             if (arch > 0 && have > 0 && arch < have) {
                 job.retried = true
-                fail("手机上已经装了更高版本 ${vn(haveName, have)}，这个包是 ${vn(archName, arch)}，系统会拒绝降级安装；要装旧版请先卸载现有的")
+                fail("手机上已经装了更高版本 ${vn(haveName, have)}，这个包是 ${vn(archName, arch)}，系统会拒绝降级安装；要装旧版请先卸载现有的", force = true)
                 return
             }
             if (arch > 0 && have > 0 && arch == have) {
@@ -375,16 +377,29 @@ object InstallCenter {
 
         // 允许「安装未知应用」是硬门槛：没开的话先跳设置，别一个接一个全失败
         if (android.os.Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
-            try {
-                ctx.startActivity(
-                    android.content.Intent(
-                        android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        android.net.Uri.parse("package:" + ctx.packageName)
-                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                )
-            } catch (_: Throwable) {
+            job.permTries++
+            // 只跳一次设置页，然后原地等——用户从设置里回来、把权限一开，这里自动接着装，
+            // 不会再把这一个判失败、也不会把整批弄停（以前直接 fail，用户就得重新选一遍）。
+            if (job.permTries == 1) {
+                try {
+                    ctx.startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            android.net.Uri.parse("package:" + ctx.packageName)
+                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                } catch (_: Throwable) {
+                }
             }
-            fail("还没允许「安装未知应用」，已跳到设置页；允许后重新发起就行", cancelled = false)
+            if (job.permTries > 240) {   // 约 6 分钟还没开，就别耗着了
+                fail("还没允许「安装未知应用」，这一个先跳过", force = true)
+                return
+            }
+            cur = null
+            queue.add(0, job)
+            message = "在设置里打开「允许安装未知应用」，返回就自动接着装"
+            stage = "等「安装未知应用」权限…（打开后自动继续）"
+            nextAt = System.currentTimeMillis() + 1500
             return
         }
 
@@ -402,7 +417,7 @@ object InstallCenter {
                     } else {
                         log("Shizuku 失败：${msg.take(80)}")
                         job.channel = 2
-                        fail("Shizuku 静默安装失败（${msg.take(60)}），已跳过；可到设置里关掉备案校验后重试")
+                        fail("Shizuku 静默安装失败（${msg.take(60)}），已跳过；可到设置里关掉备案校验后重试", force = true)
                     }
                 }
             }.start()
@@ -454,7 +469,7 @@ object InstallCenter {
             launched = try { FileOps.installApk(ctx, job.path) } catch (_: Throwable) { false }
         }
         if (!launched) {
-            fail("没能拉起系统安装器（安装包可能被移走了、或者位置读不到）")
+            fail("没能拉起系统安装器（安装包可能被移走了、或者位置读不到）", force = true)
             return
         }
         launchedAt = System.currentTimeMillis()
@@ -670,12 +685,12 @@ object InstallCenter {
         nextAt = System.currentTimeMillis() + 2600
     }
 
-    private fun fail(reason: String, cancelled: Boolean = false) {
+    private fun fail(reason: String, cancelled: Boolean = false, force: Boolean = false) {
         if (!running) return
         val job = cur
         // 页面明确显示「正在安装 / 正在优化」时，绝不提前记失败：
         // 大包安装慢，这时候记失败就会出现「一个成功一个失败，其实两个都装上了」。
-        if (!cancelled && uiSeen && installingAt > 0 && System.currentTimeMillis() - installingAt < 120_000) {
+        if (!force && !cancelled && uiSeen && installingAt > 0 && System.currentTimeMillis() - installingAt < 120_000) {
             log("系统还在装，「$reason」先不判失败，继续等")
             stage = "系统正在安装，继续等…"
             scheduleTimeout(20_000)
