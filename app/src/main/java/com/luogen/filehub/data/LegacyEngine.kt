@@ -249,8 +249,8 @@ object LegacyEngine {
         val risky2 = findButton(nodes, RISKY_KEYS_GROUPS)
         if (risky2 != null) { click(svc, risky2); return true }
 
-        // ---------- 7) 主安装按钮 ----------
-        val btn = findButton(nodes, POSITIVE_KEYS_GROUPS)
+        // ---------- 7) 主安装按钮（严格：只认精确文案，裸「安装」还要在屏幕下半部且不在推荐区）----------
+        val btn = pickPositive(nodes)
         if (btn != null) {
             if (containsAny(low, CHECK_CONTEXT_KEYS) || !btn.isEnabled) {
                 if (checkByStrategies(svc, nodes, hasCheckContext = true)) return true
@@ -287,10 +287,10 @@ object LegacyEngine {
         if (checkPending) {
             if (now - checkLastAt < 700) return true
             checkPending = false
-            checkIdx = (checkIdx + 1) % 6
-            InstallCenter.log("勾选第 ${(checkIdx + 5) % 6 + 1} 招没生效，换第 ${checkIdx + 1} 招")
+            checkIdx = (checkIdx + 1) % 8
+            InstallCenter.log("勾选第 ${(checkIdx + 7) % 8 + 1} 招没生效，换第 ${checkIdx + 1} 招")
         }
-        for (tryIdx in 0 until 6) {
+        for (tryIdx in 0 until 8) {
             val idx = (checkIdx + tryIdx) % 6
             if (doCheck(svc, nodes, hasCheckContext, idx)) {
                 checkIdx = idx
@@ -423,8 +423,43 @@ object LegacyEngine {
                 gestureTap(svc, tx, cy)
                 return true
             }
+            if (idx == 6) {
+                val tx = Math.max(textN.bounds.left - 30, 20)
+                gestureTap(svc, tx, cy)
+                return true
+            }
+            if (idx == 7) {
+                val tx = Math.max(textN.bounds.left - 90, 14)
+                gestureTap(svc, tx, cy)
+                return true
+            }
         }
         return false
+    }
+
+    /** 主推进按钮：宁可少点，也不要点到「安装此应用的人也安装了」里的推荐应用 */
+    private fun pickPositive(nodes: List<N>): AccessibilityNodeInfo? {
+        val exact = listOf(
+            "继续安装", "仍要安装", "我仍要安装", "仍然安装", "无视风险", "坚持安装",
+            "安装此应用", "确认安装", "风险自负"
+        )
+        val h = SYS_H
+        // 1) 精确的推进文案，且不在推荐区
+        nodes.firstOrNull { n ->
+            n.node != null && n.enabled && (n.clickable || n.checkable) &&
+                exact.any { n.label.trim().equals(it, true) } &&
+                !inPromoArea(n.node) && !containsAny(n.label, DANGER_KEYS)
+        }?.let { return it.node }
+        // 2) 裸「安装 / install」：必须在屏幕下半部、不在推荐区、页面没有推荐区标题
+        val promoPage = PROMO_AREA_KEYS.any { nodes.any { n -> n.label.contains(it) } }
+        if (promoPage) return null
+        nodes.firstOrNull { n ->
+            n.node != null && n.enabled && (n.clickable || n.checkable) &&
+                (n.label.trim().equals("安装", true) || n.label.trim().equals("install", true)) &&
+                !inPromoArea(n.node) && n.bounds.centerY() > h * 0.55f &&
+                !containsAny(n.label, DANGER_KEYS)
+        }?.let { return it.node }
+        return null
     }
 
     /** 原版 finishCurrent：点掉完成/打开，再返回；结果交给 Center 用 PackageManager 核对 */
@@ -462,6 +497,7 @@ object LegacyEngine {
                 if (label.isEmpty() || label.length > (if (exact) 8 else 16)) continue
                 if (containsAny(label, DANGER_KEYS)) continue
                 if (containsAny(label, RECO_KEYS)) continue
+                if (inPromoArea(n.node)) continue
                 val l = label.lowercase()
                 val hit = group.any { g -> l == g.lowercase() || (!exact && l.contains(g.lowercase())) }
                 if (!hit) continue
@@ -475,6 +511,7 @@ object LegacyEngine {
                 if (!n.clickable) continue
                 val label = n.label.trim()
                 if (containsAny(label, DANGER_KEYS) || containsAny(label, RECO_KEYS)) continue
+                if (inPromoArea(n.node)) continue
                 if (label.length <= 16) continue
                 if (groups.flatten().any { label.contains(it, true) }) return n.node
             }
@@ -562,6 +599,19 @@ object LegacyEngine {
     private val SYS_W: Int = try { android.content.res.Resources.getSystem().displayMetrics.widthPixels } catch (_: Throwable) { 1080 }
     private val SYS_H: Int = try { android.content.res.Resources.getSystem().displayMetrics.heightPixels } catch (_: Throwable) { 2340 }
 
+    /** 节点是不是在「安装此应用的人也安装了 / 推荐」那块区域里（祖先文字判定） */
+    private fun inPromoArea(node: AccessibilityNodeInfo?): Boolean {
+        var p = node
+        var d = 0
+        while (p != null && d < 8) {
+            val t = (p.text?.toString() ?: "") + " " + (p.contentDescription?.toString() ?: "")
+            if (containsAny(t, PROMO_AREA_KEYS)) return true
+            p = try { p.parent } catch (_: Throwable) { null }
+            d++
+        }
+        return false
+    }
+
     private fun containsAny(text: String, keys: List<String>): Boolean =
         keys.any { text.contains(it, true) }
 
@@ -628,6 +678,11 @@ object LegacyEngine {
         "也安装了", "还安装了", "也在安装", "推荐", "猜你", "猜您", "喜欢", "大家都在",
         "更多应用", "热门", "精品", "广告", " Advertisement", "Sponsored",
         "正在安装", "已安装的应用", "安装过的应用", "查找相似"
+    )
+    /** 推荐区标题词：命中就整块禁止点「安装」（这些区域里每个应用都有一个「安装」按钮） */
+    private val PROMO_AREA_KEYS = listOf(
+        "也安装了", "还安装了", "也在安装", "推荐", "猜你", "猜您", "大家都在",
+        "更多应用", "热门", "精品", "广告", "Sponsored", "为你推荐", "相关应用"
     )
     private val DANGER_KEYS = listOf(
         "取消", "拒绝", "返回", "以后再说", "暂不", "禁止", "稍后", "退出", "卸载",
