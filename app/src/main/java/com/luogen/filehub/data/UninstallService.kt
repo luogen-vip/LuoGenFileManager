@@ -467,6 +467,10 @@ class UninstallService : AccessibilityService() {
         val strict = isInstaller(pn)
         // 有的 ROM 把安装弹窗挂在别的进程里：自动安装进行中时，只要不是我们自己的界面就都处理
         if (!strict && !isMaybeInstaller(pn) && !InstallCenter.autoRunning) return
+        // 自动安装：全交给新引擎（多窗口扫描 + 手势点击 + 分层勾选），它认不出这一屏才回落到旧逻辑
+        if (InstallCenter.autoRunning) {
+            try { if (AutoInstallEngine.handle(this)) return } catch (_: Throwable) {}
+        }
         try {
             InstallCenter.setDebugQuiet("窗口：" + pn.substringAfterLast('.') + "（进来了）")
         } catch (_: Throwable) {}
