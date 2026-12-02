@@ -134,6 +134,7 @@ object LegacyEngine {
 
         val texts = nodes.map { it.label }.filter { it.isNotBlank() }
         val allText = texts.joinToString("\n")
+        refreshPromoTop(nodes)
         val hasUncheckedBox = nodes.any { n ->
             n.enabled && !n.checked && n.bounds.width() > 0 &&
                 (n.checkable || n.className.contains("CheckBox") || n.className.contains("Switch") ||
@@ -481,13 +482,36 @@ object LegacyEngine {
 
     /** 主推进按钮：宁可少点，也不要点到「安装此应用的人也安装了」里的推荐应用 */
     /** 推荐区（「安装此应用的人也安装了 / 还喜欢」）最上面那条文字的 y；没有就返回 -1 */
+    private var lastPromoTop = -1
+
+    private fun refreshPromoTop(nodes: List<N>) {
+        lastPromoTop = promoTopY(nodes)
+    }
+
+    /**
+     * 这一下会不会点进「安装XFiles的人还喜欢」那一块推荐里？
+     * 推荐卡片的「安装」是右侧一颗小胶囊按钮，点它就会真的下载、装上不相干的应用。
+     */
+    private fun isPromoPoint(x: Int, y: Int): Boolean =
+        lastPromoTop > 0 && y > lastPromoTop - 24 && x > SYS_W * 0.5f
+
+    // 只认明确的「推荐块标题」，不用裸「推荐」二字：那个词在权限说明里也常见，
+    // 拿来当边界会把正常按钮一起封掉。
+    private val PROMO_TITLE_KEYS = listOf(
+        "还喜欢", "也喜欢", "喜欢这些", "也安装了", "还安装了", "也在安装",
+        "推荐软件", "推荐应用", "为你推荐", "为你精选", "猜你", "猜您",
+        "大家都在", "更多应用", "Sponsored"
+    )
+
+    /** 推荐区（「安装XFiles的人还喜欢」）最上面那条标题的 y；没有就返回 -1 */
     private fun promoTopY(nodes: List<N>): Int {
         var top = -1
         for (n in nodes) {
             if (n.label.isBlank()) continue
-            if (!containsAny(n.label, PROMO_AREA_KEYS)) continue
+            if (!containsAny(n.label, PROMO_TITLE_KEYS)) continue
             val y = n.bounds.top
-            if (y <= 0) continue
+            // 推荐块一定在屏幕中下部；顶部零散文字不算
+            if (y <= SYS_H * 0.35) continue
             if (top < 0 || y < top) top = y
         }
         return top
@@ -586,6 +610,21 @@ object LegacyEngine {
     }
 
     private fun click(svc: AccessibilityService, node: AccessibilityNodeInfo) {
+        // 中央闸门：只要落点在推荐区（标题以下 + 右半边）且是个小控件，一律不点。
+        // 大按钮（继续安装那一类）和勾选框不受影响，所以正常的安装流程完全不变。
+        try {
+            val r = Rect()
+            node.getBoundsInScreen(r)
+            val lb = (node.text?.toString() ?: "") + (node.contentDescription?.toString() ?: "")
+            if (!r.isEmpty && lastPromoTop > 0 && r.centerY() > lastPromoTop - 24 &&
+                r.width() < SYS_W * 0.5f && !node.isCheckable &&
+                !lb.contains("同意") && !lb.contains("已阅读")
+            ) {
+                InstallCenter.log("拒绝点推荐区里的按钮：${(node.text?.toString() ?: "").take(8)}")
+                return
+            }
+        } catch (_: Throwable) {
+        }
         val key = (node.text?.toString() ?: "") + "|" + (node.viewIdResourceName ?: "")
         val now = System.currentTimeMillis()
         if (key == lastClickKey && now - lastClickTime < 1000) return
@@ -607,6 +646,10 @@ object LegacyEngine {
 
     private fun gestureTap(svc: AccessibilityService, x: Int, y: Int): Boolean {
         if (x <= 0 || y <= 0) return false
+        if (isPromoPoint(x, y)) {
+            InstallCenter.log("拒绝点推荐区（右侧那排「安装」按钮）")
+            return false
+        }
         val now = System.currentTimeMillis()
         var px = x
         var py = y
