@@ -69,6 +69,8 @@ class UninstallService : AccessibilityService() {
     /** 备案提示页：只有「纯提示层」才按一次返回；按完进入极速连招窗口 */
     private var complianceBackAt = 0L
     private var complianceBacks = 0
+    /** 只靠「只有取消/知道了」这种通用判据按的返回次数：每个包最多 1 次，避免把正在画的安装页退掉 */
+    private var genericBacks = 0
     /** 极速窗口：返回之后这段时间里，扫描和点击间隔压到最短，抢在系统把流程拆掉之前点完 */
     private var fastUntil = 0L
     /** 按返回是按「哪个包」记的：同一个包最多只按一次，绝不连按 */
@@ -476,6 +478,7 @@ class UninstallService : AccessibilityService() {
         if (InstallCenter.currentLabel != complianceJobLabel) {
             complianceJobLabel = InstallCenter.currentLabel
             complianceBacks = 0
+            genericBacks = 0
             pageStartAt = 0L
             installPageSince = 0L
             lastSegAt = 0L
@@ -672,7 +675,9 @@ class UninstallService : AccessibilityService() {
         val blockingLayer = !progressing && !hasEnabledInstallBtn && !hasCheckbox && hasCancelish &&
             findConsentText(root) == null && quietFor > 1800 && now - pageStartAt > 1800
 
-        if (!InstallCenter.closing && (icpBlock || complianceHit || blockingLayer) &&
+        // ① 明确认得出「未备案 / 合规校验」：允许补按（弹窗没关掉才会走到这里，关掉就没这段字了）
+        val namedLayer = icpBlock || complianceHit
+        if (!InstallCenter.closing && namedLayer &&
             now - complianceBackAt > 1200 && complianceBacks < 3 &&
             now - continueAt > 8000 && quietFor > 1200
         ) {
@@ -681,17 +686,27 @@ class UninstallService : AccessibilityService() {
             installAt = now
             fastUntil = 0L
             observeUntil = now + 1500
-            InstallCenter.log(
-                "挡住${(now - pageStartAt) / 1000}秒，按第 $complianceBacks 次返回" +
-                    when {
-                        icpBlock -> "（未备案层）"
-                        complianceHit -> "（合规校验层）"
-                        else -> "（只有取消/知道了的提示层）"
-                    }
-            )
+            InstallCenter.log("挡住${(now - pageStartAt) / 1000}秒，按第 $complianceBacks 次返回（${if (icpBlock) "未备案层" else "合规校验层"}）")
             backOut(1)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1550)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1900)
+            return
+        }
+        // ② 认不出字、但明显是拦路提示层：只按 1 次，而且必须在「上一次返回 8 秒之后」。
+        //    这条冷却就是防「弹窗刚关、安装页还没画出来，又被按了一下直接取消」。
+        if (!InstallCenter.closing && blockingLayer && genericBacks < 1 &&
+            now - complianceBackAt > 8000 && now - continueAt > 8000
+        ) {
+            genericBacks++
+            complianceBacks++
+            complianceBackAt = now
+            installAt = now
+            fastUntil = 0L
+            observeUntil = now + 2500
+            InstallCenter.log("页面上只剩「取消/知道了」，按 1 次返回（之后 8 秒不再按，等它画出来）")
+            backOut(1)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 2400)
+            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 3000)
             return
         }
 
