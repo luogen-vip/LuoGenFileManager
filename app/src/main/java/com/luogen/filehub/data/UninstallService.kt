@@ -461,16 +461,18 @@ class UninstallService : AccessibilityService() {
 
     private fun tryInstall() {
         if (!InstallCenter.clickable) return
+        // 自动安装：先让原版引擎处理。它自己会扫所有窗口、跳过我们自己的窗口，
+        // 所以不能再让下面的 pn == packageName 提前 return —— 返回关弹窗的那一瞬间
+        // 活动窗口可能正好是我们 APP，之前就是这样把引擎整段跳过了（该点不点）。
+        if (InstallCenter.autoRunning && !InstallCenter.closing && !InstallCenter.tidy) {
+            try { if (LegacyEngine.handle(this)) return } catch (_: Throwable) {}
+        }
         val root = rootInActiveWindow ?: return
         val pn = root.packageName?.toString() ?: return
         if (pn == packageName) return
         val strict = isInstaller(pn)
         // 有的 ROM 把安装弹窗挂在别的进程里：自动安装进行中时，只要不是我们自己的界面就都处理
         if (!strict && !isMaybeInstaller(pn) && !InstallCenter.autoRunning) return
-        // 自动安装：交给「原版引擎直搬」那套（AutoApkInstaller 的 process 逐行照抄）
-        if (InstallCenter.autoRunning) {
-            try { if (LegacyEngine.handle(this)) return } catch (_: Throwable) {}
-        }
         try {
             InstallCenter.setDebugQuiet("窗口：" + pn.substringAfterLast('.') + "（进来了）")
         } catch (_: Throwable) {}
