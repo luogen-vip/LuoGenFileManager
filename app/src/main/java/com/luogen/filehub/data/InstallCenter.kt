@@ -144,6 +144,21 @@ object InstallCenter {
         0L
     }
 
+    /** 安装包里写的 versionName（提示里给人看的） */
+    private fun archiveVersionName(ctx: Context, path: String): String? = try {
+        ctx.packageManager.getPackageArchiveInfo(path, 0)?.versionName
+    } catch (_: Throwable) {
+        null
+    }
+
+    /** 手机上已装的 versionName */
+    private fun installedVersionName(ctx: Context, pkg: String): String? = try {
+        @Suppress("DEPRECATION")
+        ctx.packageManager.getPackageInfo(pkg, 0)?.versionName
+    } catch (_: Throwable) {
+        null
+    }
+
     /** 手机上已装的 versionCode */
     private fun installedVersion(ctx: Context, pkg: String): Long = try {
         val pi = ctx.packageManager.getPackageInfo(pkg, 0)
@@ -196,6 +211,12 @@ object InstallCenter {
         lastUiAt = 0L
         uiSeen = false
         seenAnyUi = false
+        // 上一批留下的「系统正在安装」时间戳必须清掉：
+        // 不清的话，新一批一进去就被当成「上一次还在装」，既不拉起界面，界面也一直卡在
+        // 「系统正在安装，继续等…」，只有杀掉进程才会恢复。
+        installingAt = 0L
+        lastLaunchAt = 0L
+        quicklyGoneLogged = false
         try { AutoInstallEngine.reset() } catch (_: Throwable) {}
         next()
         startTicker()
@@ -269,14 +290,16 @@ object InstallCenter {
                         (!beforeInstalled || updateTimeOf(ctx, pkg) > beforeUpdate)
                     // 8 秒连安装界面影子都没见着：说明系统没接住这次请求。
                     // 以前会换通道再拉一次，结果和可能在进行的安装叠在一起——现在直接判这一个没起来，跳过。
-                    val inInstall = installingAt > 0 && now - installingAt < 150_000
+                    // 只有这一个包自己真的见过安装界面，才采信「系统在装」，
+                    // 不然上一批残留的时间戳会让这一批永远不判失败、也不动
+                    val inInstall = uiSeen && installingAt > 0 && now - installingAt < 150_000
                     if (!already && !uiSeen && !seenAnyUi && el > 20_000 && !inInstall) {
                         fail("20 秒都没出现系统安装界面：系统没接住这次安装请求，跳过这一个")
                     }
                     // 只要能拿到任何系统窗口（检测页、转圈页、确认页）就不算它没了。
                     // 不再因为「界面看着没了」判取消——「正在检测」那种页包名千奇百怪，误杀太狠。
                     if (cur === job && !already && el > 40_000) {
-                        if (now - installingAt < 150_000) {
+                        if (uiSeen && now - installingAt < 150_000) {
                             stage = "系统正在安装，继续等…"
                         } else {
                             fail("等了 40 秒系统还没装完（一直停在检测/转圈页）")
@@ -333,13 +356,20 @@ object InstallCenter {
         if (beforeInstalled && pkg != null) {
             val arch = archiveVersion(ctx, job.path)
             val have = installedVersion(ctx, pkg)
-            if (arch > 0 && have > 0 && arch <= have) {
-                job.retried = true   // 不让它再重试
-                fail(
-                    if (arch == have) "手机上已经装了同一个版本（$have），系统不允许覆盖安装，跳过"
-                    else "手机上已经装了更高版本（$have），系统不允许装低的，跳过"
-                )
+            val archName = archiveVersionName(ctx, job.path)
+            val haveName = installedVersionName(ctx, pkg)
+            fun vn(name: String?, code: Long): String =
+                if (!name.isNullOrBlank()) "$name（$code）" else "版本号 $code"
+            // 只有「这个包的 versionCode 真的比已装的低」才一定装不上。
+            // 同一个版本号是允许覆盖重装的，不要拦；更高版本更不能拦
+            // （以前拿不准就一律报「已经装过同一个版本」，把升级包也挡住了）。
+            if (arch > 0 && have > 0 && arch < have) {
+                job.retried = true
+                fail("手机上已经装了更高版本 ${vn(haveName, have)}，这个包是 ${vn(archName, arch)}，系统会拒绝降级安装；要装旧版请先卸载现有的")
                 return
+            }
+            if (arch > 0 && have > 0 && arch == have) {
+                log("同版本覆盖安装：已装 ${vn(haveName, have)}，这个包 ${vn(archName, arch)}，交给系统重装")
             }
         }
 
@@ -382,6 +412,7 @@ object InstallCenter {
         lastUiAt = 0L
         uiSeen = false
         seenAnyUi = false
+        installingAt = 0L
         markPending(job, pkg)
         saveProgress()
         val token = launchToken
@@ -644,7 +675,7 @@ object InstallCenter {
         val job = cur
         // 页面明确显示「正在安装 / 正在优化」时，绝不提前记失败：
         // 大包安装慢，这时候记失败就会出现「一个成功一个失败，其实两个都装上了」。
-        if (!cancelled && installingAt > 0 && System.currentTimeMillis() - installingAt < 120_000) {
+        if (!cancelled && uiSeen && installingAt > 0 && System.currentTimeMillis() - installingAt < 120_000) {
             log("系统还在装，「$reason」先不判失败，继续等")
             stage = "系统正在安装，继续等…"
             scheduleTimeout(20_000)
