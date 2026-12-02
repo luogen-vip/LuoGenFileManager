@@ -335,9 +335,18 @@ object InstallCenter {
     private fun launchWhenClear(ctx: Context, job: Job, pkg: String?, attempt: Int, token: Int) {
         if (!running || cur !== job || token != launchToken) return
         val visible = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
-        if (visible && attempt < 5) {
-            try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
+        if (visible && attempt < 18) {
+            // 只等，不再去戳它：正在装的那个安装器一点都不能碰，碰一下就变成「取消安装」
             main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1, token) }, 300)
+            return
+        }
+        if (visible) {
+            // 等了 5 秒多安装器还占着屏幕：说明上一个包还在系统里装，绝不能在这里再拉起一个
+            log("安装器还被上一个安装占着，先等它结束，不叠加")
+            cur = null
+            closing = false
+            queue.add(0, job)
+            nextAt = System.currentTimeMillis() + 1500
             return
         }
         // 三条路依次兜底：直接进系统安装器 → Session → 打开安装包
@@ -569,24 +578,8 @@ object InstallCenter {
     private fun fail(reason: String, cancelled: Boolean = false) {
         if (!running) return
         val job = cur
-        // 不是你自己取消的，就先悄悄把同一个包再拉一次，别急着记失败/跳下一个
-        if (job != null && !cancelled && !job.retried) {
-            job.retried = true
-            cancelTimeout()
-            stopPoll()
-            message = "…${job.label}：$reason，正在重试这一次"
-            stage = "没等到结果，重试中…"
-            try { UninstallService.instance?.backOut(2) } catch (_: Throwable) {}
-            main.postDelayed({
-                if (!running) return@postDelayed
-                cur = null
-                closing = false
-                queue.add(0, job)
-                nextAt = 0L
-                try { next() } catch (_: Throwable) {}
-            }, 1200)
-            return
-        }
+        // 用户明确要求：只点了一个包，失败就记失败，绝不自动重试——
+        // 重试会把同一个包再拉起一次，跟正在进行的安装叠在一起，越点越乱。
         message = if (cancelled) "— 已取消 ${job?.label ?: ""}" else "✕ ${job?.label ?: ""}：$reason"
         stage = if (cancelled) "已取消，准备下一个" else "安装失败，准备下一个"
         if (job != null) {
