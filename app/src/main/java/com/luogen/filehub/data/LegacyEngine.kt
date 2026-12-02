@@ -142,6 +142,7 @@ object LegacyEngine {
         }
         val nowMs = System.currentTimeMillis()
         val low = allText.lowercase()
+        try { InstallCenter.notePageText(low) } catch (_: Throwable) {}
         if (low != pageSigText) {
             pageSigText = low
             pageSigAt = nowMs
@@ -199,7 +200,8 @@ object LegacyEngine {
             if (doneBtn == null) {
                 doneBtn = findButton(nodes, listOf(listOf("完成", "打开", "done", "open")), allowFuzzy = true)
             }
-            if (hasFail) {
+            val ambiguous = pickPositive(nodes) != null || hasUncheckedBox
+            if (hasFail && !ambiguous) {
                 // 页面明确说失败/取消了：立刻记账、换下一个。以前这里走 noteBlocked，
                 // 会被「系统还在装」的等待条件挡住，于是一个包取消就整批卡死。
                 try { InstallCenter.notePageCancelled("页面提示安装未完成（被取消）") } catch (_: Throwable) {}
@@ -833,7 +835,7 @@ object LegacyEngine {
     )
     private val FAIL_KEYS = listOf(
         "安装失败", "无法安装", "应用未安装", "已取消", "安装未完成", "未安装应用",
-        "取消安装", "安装已取消", "取消安装中"
+        "安装已取消"
     )
     private val BLOCKED_POPUP_KEYS = listOf(
         "icp备案", "未进行icp", "备案", "工信部", "未上架", "未经审核", "安全检测未通过",

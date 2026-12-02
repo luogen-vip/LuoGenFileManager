@@ -303,7 +303,11 @@ object InstallCenter {
                     val insW = ctxW != null && pkgW != null &&
                         isInstalled(ctxW, pkgW) &&
                         (!beforeInstalled || updateTimeOf(ctxW, pkgW) > beforeUpdate)
-                    if (!vis2 && !insW && now - lastUiAt > 15_000) {
+                    // 上一屏还在「正在检测/正在安装」就绝不当成取消（检测页本来就可能停很久）
+                    val waiting = lastPageText.contains("正在检测") || lastPageText.contains("正在安装") ||
+                        lastPageText.contains("正在校验") || lastPageText.contains("正在验证") ||
+                        lastPageText.contains("正在准备")
+                    if (!vis2 && !insW && !waiting && now - lastUiAt > 25_000) {
                         fail("安装界面已经关掉了，这个包没装上（被取消或系统拦下），换下一个", cancelled = true, force = true)
                     }
                 }
@@ -517,6 +521,14 @@ object InstallCenter {
         if (pkg != null) startPoll(pkg, job)
         scheduleTimeout(if (job.channel == 1) 70_000L else if (auto) 45_000L else 180_000L)
         stage = "正在安装，请稍等…"
+    }
+
+    /** 引擎每处理一屏就把这一屏的文字报过来（判断「是不是还在检测/安装」用） */
+    @Volatile
+    private var lastPageText = ""
+
+    fun notePageText(t: String) {
+        if (t.isNotBlank()) lastPageText = t
     }
 
     /** 无障碍服务每次看到安装界面就报一声：界面还活着 */
