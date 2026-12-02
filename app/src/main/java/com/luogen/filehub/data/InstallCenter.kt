@@ -110,6 +110,16 @@ object InstallCenter {
     private var uiSeen = false
     private var seenAnyUi = false
     private var quicklyGoneLogged = false
+    private var broughtFront = false
+    /** 我们自己的界面现在是不是在前台（Android 10+ 从后台起界面会被系统拦掉，起来也会马上被收掉） */
+    @Volatile
+    var appFg: Boolean = false
+        private set
+
+    fun setAppFg(v: Boolean) {
+        appFg = v
+    }
+
     /** 还有没有下一个包（批量连装中） */
     val hasMore: Boolean get() = running && queue.isNotEmpty()
     /** 最近一次拉起系统安装器的时间（刚拉起那几秒绝不按返回） */
@@ -428,12 +438,27 @@ object InstallCenter {
         uiSeen = false
         seenAnyUi = false
         installingAt = 0L
+        broughtFront = false
         markPending(job, pkg)
         saveProgress()
         val token = launchToken
         // 上一张「完成/失败」页还挂在屏幕上时，新的安装 intent 会被系统塞到它后面（看起来像没弹）
         // 所以先等窗口退场，最多等 2.4 秒
         launchWhenClear(ctx, job, pkg, 0, token)
+    }
+
+    private fun bringAppFront(ctx: Context) {
+        try {
+            ctx.startActivity(
+                android.content.Intent(ctx, com.luogen.filehub.ui.MainActivity::class.java)
+                    .addFlags(
+                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                            android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
+                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    )
+            )
+        } catch (_: Throwable) {
+        }
     }
 
     private fun launchWhenClear(ctx: Context, job: Job, pkg: String?, attempt: Int, token: Int) {
@@ -452,6 +477,14 @@ object InstallCenter {
             // 12 秒还没退场：不再清队列（那样第二个包就彻底不装了），
             // 直接拉起新的；系统的安装器窗口会自己替换旧的，不至于叠层。
             log("上一个安装页 12 秒没退场，仍然拉起下一个")
+        }
+        // 先把我们自己的界面拉回前台再起安装器：
+        // 从后台 startActivity 在 Android 10+ 会被拦，表现就是安装页「闪一下就回 APP」。
+        if (!appFg && !broughtFront && attempt < 10) {
+            broughtFront = true
+            bringAppFront(ctx)
+            main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1, token) }, 320)
+            return
         }
         // 三条路依次兜底：直接进系统安装器 → Session → 打开安装包
         var launched = false

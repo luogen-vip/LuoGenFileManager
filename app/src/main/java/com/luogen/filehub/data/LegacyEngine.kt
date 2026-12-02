@@ -483,17 +483,39 @@ object LegacyEngine {
     /** 主推进按钮：宁可少点，也不要点到「安装此应用的人也安装了」里的推荐应用 */
     /** 推荐区（「安装此应用的人也安装了 / 还喜欢」）最上面那条文字的 y；没有就返回 -1 */
     private var lastPromoTop = -1
+    /** 推荐区里「允许点」的地方：勾选框、同意/已阅读那行、底部大按钮 */
+    private val safeRects = ArrayList<Rect>()
 
     private fun refreshPromoTop(nodes: List<N>) {
         lastPromoTop = promoTopY(nodes)
+        safeRects.clear()
+        if (lastPromoTop <= 0) return
+        for (n in nodes) {
+            val r = n.bounds
+            if (r.isEmpty) continue
+            val label = n.label.trim()
+            val isBox = n.checkable || n.className.contains("CheckBox") ||
+                n.className.contains("Switch") || n.className.contains("RadioButton")
+            val isConsent = label.contains("同意") || label.contains("已阅读") || label.contains("我已了解")
+            val isBigBtn = r.width() > SYS_W * 0.5f && (
+                label == "继续安装" || label == "仍要安装" || label == "我仍要安装" ||
+                    label == "安装" || label == "install" || label == "完成" ||
+                    label == "取消" || label == "关闭" || label == "知道了"
+                )
+            if (isBox || isConsent || isBigBtn) safeRects.add(Rect(r))
+        }
     }
 
     /**
      * 这一下会不会点进「安装XFiles的人还喜欢」那一块推荐里？
-     * 推荐卡片的「安装」是右侧一颗小胶囊按钮，点它就会真的下载、装上不相干的应用。
+     * 那一整块（整张卡片都带点击，第一张卡的「安装」还看不见）点哪都可能给装上推荐应用，
+     * 所以标题以下默认全封死，只放行勾选框 / 同意那行 / 底部大按钮。
      */
-    private fun isPromoPoint(x: Int, y: Int): Boolean =
-        lastPromoTop > 0 && y > lastPromoTop - 24 && x > SYS_W * 0.5f
+    private fun isPromoPoint(x: Int, y: Int): Boolean {
+        if (lastPromoTop <= 0 || y <= lastPromoTop - 24) return false
+        for (r in safeRects) if (r.contains(x, y)) return false
+        return true
+    }
 
     // 只认明确的「推荐块标题」，不用裸「推荐」二字：那个词在权限说明里也常见，
     // 拿来当边界会把正常按钮一起封掉。
@@ -615,10 +637,8 @@ object LegacyEngine {
         try {
             val r = Rect()
             node.getBoundsInScreen(r)
-            val lb = (node.text?.toString() ?: "") + (node.contentDescription?.toString() ?: "")
-            if (!r.isEmpty && lastPromoTop > 0 && r.centerY() > lastPromoTop - 24 &&
-                r.width() < SYS_W * 0.5f && !node.isCheckable &&
-                !lb.contains("同意") && !lb.contains("已阅读")
+            if (!r.isEmpty && isPromoPoint(r.centerX(), r.centerY()) &&
+                !node.isCheckable && !node.isScrollable
             ) {
                 InstallCenter.log("拒绝点推荐区里的按钮：${(node.text?.toString() ?: "").take(8)}")
                 return

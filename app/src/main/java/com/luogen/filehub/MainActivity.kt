@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        try { com.luogen.filehub.data.InstallCenter.setAppFg(true) } catch (_: Throwable) {}
         try {
             com.luogen.filehub.data.MediaWatcher.start(this) {
                 AppState.markDataChanged()
@@ -163,6 +164,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        try { com.luogen.filehub.data.InstallCenter.setAppFg(false) } catch (_: Throwable) {}
         try { com.luogen.filehub.data.MediaWatcher.stop() } catch (_: Throwable) {}
         super.onStop()
     }
