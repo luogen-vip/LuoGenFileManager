@@ -140,7 +140,7 @@ class UninstallService : AccessibilityService() {
             if (t != null) {
                 clickNode(t!!)
                 InstallCenter.log("把上一个安装页留下的「完成」点掉了")
-            } else {
+            } else if (InstallCenter.backAllowed()) {
                 backOut(1)
                 InstallCenter.log("把上一个安装页留下的窗口退掉了")
             }
