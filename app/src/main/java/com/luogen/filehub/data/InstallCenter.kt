@@ -145,6 +145,14 @@ object InstallCenter {
         0L
     }
 
+    /** 最近一次看到系统在「正在安装 / 正在优化」的时间 */
+    var installingAt = 0L
+        private set
+
+    fun noteInstalling() {
+        installingAt = System.currentTimeMillis()
+    }
+
     private fun updateTimeOf(ctx: Context, pkg: String): Long = try {
         val pi = if (android.os.Build.VERSION.SDK_INT >= 33)
             ctx.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.PackageInfoFlags.of(0))
@@ -234,14 +242,18 @@ object InstallCenter {
                         (!beforeInstalled || updateTimeOf(ctx, pkg) > beforeUpdate)
                     // 8 秒连安装界面影子都没见着：说明系统没接住这次请求。
                     // 以前会换通道再拉一次，结果和可能在进行的安装叠在一起——现在直接判这一个没起来，跳过。
-                    if (!already && !uiSeen && el > 10_000) {
+                    val inInstall = installingAt > 0 && now - installingAt < 150_000
+                    if (!already && !uiSeen && el > 10_000 && !inInstall) {
                         fail("10 秒都没出现系统安装界面：系统没接住这次安装请求，跳过这一个")
                     }
                     // 只要能拿到任何系统窗口（检测页、转圈页、确认页）就不算它没了。
                     // 不再因为「界面看着没了」判取消——「正在检测」那种页包名千奇百怪，误杀太狠。
                     if (cur === job && !already && el > 40_000) {
-                        stage = "等太久了，重试这一个"
-                        fail("等了 40 秒系统还没装完（一直停在检测/转圈页）")
+                        if (now - installingAt < 150_000) {
+                            stage = "系统正在安装，继续等…"
+                        } else {
+                            fail("等了 40 秒系统还没装完（一直停在检测/转圈页）")
+                        }
                     }
                 }
                 try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
@@ -534,12 +546,27 @@ object InstallCenter {
         // 窗口关了不代表没在装：有些 ROM 把界面收掉后后台还在装。等 1.2 秒再看一眼
         main.postDelayed({
             if (!running || closing || cur !== job) return@postDelayed
-            if (pkg != null && isInstalled(ctx, pkg)) {
+            if (pkg != null && isInstalled(ctx, pkg) &&
+                (!beforeInstalled || updateTimeOf(ctx, pkg) > beforeUpdate)) {
                 succeed(job)
                 return@postDelayed
             }
-            fail("你在系统安装窗口里取消了安装", cancelled = true)
-        }, 1500)
+            // 窗口刚消失可能只是系统退到后台继续装（大包常见），再多等 4 秒复核一次
+            main.postDelayed({
+                if (!running || closing || cur !== job) return@postDelayed
+                if (pkg != null && isInstalled(ctx, pkg) &&
+                    (!beforeInstalled || updateTimeOf(ctx, pkg) > beforeUpdate)) {
+                    succeed(job)
+                    return@postDelayed
+                }
+                if (installingAt > 0 && System.currentTimeMillis() - installingAt < 90_000) {
+                    stage = "系统还在装，继续等…"
+                    scheduleTimeout(20_000)
+                    return@postDelayed
+                }
+                fail("系统安装窗口已关闭，这个包没有装上", cancelled = true)
+            }, 4000)
+        }, 1200)
     }
 
     private fun succeed(job: Job) {
@@ -567,6 +594,14 @@ object InstallCenter {
     private fun fail(reason: String, cancelled: Boolean = false) {
         if (!running) return
         val job = cur
+        // 页面明确显示「正在安装 / 正在优化」时，绝不提前记失败：
+        // 大包安装慢，这时候记失败就会出现「一个成功一个失败，其实两个都装上了」。
+        if (!cancelled && installingAt > 0 && System.currentTimeMillis() - installingAt < 120_000) {
+            log("系统还在装，「$reason」先不判失败，继续等")
+            stage = "系统正在安装，继续等…"
+            scheduleTimeout(20_000)
+            return
+        }
         // 收尾之前最后问一次系统：这个包其实已经装上了？
         // 页面上写着「取消/失败/卡住」都不算数，PackageManager 说装上了就是装上了。
         if (job != null) {
@@ -608,16 +643,22 @@ object InstallCenter {
      * 安装器点「完成」在荣耀上会直接退回桌面——用户就以为我们 APP 挂了，还得自己找回来。
      * 最后一个包收尾后，主动把 APP 拉回前台。
      */
-    private fun returnToAppIfLast() {
+    private fun returnToAppIfLast(attempt: Int = 0) {
         if (queue.isNotEmpty()) return
         val c = appCtx ?: return
         main.postDelayed({
             try {
+                val visible = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
+                // 安装器还在（完成页 / 正在安装）：不抢前台，否则用户连「安装成功」四个字都看不到
+                if (visible && attempt < 20) {
+                    returnToAppIfLast(attempt + 1)
+                    return@postDelayed
+                }
                 val i = Intent(c, Class.forName("com.luogen.filehub.ui.MainActivity"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
                 c.startActivity(i)
             } catch (_: Throwable) {}
-        }, 1500)
+        }, if (attempt == 0) 3000 else 500)
     }
 
     /**
