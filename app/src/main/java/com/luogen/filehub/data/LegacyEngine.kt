@@ -130,7 +130,13 @@ object LegacyEngine {
 
         val texts = nodes.map { it.label }.filter { it.isNotBlank() }
         val allText = texts.joinToString("\n")
-        val hasCheckContext = containsAny(allText, CHECK_CONTEXT_KEYS)
+        val hasUncheckedBox = nodes.any { n ->
+            n.enabled && !n.checked && n.bounds.width() > 0 &&
+                (n.checkable || n.className.contains("CheckBox") || n.className.contains("Switch") ||
+                    n.className.contains("RadioButton"))
+        }
+        val hasCheckContext = containsAny(allText, CHECK_CONTEXT_KEYS) ||
+            containsAny(allText, CONSENT_TEXT_KEYS) || hasUncheckedBox
         val low = allText.lowercase()
 
         // —— 你点名要的两条（唯一新增）——
@@ -150,13 +156,23 @@ object LegacyEngine {
 
         // 只有「安装器自己的窗口」或「页面上真有勾选说明」才算安装页。
         // 原来还加了 installUiScore>=2，结果在别的 APP（甚至我们自己的文件列表）里也点「安装」。
-        val inInstaller = INSTALLER_PKGS.any { pkg.startsWith(it) } || hasCheckContext
+        val hasInstallWord = low.contains("安装") || low.contains("install")
+        val inInstaller = INSTALLER_PKGS.any { pkg.startsWith(it) } ||
+            (hasCheckContext && hasInstallWord)
         if (!inInstaller) return false
 
-        // ---------- 0) 进行中状态：绝不点击 ----------
+        // ---------- 0) 进行中状态 ----------
+        // 荣耀的安装页上常驻一条「正在检测…」的残留，按原版逻辑会一直等它消失，
+        // 结果就是「关掉弹窗后再也不动了」。只要页面上还有能勾的框 / 能点的继续安装，就继续干。
         if (containsAny(allText, WAIT_KEYS)) {
-            InstallCenter.noteInstalling()
-            return true
+            val actionable = hasUncheckedBox || nodes.any { n ->
+                n.enabled && n.clickable && n.label.trim().length <= 8 &&
+                    (n.label.contains("继续安装") || n.label.trim() == "安装" || n.label.contains("仍要安装"))
+            }
+            if (!actionable) {
+                InstallCenter.noteInstalling()
+                return true
+            }
         }
 
         // ---------- 1) 安装完成 / 失败 ----------
@@ -266,7 +282,7 @@ object LegacyEngine {
         if (nodes.any { it.checkable && it.checked }) {
             checkIdx = 0
             checkPending = false
-            return false
+            return true
         }
         if (checkPending) {
             if (now - checkLastAt < 700) return true
@@ -283,7 +299,9 @@ object LegacyEngine {
                 return true
             }
         }
-        return false
+        // 六招都没找到可点的：这一轮就停在这，等下一轮（700ms 后），
+        // 绝不能往下走到「点安装/点返回」——那会把流程带偏。
+        return true
     }
 
     private fun doCheck(
