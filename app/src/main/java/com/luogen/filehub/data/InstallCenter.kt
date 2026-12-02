@@ -106,6 +106,7 @@ object InstallCenter {
     private var launchedAt = 0L
     private var lastUiAt = 0L
     private var uiSeen = false
+    private var seenAnyUi = false
     /** 收尾之后，到点才拉下一个（给「完成」页留退场时间） */
     private var nextAt = 0L
     /** 每次开新任务 +1：旧任务的延时回调看到代次不对就自己作废，绝不抢跑 */
@@ -187,6 +188,7 @@ object InstallCenter {
         tidy = false
         lastUiAt = 0L
         uiSeen = false
+        seenAnyUi = false
         try { AutoInstallEngine.reset() } catch (_: Throwable) {}
         next()
         startTicker()
@@ -232,8 +234,10 @@ object InstallCenter {
                 if (job != null) {
                     val visible = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
                     if (visible) {
+                        if (!uiSeen) log("看到安装界面：${job.label}")
                         lastUiAt = now
                         uiSeen = true
+                        seenAnyUi = true
                     }
                 }
                 if (job != null && !closing && job.channel != 1) {
@@ -245,8 +249,8 @@ object InstallCenter {
                     // 8 秒连安装界面影子都没见着：说明系统没接住这次请求。
                     // 以前会换通道再拉一次，结果和可能在进行的安装叠在一起——现在直接判这一个没起来，跳过。
                     val inInstall = installingAt > 0 && now - installingAt < 150_000
-                    if (!already && !uiSeen && el > 10_000 && !inInstall) {
-                        fail("10 秒都没出现系统安装界面：系统没接住这次安装请求，跳过这一个")
+                    if (!already && !uiSeen && !seenAnyUi && el > 20_000 && !inInstall) {
+                        fail("20 秒都没出现系统安装界面：系统没接住这次安装请求，跳过这一个")
                     }
                     // 只要能拿到任何系统窗口（检测页、转圈页、确认页）就不算它没了。
                     // 不再因为「界面看着没了」判取消——「正在检测」那种页包名千奇百怪，误杀太狠。
@@ -356,6 +360,7 @@ object InstallCenter {
         launchedAt = System.currentTimeMillis()
         lastUiAt = 0L
         uiSeen = false
+        seenAnyUi = false
         markPending(job, pkg)
         saveProgress()
         val token = launchToken
@@ -367,22 +372,19 @@ object InstallCenter {
     private fun launchWhenClear(ctx: Context, job: Job, pkg: String?, attempt: Int, token: Int) {
         if (!running || cur !== job || token != launchToken) return
         val visible = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
-        if (visible && attempt < 60) {
+        if (visible && attempt < 40) {
             // 只等，不去点里面的东西：正在装的那个安装器碰一下就变成「取消安装」。
             // 如果是上一个包留下的「完成/取消」收尾页赖着，就把它点掉，让窗口真正退场。
-            if (attempt == 4 || attempt == 12 || attempt == 24) {
+            if (attempt % 8 == 4) {
                 try { UninstallService.instance?.dismissLeftover() } catch (_: Throwable) {}
             }
             main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1, token) }, 300)
             return
         }
         if (visible) {
-            // 等了 12 秒窗口还在：绝不在这里再拉起一个（那就会一层叠一层、结果互相覆盖）。
-            // 直接停下整批，把话说明白。
-            log("上一个安装页 18 秒都没退出，停止后续，避免叠层")
-            queue.clear()
-            fail("上一个安装页一直没退出（系统卡住了），为免叠着安装已停下：请手动把那个页面点掉（完成/取消），再重新发起")
-            return
+            // 12 秒还没退场：不再清队列（那样第二个包就彻底不装了），
+            // 直接拉起新的；系统的安装器窗口会自己替换旧的，不至于叠层。
+            log("上一个安装页 12 秒没退场，仍然拉起下一个")
         }
         // 三条路依次兜底：直接进系统安装器 → Session → 打开安装包
         var launched = false
@@ -404,6 +406,7 @@ object InstallCenter {
             return
         }
         launchedAt = System.currentTimeMillis()
+        log("已拉起系统安装器：${job.label}")
         if (pkg != null) startPoll(pkg, job)
         scheduleTimeout(if (job.channel == 1) 70_000L else if (auto) 45_000L else 180_000L)
         stage = "正在安装，请稍等…"
@@ -608,9 +611,9 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 220)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 520)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 900)
-        // 给「完成」页 1.5 秒退场，之后 launchWhenClear 还会一直等窗口真的消失才拉起下一个
-        nextAt = System.currentTimeMillis() + 1500
-        returnToAppIfLast()
+        // 给「完成」页 2.2 秒退场（1.5 秒太急，第二个包会被塞在旧页面后面闪一下）
+        nextAt = System.currentTimeMillis() + 2200
+        try { UninstallService.instance?.dismissLeftover() } catch (_: Throwable) {}
     }
 
     private fun fail(reason: String, cancelled: Boolean = false) {
@@ -657,8 +660,8 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 140)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 600)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 1100)
-        nextAt = System.currentTimeMillis() + 1500
-        returnToAppIfLast()
+        nextAt = System.currentTimeMillis() + 2200
+        try { UninstallService.instance?.dismissLeftover() } catch (_: Throwable) {}
     }
 
     /**
