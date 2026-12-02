@@ -478,14 +478,6 @@ object InstallCenter {
             // 直接拉起新的；系统的安装器窗口会自己替换旧的，不至于叠层。
             log("上一个安装页 12 秒没退场，仍然拉起下一个")
         }
-        // 先把我们自己的界面拉回前台再起安装器：
-        // 从后台 startActivity 在 Android 10+ 会被拦，表现就是安装页「闪一下就回 APP」。
-        if (!appFg && !broughtFront && attempt < 10) {
-            broughtFront = true
-            bringAppFront(ctx)
-            main.postDelayed({ launchWhenClear(ctx, job, pkg, attempt + 1, token) }, 320)
-            return
-        }
         // 三条路依次兜底：直接进系统安装器 → Session → 打开安装包
         var launched = false
         when (job.channel) {

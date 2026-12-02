@@ -580,7 +580,11 @@ object LegacyEngine {
         dismissBtn?.let {
             try {
                 val lb = (it.text?.toString() ?: "") + (it.contentDescription?.toString() ?: "")
-                if (!containsAny(lb, DANGER_KEYS)) it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                val rr = Rect()
+                it.getBoundsInScreen(rr)
+                if (!containsAny(lb, DANGER_KEYS) && !isPromoPoint(rr.centerX(), rr.centerY())) {
+                    it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
             } catch (_: Exception) {
             }
         }
@@ -637,9 +641,7 @@ object LegacyEngine {
         try {
             val r = Rect()
             node.getBoundsInScreen(r)
-            if (!r.isEmpty && isPromoPoint(r.centerX(), r.centerY()) &&
-                !node.isCheckable && !node.isScrollable
-            ) {
+            if (!r.isEmpty && isPromoPoint(r.centerX(), r.centerY()) && !node.isCheckable) {
                 InstallCenter.log("拒绝点推荐区里的按钮：${(node.text?.toString() ?: "").take(8)}")
                 return
             }
@@ -702,6 +704,24 @@ object LegacyEngine {
 
     /** 优先用无障碍节点点击（不依赖手势权限），节点点不动再用手势坐标兜底 */
     private fun tapSmart(svc: AccessibilityService, node: AccessibilityNodeInfo?, x: Int, y: Int): Boolean {
+        // 节点点击这条路以前绕过了推荐区闸门，是「还是会点到还喜欢」的漏口
+        var cx = x
+        var cy = y
+        if (node != null) {
+            try {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                if (!r.isEmpty) {
+                    cx = r.centerX()
+                    cy = r.centerY()
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        if (isPromoPoint(cx, cy)) {
+            InstallCenter.log("拒绝点推荐区（节点点击）")
+            return false
+        }
         if (node != null) {
             val ok = try { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Throwable) { false }
             if (ok) return true
