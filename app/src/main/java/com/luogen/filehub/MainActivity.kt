@@ -56,6 +56,19 @@ class MainActivity : ComponentActivity() {
         // 无障碍开关秒级感知：从设置里开/关，回来立刻就知道
         try { com.luogen.filehub.data.UninstallCenter.watch(this) } catch (_: Throwable) {}
         try { com.luogen.filehub.data.QuickShortcuts.refresh(this) } catch (_: Throwable) {}
+        // Shizuku 在跑但没授权：进来就请求一次（第一次会弹系统允许框，之后不再问）
+        try {
+            if (com.luogen.filehub.data.ShizukuInstaller.binderAlive() &&
+                !com.luogen.filehub.data.ShizukuInstaller.hasPermission()
+            ) {
+                com.luogen.filehub.data.ShizukuInstaller.requestPermission()
+                android.widget.Toast.makeText(
+                    this,
+                    "检测到 Shizuku：允许一次后，安装应用会走静默安装（不弹备案、不用勾选）",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
+        } catch (_: Throwable) {}
         // 上次批量安装被系统杀了？进来先说一句，别让用户以为都装完了
         try {
             // 先拿真实安装状态核对上一次：装上了就说装上了，绝不再笼统地说「被中断」
