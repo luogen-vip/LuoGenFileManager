@@ -507,16 +507,8 @@ fun BrowseScreen(
                                     selected.isNotEmpty() -> toggleSel(selected, item.key) { selected = it }
                                     item.isDir -> goTo(File(item.path))
                                     item.path.endsWith(".apk", true) -> {
-                                        try {
-                                            com.luogen.filehub.data.InstallCenter.start(
-                                                ctx,
-                                                listOf(com.luogen.filehub.data.InstallCenter.Job(item.path, item.name)),
-                                                true
-                                            )
-                                            toast = "开始自动安装 ${item.name}"
-                                        } catch (_: Throwable) {
-                                            FileOps.installApkWhy(ctx, item.path)?.let { toast = it }
-                                        }
+                                        // 单点 = 普通安装，交给系统安装器正常流程
+                                        FileOps.installApkWhy(ctx, item.path)?.let { toast = it }
                                     }
                                     else -> openItem(ctx, nav, item, display)
                                 }

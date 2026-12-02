@@ -754,7 +754,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         onRename = { showRename = it },
                                         onMsg = { toast = it },
                                         onExtract = { extractApks(listOf(it0)) },
-                                        onRefresh = { AppState.markDataChanged(); AppState.countsDirty = true; force++ }
+                                        onRefresh = { AppState.markDataChanged(); AppState.countsDirty = true; force++ },
+                                        onPickInstall = { batchInstall = listOf(it) }
                                     )
                                 }
                             }
@@ -773,7 +774,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     onRename = { showRename = it },
                                     onMsg = { toast = it },
                                     onExtract = { extractApks(listOf(it0)) },
-                                    onRefresh = { AppState.markDataChanged(); force++ }
+                                    onRefresh = { AppState.markDataChanged(); force++ },
+                                    onPickInstall = { batchInstall = listOf(it) }
                                 )
                             }
                         }
@@ -1212,17 +1214,9 @@ private fun openByCat(
     }
     if (cat == Cat.APP) {
         if (appTab == 1) {
-            // 单点安装也要接管：以前这里直接丢给系统安装器，无障碍根本没启动，
-            // 所以那个未备案弹窗永远没人按返回
-            val nm = item.label.ifEmpty { item.name }
-            try {
-                com.luogen.filehub.data.InstallCenter.start(
-                    ctx, listOf(com.luogen.filehub.data.InstallCenter.Job(item.path, nm)), true
-                )
-                toast("开始自动安装 $nm")
-            } catch (_: Throwable) {
-                FileOps.installApkWhy(ctx, item.path)?.let { toast(it) }
-            }
+            // 单点安装包 = 普通安装，交给系统安装器按正常流程走。
+            // 自动安装还没完全调稳，只在「长按 → 安装 → 选自动安装」时才启用。
+            FileOps.installApkWhy(ctx, item.path)?.let { toast(it) }
         } else {
             FileOps.launchApp(ctx, item.packageName)?.let { toast(it) }
         }
@@ -1319,7 +1313,8 @@ private fun ListCell(
     onRename: (FileItem) -> Unit,
     onMsg: (String) -> Unit,
     onExtract: () -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onPickInstall: ((FileItem) -> Unit)? = null
 ) {
     var menu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -1382,16 +1377,8 @@ private fun ListCell(
                     } else if (cat == Cat.APP && appTab == 1) {
                         DropdownMenuItem(text = { Text("安装") }, onClick = {
                             menu = false
-                            try {
-                                com.luogen.filehub.data.InstallCenter.start(
-                                    ctx,
-                                    listOf(com.luogen.filehub.data.InstallCenter.Job(item.path, item.label.ifEmpty { item.name })),
-                                    true
-                                )
-                                onMsg("开始自动安装")
-                            } catch (_: Throwable) {
-                                FileOps.installApkWhy(ctx, item.path)?.let { onMsg(it) }
-                            }
+                            // 交给选择框：想手动就正常装，想自动就借无障碍
+                            onPickInstall?.invoke(item)
                         })
                         DropdownMenuItem(text = { Text("分享") }, onClick = { menu = false; FileOps.share(ctx, listOf(item)) })
                         DropdownMenuItem(text = { Text("移入回收站") }, onClick = {
