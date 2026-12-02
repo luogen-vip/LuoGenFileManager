@@ -294,6 +294,19 @@ object InstallCenter {
                         }
                     }
                 }
+                // 界面已经消失 12 秒、包还没装上：不管是用户点的取消还是系统取消，
+                // 都不能再干等，立刻记掉换下一个（以前这里会被「系统还在装」挡住，一直卡着）
+                if (auto && job != null && !closing && seenAnyUi && lastUiAt > 0) {
+                    val vis2 = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
+                    val ctxW = appCtx
+                    val pkgW = if (ctxW != null) try { pkgOf(ctxW, job.path) } catch (_: Throwable) { null } else null
+                    val insW = ctxW != null && pkgW != null &&
+                        isInstalled(ctxW, pkgW) &&
+                        (!beforeInstalled || updateTimeOf(ctxW, pkgW) > beforeUpdate)
+                    if (!vis2 && !insW && now - lastUiAt > 15_000) {
+                        fail("安装界面已经关掉了，这个包没装上（被取消或系统拦下），换下一个", cancelled = true, force = true)
+                    }
+                }
                 if (job != null && !closing && job.channel != 1) {
                     val el = now - launchedAt
                     val ctx = appCtx
@@ -642,6 +655,12 @@ object InstallCenter {
         val job = cur ?: return
         job.retried = true
         fail("系统把这次安装取消掉了（多半是被备案/安全校验拦下后自动取消）", cancelled = true)
+    }
+
+    /** 页面自己写了「安装失败 / 取消安装 / 已取消」：不许再等，立刻记掉并换下一个 */
+    fun notePageCancelled(reason: String) {
+        if (!running || closing) return
+        fail(reason, cancelled = true, force = true)
     }
 
     /** 无障碍服务遇到纯净模式 / 安全模式这类根本不让装的页面 */
