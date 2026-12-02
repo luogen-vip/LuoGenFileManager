@@ -57,6 +57,9 @@ class UninstallService : AccessibilityService() {
     private var installAt = 0L
     private var installBoxClicks = 0
     private var installStall = 0
+    /** 被引导进「设置」页后的返回节流 */
+    private var settingsBackAt = 0L
+    private var settingsBacks = 0
     /** 上一次点完之后页面文字快照：一样说明这一击被系统吞了 */
     private var instPageSig = ""
     private var instSigTicks = 0
@@ -486,6 +489,8 @@ class UninstallService : AccessibilityService() {
             installTyped = false
             installBoxClicks = 0
             installStall = 0
+            settingsBackAt = 0L
+            settingsBacks = 0
         }
         val now = System.currentTimeMillis()
         val onlyFinish = !InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy
@@ -511,6 +516,40 @@ class UninstallService : AccessibilityService() {
         // 刚按完返回：这一秒半什么都不点，只看着。否则会把「还在渲染的安装页」当成可点页面乱点，
         // 系统就判成「没确认风险就装」，直接取消（奥里昂商店就是这么被取消的）
         if (now < observeUntil) return
+
+        // ⓪ 荣耀的「安全模式」全屏引导：只点右上角 ×，绝不点「开启安全模式 / 了解详情」
+        val safetyGuide = (all.contains("安全模式") && (all.contains("未开启") || all.contains("开启安全模式"))) ||
+            (all.contains("防范安装恶意应用") && all.contains("安全模式"))
+        if (safetyGuide) {
+            val close = findCloseIcon(root)
+            if (close != null) {
+                installAt = now
+                clickNode(close)
+                InstallCenter.log("关掉「安全模式」引导页（点右上角 ×）")
+            } else {
+                if (now - settingsBackAt > 1000) {
+                    settingsBackAt = now
+                    backOut(1)
+                    InstallCenter.log("「安全模式」页没有 ×，按返回退出")
+                }
+            }
+            return
+        }
+
+        // ⓪ 被引导进了系统「设置」页：只按返回，回到安装界面，不乱点里面的开关
+        val inSettings = pn.contains("settings") &&
+            (all.contains("安全模式") || all.contains("删除安装包") || all.contains("关于") || all.contains("应用管理"))
+        if (inSettings && InstallCenter.autoRunning && !progressingNow(all)) {
+            if (settingsBacks < 6 && now - settingsBackAt > 1200) {
+                settingsBacks++
+                settingsBackAt = now
+                installAt = now
+                backOut(1)
+                InstallCenter.log("从设置页返回安装界面（第 $settingsBacks 次）")
+                main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 900)
+            }
+            return
+        }
 
         // 系统正在干活（检测/安装/校验/解包）时页面本来就不会变，这时候绝不能按返回键
         val progressing = progressingWords.any { all.contains(it) }
@@ -1142,6 +1181,38 @@ class UninstallService : AccessibilityService() {
             val d = n.contentDescription?.toString()?.trim()
             if (!d.isNullOrEmpty()) out.add(d)
         }
+    }
+
+    private fun progressingNow(all: String): Boolean =
+        progressingWords.any { all.contains(it) }
+
+    /** 找「关闭 / ×」：先看文字与无障碍描述，再退到右上角那颗圆形图标 */
+    private fun findCloseIcon(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var byLabel: AccessibilityNodeInfo? = null
+        walk(root) { n ->
+            if (byLabel == null) {
+                val t = (labelOf(n) ?: "").trim()
+                val d = (n.contentDescription?.toString() ?: "").trim()
+                val both = "$t $d"
+                if (both.length <= 16 && (both.contains("关闭") || both.equals("close", true) ||
+                        both == "×" || both == "✕" || both == "X" || both == "x")
+                ) byLabel = n
+            }
+        }
+        if (byLabel != null) return byLabel
+        var corner: AccessibilityNodeInfo? = null
+        val w = resources.displayMetrics.widthPixels
+        val h = resources.displayMetrics.heightPixels
+        walk(root) { n ->
+            if (corner == null && (n.isClickable || n.parent != null)) {
+                val r = Rect()
+                try { n.getBoundsInScreen(r) } catch (_: Throwable) { return@walk }
+                if (r.width() in 40..220 && r.height() in 40..220 &&
+                    r.centerY() < h * 0.25f && r.centerX() > w * 0.75f
+                ) corner = n
+            }
+        }
+        return corner
     }
 
     private fun walk(root: AccessibilityNodeInfo, visit: (AccessibilityNodeInfo) -> Unit) {
