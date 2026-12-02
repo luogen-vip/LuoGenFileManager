@@ -42,6 +42,9 @@ object LegacyEngine {
     private var lastBackSigAt = 0L
     private var tapSeq = 0
     private var lastJob = ""
+    private var backTimes = 0
+    private var pageSigText = ""
+    private var pageSigAt = 0L
 
     // ---------------- 节点数据（照抄） ----------------
 
@@ -122,6 +125,7 @@ object LegacyEngine {
             checkIdx = 0
             checkPending = false
             lastBackSig = ""
+            backTimes = 0
         }
         if (System.currentTimeMillis() < quietUntil) return true
         val nodes = ArrayList<N>()
@@ -135,9 +139,14 @@ object LegacyEngine {
                 (n.checkable || n.className.contains("CheckBox") || n.className.contains("Switch") ||
                     n.className.contains("RadioButton"))
         }
+        val nowMs = System.currentTimeMillis()
+        val low = allText.lowercase()
+        if (low != pageSigText) {
+            pageSigText = low
+            pageSigAt = nowMs
+        }
         val hasCheckContext = containsAny(allText, CHECK_CONTEXT_KEYS) ||
             containsAny(allText, CONSENT_TEXT_KEYS) || hasUncheckedBox
-        val low = allText.lowercase()
 
         // —— 你点名要的两条（唯一新增）——
         if ((low.contains("安全模式") && (low.contains("未开启") || low.contains("开启安全模式"))) ||
@@ -209,7 +218,14 @@ object LegacyEngine {
             // 只要还有勾选框、还有能点的继续安装，就绝不按 —— 一按就可能把安装页退掉。
             val hardBlock = HARD_BLOCK_KEYS.any { allText.contains(it, true) }
             val canContinue = pickPositive(nodes) != null || hasUncheckedBox
-            if (hardBlock && !canContinue) { doBack(svc, allText); return true }
+            val progressing2 = containsAny(allText, WAIT_KEYS)
+            val stableFor = nowMs - pageSigAt
+            // 正在检测/安装时绝不按返回；页面还在变也不按；每个包最多 2 次
+            if (hardBlock && !canContinue && !progressing2 && stableFor > 2500L && backTimes < 2) {
+                backTimes++
+                doBack(svc, allText)
+                return true
+            }
         }
 
         // ---------- 3) 普通可关闭弹窗 ----------
@@ -471,12 +487,12 @@ object LegacyEngine {
         )
         val h = SYS_H
         val w = SYS_W
-        // 1) 精确的推进文案：要求是个「宽按钮」（推荐区里的小安装按钮宽度都很窄）
+        // 1) 精确的推进文案：必须是「底部的大按钮」（推荐卡片里的安装按钮又小又靠上）
         nodes.firstOrNull { n ->
             n.node != null && (n.enabled || allowDisabled) &&
                 exact.any { n.label.trim().equals(it, true) } &&
                 !inPromoArea(n.node) && !containsAny(n.label, DANGER_KEYS) &&
-                n.bounds.width() > w * 0.22f
+                n.bounds.width() > w * 0.30f && n.bounds.centerY() > h * 0.50f
         }?.let { return it.node }
         // 2) 裸「安装 / install」：必须是大按钮 + 屏幕下半部 + 不在推荐区 + 整页没有推荐标题
         val promoPage = PROMO_AREA_KEYS.any { nodes.any { n -> n.label.contains(it) } }
@@ -484,8 +500,8 @@ object LegacyEngine {
         nodes.firstOrNull { n ->
             n.node != null && n.enabled &&
                 (n.label.trim().equals("安装", true) || n.label.trim().equals("install", true)) &&
-                !inPromoArea(n.node) && n.bounds.centerY() > h * 0.55f &&
-                n.bounds.width() > w * 0.45f &&
+                !inPromoArea(n.node) && n.bounds.centerY() > h * 0.60f &&
+                n.bounds.width() > w * 0.50f &&
                 !containsAny(n.label, DANGER_KEYS)
         }?.let { return it.node }
         return null
