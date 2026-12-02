@@ -152,13 +152,6 @@ class UninstallService : AccessibilityService() {
     fun kickInstall() {
         ensureInstallLoop()
         try { tryInstall() } catch (_: Throwable) {}
-        // 兜底：主逻辑两秒没动过任何东西（该点没点/点空了）→ 引擎补一次勾选或「继续安装」。
-        // 只做这两件事，绝不补返回，避免把安装按成「取消安装」。
-        try {
-            if (InstallCenter.autoRunning && System.currentTimeMillis() - installAt > 2000) {
-                AutoInstallEngine.assist(this)
-            }
-        } catch (_: Throwable) {}
     }
     private var failureNotified = false
     private var loop: Runnable? = null
@@ -474,6 +467,10 @@ class UninstallService : AccessibilityService() {
         val strict = isInstaller(pn)
         // 有的 ROM 把安装弹窗挂在别的进程里：自动安装进行中时，只要不是我们自己的界面就都处理
         if (!strict && !isMaybeInstaller(pn) && !InstallCenter.autoRunning) return
+        // 自动安装：交给「原版引擎直搬」那套（AutoApkInstaller 的 process 逐行照抄）
+        if (InstallCenter.autoRunning) {
+            try { if (LegacyEngine.handle(this)) return } catch (_: Throwable) {}
+        }
         try {
             InstallCenter.setDebugQuiet("窗口：" + pn.substringAfterLast('.') + "（进来了）")
         } catch (_: Throwable) {}
