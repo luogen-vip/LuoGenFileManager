@@ -465,7 +465,10 @@ class UninstallService : AccessibilityService() {
         // 所以不能再让下面的 pn == packageName 提前 return —— 返回关弹窗的那一瞬间
         // 活动窗口可能正好是我们 APP，之前就是这样把引擎整段跳过了（该点不点）。
         if (InstallCenter.autoRunning && !InstallCenter.closing && !InstallCenter.tidy) {
-            try { if (LegacyEngine.handle(this)) return } catch (_: Throwable) {}
+            // 自动安装只由引擎一个人说了算：它不认这一屏就不动。
+            // 绝不落到下面那套旧逻辑上（两套逻辑抢着点，正是「时灵时不灵 + 点到推荐位」的来源）
+            try { LegacyEngine.handle(this) } catch (_: Throwable) {}
+            return
         }
         val root = rootInActiveWindow ?: return
         val pn = root.packageName?.toString() ?: return

@@ -196,6 +196,7 @@ object LegacyEngine {
         // ---------- 1.5) 勾选（必须在拦截弹窗之前）----------
         if (hasCheckContext) {
             if (checkByStrategies(svc, nodes, hasCheckContext = true)) return true
+            // 没做勾选动作（已经勾上了 / 这一屏没有可点的勾选框）→ 继续往下走
         }
 
         // ---------- 2) 拦截类弹窗 ----------
@@ -280,9 +281,10 @@ object LegacyEngine {
     ): Boolean {
         val now = System.currentTimeMillis()
         if (nodes.any { it.checkable && it.checked }) {
+            // 已经勾上了：放行，让下面的「继续安装」分支去点（以前这里 return，勾完就再也不动了）
             checkIdx = 0
             checkPending = false
-            return true
+            return false
         }
         if (checkPending) {
             if (now - checkLastAt < 700) return true
@@ -299,9 +301,8 @@ object LegacyEngine {
                 return true
             }
         }
-        // 六招都没找到可点的：这一轮就停在这，等下一轮（700ms 后），
-        // 绝不能往下走到「点安装/点返回」——那会把流程带偏。
-        return true
+        // 六招都没找到可点的：放行到主按钮分支；pickPositive 只认严格条件的按钮，不会乱点
+        return false
     }
 
     private fun doCheck(
@@ -444,19 +445,22 @@ object LegacyEngine {
             "安装此应用", "确认安装", "风险自负"
         )
         val h = SYS_H
-        // 1) 精确的推进文案，且不在推荐区
+        val w = SYS_W
+        // 1) 精确的推进文案：要求是个「宽按钮」（推荐区里的小安装按钮宽度都很窄）
         nodes.firstOrNull { n ->
-            n.node != null && n.enabled && (n.clickable || n.checkable) &&
+            n.node != null && n.enabled &&
                 exact.any { n.label.trim().equals(it, true) } &&
-                !inPromoArea(n.node) && !containsAny(n.label, DANGER_KEYS)
+                !inPromoArea(n.node) && !containsAny(n.label, DANGER_KEYS) &&
+                n.bounds.width() > w * 0.22f
         }?.let { return it.node }
-        // 2) 裸「安装 / install」：必须在屏幕下半部、不在推荐区、页面没有推荐区标题
+        // 2) 裸「安装 / install」：必须是大按钮 + 屏幕下半部 + 不在推荐区 + 整页没有推荐标题
         val promoPage = PROMO_AREA_KEYS.any { nodes.any { n -> n.label.contains(it) } }
         if (promoPage) return null
         nodes.firstOrNull { n ->
-            n.node != null && n.enabled && (n.clickable || n.checkable) &&
+            n.node != null && n.enabled &&
                 (n.label.trim().equals("安装", true) || n.label.trim().equals("install", true)) &&
                 !inPromoArea(n.node) && n.bounds.centerY() > h * 0.55f &&
+                n.bounds.width() > w * 0.45f &&
                 !containsAny(n.label, DANGER_KEYS)
         }?.let { return it.node }
         return null
@@ -682,7 +686,8 @@ object LegacyEngine {
     /** 推荐区标题词：命中就整块禁止点「安装」（这些区域里每个应用都有一个「安装」按钮） */
     private val PROMO_AREA_KEYS = listOf(
         "也安装了", "还安装了", "也在安装", "推荐", "猜你", "猜您", "大家都在",
-        "更多应用", "热门", "精品", "广告", "Sponsored", "为你推荐", "相关应用"
+        "更多应用", "热门", "精品", "广告", "Sponsored", "为你推荐", "相关应用",
+        "还喜欢", "也喜欢", "喜欢这些", "推荐软件", "推荐应用", "为你精选"
     )
     private val DANGER_KEYS = listOf(
         "取消", "拒绝", "返回", "以后再说", "暂不", "禁止", "稍后", "退出", "卸载",
