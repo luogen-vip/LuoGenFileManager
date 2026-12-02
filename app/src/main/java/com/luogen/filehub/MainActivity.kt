@@ -58,14 +58,20 @@ class MainActivity : ComponentActivity() {
         try { com.luogen.filehub.data.QuickShortcuts.refresh(this) } catch (_: Throwable) {}
         // 上次批量安装被系统杀了？进来先说一句，别让用户以为都装完了
         try {
-            val n = com.luogen.filehub.data.InstallCenter.interruptedCount(this)
-            if (n > 0) {
-                android.widget.Toast.makeText(
-                    this,
-                    "上次批量安装被打断了：还有 $n 个没处理完，需要的话重新勾选再装一次",
-                    android.widget.Toast.LENGTH_LONG
-                ).show()
-                com.luogen.filehub.data.InstallCenter.clearInterrupted(this)
+            // 先拿真实安装状态核对上一次：装上了就说装上了，绝不再笼统地说「被中断」
+            val note = com.luogen.filehub.data.InstallCenter.reconcilePending(this)
+            if (note != null) {
+                android.widget.Toast.makeText(this, note, android.widget.Toast.LENGTH_LONG).show()
+            } else {
+                val n = com.luogen.filehub.data.InstallCenter.interruptedCount(this)
+                if (n > 0) {
+                    android.widget.Toast.makeText(
+                        this,
+                        "上次批量安装被打断了：还有 $n 个没处理完，需要的话重新勾选再装一次",
+                        android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    com.luogen.filehub.data.InstallCenter.clearInterrupted(this)
+                }
             }
         } catch (_: Throwable) {}
         // 文件变化监听：下载/删除/移动/新建后界面立刻刷新，不靠手动刷新或杀后台

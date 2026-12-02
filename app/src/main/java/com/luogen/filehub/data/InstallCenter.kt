@@ -1,6 +1,7 @@
 package com.luogen.filehub.data
 
 import android.content.Context
+import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.runtime.getValue
@@ -325,6 +326,7 @@ object InstallCenter {
         launchedAt = System.currentTimeMillis()
         lastUiAt = 0L
         uiSeen = false
+        markPending(job, pkg)
         saveProgress()
         val token = launchToken
         // 上一张「完成/失败」页还挂在屏幕上时，新的安装 intent 会被系统塞到它后面（看起来像没弹）
@@ -557,6 +559,7 @@ object InstallCenter {
 
     private fun succeed(job: Job) {
         if (!running) return
+        clearPending()
         log("装好了 ${job.label}")
         message = "✓ 已安装 ${job.label}"
         stage = "已安装成功，准备下一个"
@@ -573,6 +576,7 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 900)
         // 给「完成」页 1.2 秒退场，之后 next() 还会再等窗口真正消失
         nextAt = System.currentTimeMillis() + 900
+        returnToAppIfLast()
     }
 
     private fun fail(reason: String, cancelled: Boolean = false) {
@@ -580,6 +584,7 @@ object InstallCenter {
         val job = cur
         // 用户明确要求：只点了一个包，失败就记失败，绝不自动重试——
         // 重试会把同一个包再拉起一次，跟正在进行的安装叠在一起，越点越乱。
+        clearPending()
         message = if (cancelled) "— 已取消 ${job?.label ?: ""}" else "✕ ${job?.label ?: ""}：$reason"
         stage = if (cancelled) "已取消，准备下一个" else "安装失败，准备下一个"
         if (job != null) {
@@ -594,6 +599,83 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 600)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 1100)
         nextAt = System.currentTimeMillis() + 900
+        returnToAppIfLast()
+    }
+
+    /**
+     * 安装器点「完成」在荣耀上会直接退回桌面——用户就以为我们 APP 挂了，还得自己找回来。
+     * 最后一个包收尾后，主动把 APP 拉回前台。
+     */
+    private fun returnToAppIfLast() {
+        if (queue.isNotEmpty()) return
+        val c = appCtx ?: return
+        main.postDelayed({
+            try {
+                val i = Intent(c, Class.forName("com.luogen.filehub.ui.MainActivity"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                c.startActivity(i)
+            } catch (_: Throwable) {}
+        }, 1500)
+    }
+
+    /**
+     * 这一轮装到哪个包、装之前是什么状态，落到磁盘上。
+     * 系统把 APP 杀掉、或者安装器点「完成」退回桌面之后，下次打开才能拿真实安装状态核对，
+     * 而不是一句含糊的「上次被中断」。
+     */
+    private fun markPending(job: Job, pkg: String?) {
+        try {
+            val c = appCtx ?: return
+            c.getSharedPreferences("install_progress", Context.MODE_PRIVATE).edit()
+                .putString("pend_label", job.label)
+                .putString("pend_path", job.path)
+                .putString("pend_pkg", pkg ?: "")
+                .putBoolean("pend_before", beforeInstalled)
+                .putLong("pend_update", beforeUpdate)
+                .putLong("pend_at", System.currentTimeMillis())
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun clearPending() {
+        try {
+            val c = appCtx ?: return
+            c.getSharedPreferences("install_progress", Context.MODE_PRIVATE).edit()
+                .remove("pend_label").remove("pend_path").remove("pend_pkg")
+                .remove("pend_before").remove("pend_update").remove("pend_at")
+                .apply()
+        } catch (_: Throwable) {
+        }
+    }
+
+    /**
+     * APP 重新打开时核对：上次那个包到底装上没有。以系统 PackageManager 为准，
+     * 不靠界面文字、也不靠「被中断」这种糊话。
+     * @return 给用户看的一句话；没有待核对的事就返回 null
+     */
+    fun reconcilePending(ctx: Context): String? {
+        val sp = ctx.getSharedPreferences("install_progress", Context.MODE_PRIVATE)
+        val label = sp.getString("pend_label", null) ?: return null
+        val pkg = sp.getString("pend_pkg", "") ?: ""
+        val before = sp.getBoolean("pend_before", false)
+        val upd = sp.getLong("pend_update", 0L)
+        val at = sp.getLong("pend_at", 0L)
+        clearPending()
+        if (pkg.isBlank()) return null
+        // 只认最近一天的记录，免得翻出很久以前的旧账
+        if (at > 0 && System.currentTimeMillis() - at > 24L * 3600 * 1000) return null
+        val ins = try { isInstalled(ctx, pkg) } catch (_: Throwable) { false }
+        val nowUpd = try { updateTimeOf(ctx, pkg) } catch (_: Throwable) { 0L }
+        clearInterrupted(ctx)
+        return when {
+            ins && (!before || nowUpd > upd) ->
+                "✓ $label 其实已经装好了：安装器退回桌面时被打断，但系统里确实装上了"
+            ins && before && nowUpd <= upd ->
+                "手机上本来就装着 $label，这次没有装成新的"
+            else ->
+                "✕ $label 没有装成功：安装流程被系统打断了，重新点一次即可"
+        }
     }
 
     private fun scheduleTimeout(ms: Long) {
