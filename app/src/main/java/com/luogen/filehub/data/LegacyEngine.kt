@@ -36,6 +36,11 @@ object LegacyEngine {
     private var lastGestureTime = 0L
     private var lastBackTime = 0L
     private var lastDiag = 0L
+    /** 按完返回后的静默期：弹窗是渐隐的，这一两秒里再扫一次还能扫到它，会连着按第二下把安装页退掉 */
+    private var quietUntil = 0L
+    private var lastBackSig = ""
+    private var lastBackSigAt = 0L
+    private var tapSeq = 0
 
     // ---------------- 节点数据（照抄） ----------------
 
@@ -110,6 +115,7 @@ object LegacyEngine {
     /** @return true = 这一屏是安装相关、已经处理或已在等待，别再跑别的逻辑 */
     fun handle(svc: AccessibilityService): Boolean {
         if (!InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy) return false
+        if (System.currentTimeMillis() < quietUntil) return true
         val nodes = ArrayList<N>()
         val pkg = collectAllWindows(svc, nodes)
         if (pkg == svc.packageName || nodes.isEmpty()) return false
@@ -239,7 +245,9 @@ object LegacyEngine {
         hasCheckContext: Boolean
     ): Boolean {
         val cands0 = nodes.filter {
-            it.bounds.width() > 0 && it.bounds.height() > 0 && containsAny(it.label, CHECK_CONTEXT_KEYS)
+            it.bounds.width() > 0 && it.bounds.height() > 0 &&
+                (containsAny(it.label, CHECK_CONTEXT_KEYS) ||
+                    (it.label.length > 8 && containsAny(it.label, CONSENT_TEXT_KEYS)))
         }
         val textN0 = cands0.firstOrNull { it.label.contains("已了解") }
             ?: cands0.firstOrNull { it.label.contains("已知悉") }
@@ -415,13 +423,25 @@ object LegacyEngine {
     private fun gestureTap(svc: AccessibilityService, x: Int, y: Int) {
         if (x <= 0 || y <= 0) return
         val now = System.currentTimeMillis()
-        val gx = x / 40
-        val gy = y / 40
-        if ("$gx,$gy" == lastGestureKey && now - lastGestureTime < 1500) return
+        var px = x
+        var py = y
+        var gx = px / 40
+        var gy = py / 40
+        if ("$gx,$gy" == lastGestureKey && now - lastGestureTime < 900) {
+            // 同一格刚点过：错开 6px 再来一次（勾选框很小，点空一次不能干等 1.5 秒）
+            px = x + (if (tapSeq % 2 == 0) 6 else -6)
+            py = y + 6
+            gx = px / 40
+            gy = py / 40
+            if ("$gx,$gy" == lastGestureKey && now - lastGestureTime < 600) return
+        }
+        tapSeq++
         lastGestureKey = "$gx,$gy"
         lastGestureTime = now
+        val fx = px
+        val fy = py
         try {
-            val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            val path = Path().apply { moveTo(fx.toFloat(), fy.toFloat()) }
             val stroke = GestureDescription.StrokeDescription(path, 0, 60)
             svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
         } catch (_: Exception) {
@@ -431,7 +451,15 @@ object LegacyEngine {
     private fun doBack(svc: AccessibilityService, allText: String) {
         val now = System.currentTimeMillis()
         if (now - lastBackTime < 1200) return
+        val sig = allText.replace("\n", "").take(120)
+        // 同一页文字刚按过返回：说明它还没退场（或者根本没理我们）。
+        // 再按一次就会把底下的安装页也退掉 = 「没勾选没安装就返回了」。
+        if (sig == lastBackSig && now - lastBackSigAt < 4000) return
+        lastBackSig = sig
+        lastBackSigAt = now
         lastBackTime = now
+        // 返回后 1.6 秒内什么都不点、什么都不按：等弹窗真正淡出、安装页重画完
+        quietUntil = now + 1600
         try { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
         InstallCenter.log("原版引擎：按返回关掉「${allText.take(12)}」")
     }
@@ -478,6 +506,10 @@ object LegacyEngine {
         "未经审核", "未通过开发者", "风险自负", "了解此应用", "可能无法追溯"
     )
     private val SHORT_CONTEXT_KEYS = listOf("已了解", "已知悉", "知晓", "风险", "谨慎")
+    /** 安装页勾选说明的常见写法（原版没有，荣耀这台机器上必须有，否则勾选框定位不到） */
+    private val CONSENT_TEXT_KEYS = listOf(
+        "我已阅读", "阅读并同意", "同意并", "我已了解", "了解并同意", "我已知晓", "自愿承担"
+    )
     private val FAIL_KEYS = listOf(
         "安装失败", "无法安装", "应用未安装", "已取消", "安装未完成", "未安装应用"
     )
