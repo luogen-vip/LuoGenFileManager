@@ -202,10 +202,14 @@ object LegacyEngine {
         // ---------- 2) 拦截类弹窗 ----------
         if (containsAny(allText, BLOCKED_POPUP_KEYS)) {
             val risky = findButton(nodes, RISKY_KEYS_GROUPS)
-            if (risky != null && risky.isEnabled) { click(svc, risky); return true }
-            val kb = findButton(nodes, listOf(listOf("知道了", "我知道", "继续安装")), exact = true)
-            if (kb != null && kb.isEnabled) { click(svc, kb); return true }
-            if (!hasCheckContext) { doBack(svc, allText); return true }
+            if (risky != null) { click(svc, risky); return true }
+            val kb = findButton(nodes, listOf(listOf("知道了", "我知道")), exact = true)
+            if (kb != null) { click(svc, kb); return true }
+            // 只有「页面明确说这次装不了」时才允许按返回。
+            // 只要还有勾选框、还有能点的继续安装，就绝不按 —— 一按就可能把安装页退掉。
+            val hardBlock = HARD_BLOCK_KEYS.any { allText.contains(it, true) }
+            val canContinue = pickPositive(nodes) != null || hasUncheckedBox
+            if (hardBlock && !canContinue) { doBack(svc, allText); return true }
         }
 
         // ---------- 3) 普通可关闭弹窗 ----------
@@ -289,10 +293,10 @@ object LegacyEngine {
         if (checkPending) {
             if (now - checkLastAt < 700) return true
             checkPending = false
-            checkIdx = (checkIdx + 1) % 8
-            InstallCenter.log("勾选第 ${(checkIdx + 7) % 8 + 1} 招没生效，换第 ${checkIdx + 1} 招")
+            checkIdx = (checkIdx + 1) % 10
+            InstallCenter.log("勾选第 ${(checkIdx + 9) % 10 + 1} 招没生效，换第 ${checkIdx + 1} 招")
         }
-        for (tryIdx in 0 until 8) {
+        for (tryIdx in 0 until 10) {
             val idx = (checkIdx + tryIdx) % 6
             if (doCheck(svc, nodes, hasCheckContext, idx)) {
                 checkIdx = idx
@@ -434,12 +438,33 @@ object LegacyEngine {
                 gestureTap(svc, tx, cy)
                 return true
             }
+            // 第 9 招：协议文字左侧 120px 范围内，找 y 对齐、面积最小的可点控件（自绘勾选圈的各种怪尺寸都能捞到）
+            if (idx == 8) {
+                val left = textN.bounds.left
+                val row = nodes.filter { n ->
+                    n.node != null && n.enabled &&
+                        n.bounds.centerY() in (cy - 40)..(cy + 40) &&
+                        n.bounds.right in (left - 140)..(left + 30) &&
+                        n.bounds.width() in 10..220 && n.bounds.height() in 10..220 &&
+                        !containsAny(n.label, DANGER_KEYS) && !containsAny(n.label, PROMO_AREA_KEYS)
+                }.minByOrNull { it.bounds.width() * it.bounds.height() }
+                if (row != null) {
+                    gestureTap(svc, row.bounds.centerX(), row.bounds.centerY())
+                    return true
+                }
+                return false
+            }
+            // 第 10 招：直接点「协议文字本身的最左端」（有些 ROM 整行可点，且圆圈贴着文字）
+            if (idx == 9) {
+                gestureTap(svc, Math.max(textN.bounds.left + 2, 8), cy)
+                return true
+            }
         }
         return false
     }
 
     /** 主推进按钮：宁可少点，也不要点到「安装此应用的人也安装了」里的推荐应用 */
-    private fun pickPositive(nodes: List<N>): AccessibilityNodeInfo? {
+    private fun pickPositive(nodes: List<N>, allowDisabled: Boolean = false): AccessibilityNodeInfo? {
         val exact = listOf(
             "继续安装", "仍要安装", "我仍要安装", "仍然安装", "无视风险", "坚持安装",
             "安装此应用", "确认安装", "风险自负"
@@ -448,7 +473,7 @@ object LegacyEngine {
         val w = SYS_W
         // 1) 精确的推进文案：要求是个「宽按钮」（推荐区里的小安装按钮宽度都很窄）
         nodes.firstOrNull { n ->
-            n.node != null && n.enabled &&
+            n.node != null && (n.enabled || allowDisabled) &&
                 exact.any { n.label.trim().equals(it, true) } &&
                 !inPromoArea(n.node) && !containsAny(n.label, DANGER_KEYS) &&
                 n.bounds.width() > w * 0.22f
@@ -683,6 +708,12 @@ object LegacyEngine {
         "更多应用", "热门", "精品", "广告", " Advertisement", "Sponsored",
         "正在安装", "已安装的应用", "安装过的应用", "查找相似"
     )
+    /** 真正“这次装不了”的提示：只有命中这些，才允许按返回键关页 */
+    private val HARD_BLOCK_KEYS = listOf(
+        "未备案", "未查询到备案", "未完成备案", "备案信息未", "未通过备案", "禁止安装",
+        "未通过安全检测", "无法安装此", "已被拦截", "未上架", "无法完成安装"
+    )
+
     /** 推荐区标题词：命中就整块禁止点「安装」（这些区域里每个应用都有一个「安装」按钮） */
     private val PROMO_AREA_KEYS = listOf(
         "也安装了", "还安装了", "也在安装", "推荐", "猜你", "猜您", "大家都在",
