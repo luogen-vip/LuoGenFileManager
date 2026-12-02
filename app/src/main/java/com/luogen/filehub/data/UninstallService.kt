@@ -680,7 +680,7 @@ class UninstallService : AccessibilityService() {
         // ① 明确认得出「未备案 / 合规校验」：允许补按（弹窗没关掉才会走到这里，关掉就没这段字了）
         val namedLayer = icpBlock || complianceHit
         if (!InstallCenter.closing && namedLayer &&
-            now - complianceBackAt > 1200 && complianceBacks < 3 &&
+            now - complianceBackAt > 5000 && complianceBacks < 3 &&
             now - continueAt > 8000 && quietFor > 1200
         ) {
             complianceBacks++
@@ -745,23 +745,24 @@ class UninstallService : AccessibilityService() {
 
         // ① 先勾「我已了解风险 / 未经安全检测」——不勾，下面的「继续安装」是灰的，点了也没用。
         //    点完必须等页面刷新：以前 150ms 一轮，勾上又被自己点掉，来回跳。
-        val consentCool = if (now < fastUntil) 250L else 1200L
-        if (installBoxClicks < 6 && now - consentAt > consentCool) {
-            val box = findUnchecked(root)
+        val consentCool = 700L
+        if (now - consentAt > consentCool) {
+            val box = findUnchecked(root) ?: findConsentText(root)
             if (box != null) {
                 installBoxClicks++
                 consentAt = now
                 installAt = now
                 clickNode(box)
+                if (installBoxClicks <= 3 || installBoxClicks % 5 == 0)
+                    InstallCenter.log("勾风险确认（第 $installBoxClicks 次）")
+                main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 650)
                 return
-            }
-            val consent = findConsentText(root)
-            if (consent != null) {
-                installBoxClicks++
-                consentAt = now
-                installAt = now
-                clickNode(consent)
-                return
+            } else if (all.contains("继续安装") || all.contains("已了解") || all.contains("未经")) {
+                // 页面上明明有这些字，却一个都点不到：记一笔，方便对照日志
+                if (now - consentAt > 4000) {
+                    consentAt = now
+                    InstallCenter.log("看到继续安装页，但没找到可点的勾选框（${texts.size} 段文字）")
+                }
             }
         }
 
@@ -848,6 +849,7 @@ class UninstallService : AccessibilityService() {
         // 我们再补点就等于是「风险没确认就硬装」，会直接被判取消
         observeUntil = now + 1000
         if (lbl.contains("继续安装") || lbl.contains("仍要安装") || lbl.contains("确认安装")) continueAt = now
+        if (lbl.isNotEmpty()) InstallCenter.log("点「${lbl.take(8)}」（第 ${clickTries} 次）")
         clickNode(t)
         main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1100)
     }
