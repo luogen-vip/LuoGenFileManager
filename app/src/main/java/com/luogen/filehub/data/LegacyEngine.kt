@@ -41,6 +41,7 @@ object LegacyEngine {
     private var lastBackSig = ""
     private var lastBackSigAt = 0L
     private var tapSeq = 0
+    private var lastJob = ""
 
     // ---------------- 节点数据（照抄） ----------------
 
@@ -115,6 +116,13 @@ object LegacyEngine {
     /** @return true = 这一屏是安装相关、已经处理或已在等待，别再跑别的逻辑 */
     fun handle(svc: AccessibilityService): Boolean {
         if (!InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy) return false
+        val jobNow = InstallCenter.currentLabel
+        if (jobNow != lastJob) {
+            lastJob = jobNow
+            checkIdx = 0
+            checkPending = false
+            lastBackSig = ""
+        }
         if (System.currentTimeMillis() < quietUntil) return true
         val nodes = ArrayList<N>()
         val pkg = collectAllWindows(svc, nodes)
@@ -140,7 +148,9 @@ object LegacyEngine {
             return true
         }
 
-        val inInstaller = INSTALLER_PKGS.any { pkg.startsWith(it) } || installUiScore(allText) >= 2 || hasCheckContext
+        // 只有「安装器自己的窗口」或「页面上真有勾选说明」才算安装页。
+        // 原来还加了 installUiScore>=2，结果在别的 APP（甚至我们自己的文件列表）里也点「安装」。
+        val inInstaller = INSTALLER_PKGS.any { pkg.startsWith(it) } || hasCheckContext
         if (!inInstaller) return false
 
         // ---------- 0) 进行中状态：绝不点击 ----------
@@ -238,48 +248,95 @@ object LegacyEngine {
         return true
     }
 
-    /** 原版 1.5/4 的勾选逻辑，原样搬过来（策略1/2/2.5 在前面，3/4/5 在后面） */
+    private var checkIdx = 0
+    private var checkLastAt = 0L
+    private var checkPending = false
+
+    /**
+     * 勾选：点一次 → 等 700ms 回读 → 还没勾上就换下一种策略（共 6 种）。
+     * 原版是「挑一个策略点一下，成不成看运气」，这台机器上勾选框是自绘的，
+     * 经常第一下落空，所以这里必须闭环校验 + 轮换。
+     */
     private fun checkByStrategies(
         svc: AccessibilityService,
         nodes: List<N>,
         hasCheckContext: Boolean
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        if (nodes.any { it.checkable && it.checked }) {
+            checkIdx = 0
+            checkPending = false
+            return false
+        }
+        if (checkPending) {
+            if (now - checkLastAt < 700) return true
+            checkPending = false
+            checkIdx = (checkIdx + 1) % 6
+            InstallCenter.log("勾选第 ${(checkIdx + 5) % 6 + 1} 招没生效，换第 ${checkIdx + 1} 招")
+        }
+        for (tryIdx in 0 until 6) {
+            val idx = (checkIdx + tryIdx) % 6
+            if (doCheck(svc, nodes, hasCheckContext, idx)) {
+                checkIdx = idx
+                checkPending = true
+                checkLastAt = now
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun doCheck(
+        svc: AccessibilityService,
+        nodes: List<N>,
+        hasCheckContext: Boolean,
+        idx: Int
     ): Boolean {
         val cands0 = nodes.filter {
             it.bounds.width() > 0 && it.bounds.height() > 0 &&
                 (containsAny(it.label, CHECK_CONTEXT_KEYS) ||
                     (it.label.length > 8 && containsAny(it.label, CONSENT_TEXT_KEYS)))
         }
-        val textN0 = cands0.firstOrNull { it.label.contains("已了解") }
+        // 勾选说明优先选「含同意/已了解且最长」的那句，别选到标题（标题行左边没有勾选框）
+        val textN0 = cands0.filter { it.label.contains("同意") }.maxByOrNull { it.label.length }
+            ?: cands0.filter { it.label.contains("已了解") }.maxByOrNull { it.label.length }
             ?: cands0.firstOrNull { it.label.contains("已知悉") }
             ?: cands0.firstOrNull { it.label.contains("我已知晓") }
             ?: cands0.firstOrNull { it.label.contains("存在风险") }
             ?: cands0.maxByOrNull { it.bounds.height() }
         val textCy0 = textN0?.bounds?.centerY() ?: -1
+        InstallCenter.setDebugQuiet("勾${idx + 1} 文${textN0?.label?.take(8) ?: "-"}")
 
-        // 策略1
-        val checkables = nodes.filter { n ->
-            n.checkable && !n.checked && n.enabled && n.bounds.width() > 0 && n.bounds.height() > 0
-        }
-        if (checkables.isNotEmpty()) {
+        // 策略1：标准 checkable（排除过大的卡片，免得点到大块区域）
+        if (idx == 0) {
+            val checkables = nodes.filter { n ->
+                n.checkable && !n.checked && n.enabled &&
+                    n.bounds.width() in 16..160 && n.bounds.height() in 16..160
+            }
+            if (checkables.isEmpty()) return false
             val target = if (textCy0 > 0) {
                 checkables.minByOrNull { Math.abs(it.bounds.centerY() - textCy0) } ?: checkables.first()
             } else checkables.first()
             gestureTap(svc, target.bounds.centerX(), target.bounds.centerY())
             return true
         }
-        // 策略2
-        for (n in nodes) {
-            if (!n.checked && n.enabled && n.bounds.width() > 0 && n.bounds.height() > 0 &&
-                (n.className.contains("CheckBox") || n.className.contains("RadioButton") ||
-                    n.className.contains("Switch") || n.className.contains("ToggleButton") ||
-                    n.className.contains("CheckedTextView"))
-            ) {
-                gestureTap(svc, n.bounds.centerX(), n.bounds.centerY())
-                return true
+        // 策略2：类名是 CheckBox/Switch/RadioButton
+        if (idx == 1) {
+            for (n in nodes) {
+                if (!n.checked && n.enabled && n.bounds.width() in 16..200 && n.bounds.height() in 16..200 &&
+                    (n.className.contains("CheckBox") || n.className.contains("RadioButton") ||
+                        n.className.contains("Switch") || n.className.contains("ToggleButton") ||
+                        n.className.contains("CheckedTextView"))
+                ) {
+                    gestureTap(svc, n.bounds.centerX(), n.bounds.centerY())
+                    return true
+                }
             }
+            return false
         }
-        // 策略2.5
-        if (textN0 != null) {
+        // 策略3：协议文字左边那个近方形小控件（自绘勾选圈）
+        if (idx == 2) {
+            if (textN0 == null) return false
             val cyT = textN0.bounds.centerY()
             val sq = nodes.filter { n ->
                 n.enabled && !n.bounds.isEmpty &&
@@ -293,6 +350,7 @@ object LegacyEngine {
                 gestureTap(svc, sq.bounds.centerX(), sq.bounds.centerY())
                 return true
             }
+            return false
         }
 
         if (!hasCheckContext) return false
@@ -324,23 +382,29 @@ object LegacyEngine {
         }
         if (textN != null) {
             val cy = textN.bounds.centerY()
-            val row = nodes.filter {
-                it.clickable && it.enabled && it.bounds.width() > 0 && it.bounds.height() > 0 &&
-                    Math.abs(it.bounds.centerY() - cy) < Math.max(60, textN.bounds.height() / 2) &&
-                    it.bounds.left < textN.bounds.right &&
-                    !containsAny(it.label, DANGER_KEYS) && !containsAny(it.label, RECO_KEYS)
-            }.minByOrNull { it.bounds.width() }
-            if (row != null) {
-                gestureTap(svc, row.bounds.centerX(), row.bounds.centerY())
-                return true
+            if (idx == 3) {
+                val row = nodes.filter {
+                    it.clickable && it.enabled && it.bounds.width() > 0 && it.bounds.height() > 0 &&
+                        Math.abs(it.bounds.centerY() - cy) < Math.max(60, textN.bounds.height() / 2) &&
+                        it.bounds.left < textN.bounds.right &&
+                        !containsAny(it.label, DANGER_KEYS) && !containsAny(it.label, RECO_KEYS)
+                }.minByOrNull { it.bounds.width() }
+                if (row != null) {
+                    gestureTap(svc, row.bounds.centerX(), row.bounds.centerY())
+                    return true
+                }
+                return false
             }
-            if (textN.clickable && !textN.bounds.isEmpty) {
+            if (idx == 4) {
+                if (!textN.clickable || textN.bounds.isEmpty) return false
                 gestureTap(svc, textN.bounds.centerX(), textN.bounds.centerY())
                 return true
             }
-            val tx = Math.max(textN.bounds.left - 60, 30)
-            gestureTap(svc, tx, cy)
-            return true
+            if (idx == 5) {
+                val tx = Math.max(textN.bounds.left - 60, 30)
+                gestureTap(svc, tx, cy)
+                return true
+            }
         }
         return false
     }
