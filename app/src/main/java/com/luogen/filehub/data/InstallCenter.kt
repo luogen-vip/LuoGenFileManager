@@ -187,6 +187,7 @@ object InstallCenter {
         tidy = false
         lastUiAt = 0L
         uiSeen = false
+        try { AutoInstallEngine.reset() } catch (_: Throwable) {}
         next()
         startTicker()
     }
@@ -205,6 +206,7 @@ object InstallCenter {
         cancelTimeout()
         stopPoll()
         stopTicker()
+        try { AutoInstallEngine.reset() } catch (_: Throwable) {}
         clearProgress()
         clearPending()
         // 用户手动停下时把还赖在屏幕上的安装页也收掉，别留着让下一次点安装又撞上它
