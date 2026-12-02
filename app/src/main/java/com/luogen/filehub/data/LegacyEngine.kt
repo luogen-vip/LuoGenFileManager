@@ -1,0 +1,522 @@
+package com.luogen.filehub.data
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
+
+/**
+ * 原版引擎直搬：luogen-vip/AutoApkInstaller 的 InstallerService.process()
+ *
+ * 除了「完成/失败」改成回调 InstallCenter 去核对、开头顶多加了两条你要求的
+ * （安全模式引导页点右上角 ×、被拉进设置页按一次返回）之外，
+ * 判定顺序、词库、勾选 5 策略、点击去重参数、多窗口扫描，全部逐行照抄，不做改写。
+ */
+object LegacyEngine {
+
+    private class N {
+        var node: AccessibilityNodeInfo? = null
+        var label: String = ""
+        var className: String = ""
+        var clickable = false
+        var checkable = false
+        var checked = false
+        var editable = false
+        var enabled = true
+        var isLeafButton = false
+        var bounds = Rect()
+        var windowLayer = 0
+    }
+
+    private var lastClickKey = ""
+    private var lastClickTime = 0L
+    private var lastGestureKey = ""
+    private var lastGestureTime = 0L
+    private var lastBackTime = 0L
+    private var lastDiag = 0L
+
+    // ---------------- 节点数据（照抄） ----------------
+
+    private fun collectAllWindows(svc: AccessibilityService, out: ArrayList<N>): String {
+        var activePkg = ""
+        try {
+            val wins = svc.windows
+            if (wins != null && wins.isNotEmpty()) {
+                for (w in wins) {
+                    try {
+                        val r = w.root ?: continue
+                        val pkg = r.packageName?.toString() ?: continue
+                        if (pkg == svc.packageName) continue
+                        if (w.isActive) activePkg = pkg
+                        collect(r, out, 0, w.layer)
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        if (out.isEmpty()) {
+            val r = svc.rootInActiveWindow
+            if (r != null) {
+                val p = r.packageName?.toString() ?: ""
+                activePkg = p
+                if (p != svc.packageName) collect(r, out, 0, 0)
+            }
+        }
+        val seen = HashSet<String>()
+        out.removeAll { n ->
+            val k = n.label + "|" + n.bounds.toString()
+            !seen.add(k)
+        }
+        return activePkg
+    }
+
+    private fun collect(node: AccessibilityNodeInfo?, out: ArrayList<N>, depth: Int, layer: Int = 0) {
+        if (node == null || depth > 45) return
+        val n = N()
+        n.node = node
+        val t = node.text?.toString()?.trim() ?: ""
+        val d = node.contentDescription?.toString()?.trim() ?: ""
+        n.label = if (t.length >= d.length) t else d
+        n.className = node.className?.toString() ?: ""
+        n.clickable = node.isClickable
+        n.checkable = node.isCheckable
+        n.checked = node.isChecked
+        n.editable = n.className.contains("EditText")
+        n.enabled = node.isEnabled
+        n.windowLayer = layer
+        try { node.getBoundsInScreen(n.bounds) } catch (_: Exception) {}
+        n.isLeafButton = n.clickable && n.label.isNotEmpty() && n.label.length <= 12 &&
+            (n.className.contains("Button") || n.className.contains("TextView") ||
+                n.className.contains("CheckBox") || n.className.contains("Text"))
+        out.add(n)
+        for (i in 0 until node.childCount) {
+            try { collect(node.getChild(i), out, depth + 1, layer) } catch (_: Exception) {}
+        }
+    }
+
+    private fun installUiScore(text: String): Int {
+        var s = 0
+        for (k in listOf("安装", "install", "Install", "应用来源", "未知来源", "权限", "继续安装")) {
+            if (text.contains(k, true)) s++
+        }
+        return s
+    }
+
+    // ---------------- 主流程（照抄 process） ----------------
+
+    /** @return true = 这一屏是安装相关、已经处理或已在等待，别再跑别的逻辑 */
+    fun handle(svc: AccessibilityService): Boolean {
+        if (!InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy) return false
+        val nodes = ArrayList<N>()
+        val pkg = collectAllWindows(svc, nodes)
+        if (pkg == svc.packageName || nodes.isEmpty()) return false
+
+        val texts = nodes.map { it.label }.filter { it.isNotBlank() }
+        val allText = texts.joinToString("\n")
+        val hasCheckContext = containsAny(allText, CHECK_CONTEXT_KEYS)
+        val low = allText.lowercase()
+
+        // —— 你点名要的两条（唯一新增）——
+        if ((low.contains("安全模式") && (low.contains("未开启") || low.contains("开启安全模式"))) ||
+            (low.contains("防范安装恶意应用") && low.contains("安全模式"))
+        ) {
+            val x = findCloseIcon(nodes)
+            if (x != null) click(svc, x) else doBack(svc, allText)
+            return true
+        }
+        if (pkg.contains("settings") &&
+            (low.contains("安全模式") || low.contains("删除安装包") || low.contains("关于"))
+        ) {
+            doBack(svc, allText)
+            return true
+        }
+
+        val inInstaller = INSTALLER_PKGS.any { pkg.startsWith(it) } || installUiScore(allText) >= 2 || hasCheckContext
+        if (!inInstaller) return false
+
+        // ---------- 0) 进行中状态：绝不点击 ----------
+        if (containsAny(allText, WAIT_KEYS)) {
+            InstallCenter.noteInstalling()
+            return true
+        }
+
+        // ---------- 1) 安装完成 / 失败 ----------
+        val hasDone = containsAny(allText, DONE_KEYS)
+        val hasFail = containsAny(allText, FAIL_KEYS)
+        var doneBtn: AccessibilityNodeInfo? = null
+        if (!hasFail && !containsAny(allText, BLOCKED_POPUP_KEYS) &&
+            !containsAny(allText, RISKY_KEYS_GROUPS.flatten()) &&
+            !containsAny(allText, WAIT_KEYS)
+        ) {
+            doneBtn = findButton(nodes, listOf(listOf("完成", "打开", "done", "open")), exact = true)
+        }
+        if (hasDone || hasFail || doneBtn != null) {
+            if (doneBtn == null) {
+                doneBtn = findButton(nodes, listOf(listOf("完成", "打开", "done", "open")), allowFuzzy = true)
+            }
+            finishCurrent(svc, !hasFail, doneBtn)
+            return true
+        }
+
+        // ---------- 1.5) 勾选（必须在拦截弹窗之前）----------
+        if (hasCheckContext) {
+            if (checkByStrategies(svc, nodes, hasCheckContext = true)) return true
+        }
+
+        // ---------- 2) 拦截类弹窗 ----------
+        if (containsAny(allText, BLOCKED_POPUP_KEYS)) {
+            val risky = findButton(nodes, RISKY_KEYS_GROUPS)
+            if (risky != null && risky.isEnabled) { click(svc, risky); return true }
+            val kb = findButton(nodes, listOf(listOf("知道了", "我知道", "继续安装")), exact = true)
+            if (kb != null && kb.isEnabled) { click(svc, kb); return true }
+            if (!hasCheckContext) { doBack(svc, allText); return true }
+        }
+
+        // ---------- 3) 普通可关闭弹窗 ----------
+        val closeBtn = findButton(nodes, CLOSE_KEYS_GROUPS, exact = true)
+        if (closeBtn != null && closeBtn.isEnabled && containsAny(allText, POPUP_HINT_KEYS)) {
+            click(svc, closeBtn)
+            return true
+        }
+
+        // ---------- 4) 勾选兜底 ----------
+        if (hasCheckContext) {
+            if (checkByStrategies(svc, nodes, hasCheckContext = false)) return true
+        } else {
+            for (n in nodes) {
+                if ((n.checkable || n.className.contains("CheckBox")) && !n.checked && n.enabled &&
+                    containsAny(n.label, CHECK_KEYS) && n.bounds.width() > 0
+                ) {
+                    gestureTap(svc, n.bounds.centerX(), n.bounds.centerY())
+                    return true
+                }
+            }
+        }
+
+        // ---------- 5) 捆绑包名称 ----------
+        if (containsAny(allText, BUNDLE_KEYS)) {
+            val edit = nodes.firstOrNull { it.editable }
+            if (edit?.node != null) {
+                try {
+                    val args = Bundle()
+                    args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "应用")
+                    edit.node?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+                } catch (_: Exception) {
+                }
+                return true
+            }
+        }
+
+        // ---------- 5.5) 有勾选要求但点不到 ----------
+        if (hasCheckContext && containsAny(allText, BLOCKED_POPUP_KEYS)) return true
+
+        // ---------- 6) 风险：仍要安装 ----------
+        val risky2 = findButton(nodes, RISKY_KEYS_GROUPS)
+        if (risky2 != null) { click(svc, risky2); return true }
+
+        // ---------- 7) 主安装按钮 ----------
+        val btn = findButton(nodes, POSITIVE_KEYS_GROUPS)
+        if (btn != null) {
+            if (containsAny(low, CHECK_CONTEXT_KEYS) || !btn.isEnabled) {
+                if (checkByStrategies(svc, nodes, hasCheckContext = true)) return true
+            }
+            click(svc, btn)
+            return true
+        }
+
+        // 兜底：页面一直在但什么都没点到 → 往回勾一次
+        if (hasCheckContext) checkByStrategies(svc, nodes, hasCheckContext = true)
+        return true
+    }
+
+    /** 原版 1.5/4 的勾选逻辑，原样搬过来（策略1/2/2.5 在前面，3/4/5 在后面） */
+    private fun checkByStrategies(
+        svc: AccessibilityService,
+        nodes: List<N>,
+        hasCheckContext: Boolean
+    ): Boolean {
+        val cands0 = nodes.filter {
+            it.bounds.width() > 0 && it.bounds.height() > 0 && containsAny(it.label, CHECK_CONTEXT_KEYS)
+        }
+        val textN0 = cands0.firstOrNull { it.label.contains("已了解") }
+            ?: cands0.firstOrNull { it.label.contains("已知悉") }
+            ?: cands0.firstOrNull { it.label.contains("我已知晓") }
+            ?: cands0.firstOrNull { it.label.contains("存在风险") }
+            ?: cands0.maxByOrNull { it.bounds.height() }
+        val textCy0 = textN0?.bounds?.centerY() ?: -1
+
+        // 策略1
+        val checkables = nodes.filter { n ->
+            n.checkable && !n.checked && n.enabled && n.bounds.width() > 0 && n.bounds.height() > 0
+        }
+        if (checkables.isNotEmpty()) {
+            val target = if (textCy0 > 0) {
+                checkables.minByOrNull { Math.abs(it.bounds.centerY() - textCy0) } ?: checkables.first()
+            } else checkables.first()
+            gestureTap(svc, target.bounds.centerX(), target.bounds.centerY())
+            return true
+        }
+        // 策略2
+        for (n in nodes) {
+            if (!n.checked && n.enabled && n.bounds.width() > 0 && n.bounds.height() > 0 &&
+                (n.className.contains("CheckBox") || n.className.contains("RadioButton") ||
+                    n.className.contains("Switch") || n.className.contains("ToggleButton") ||
+                    n.className.contains("CheckedTextView"))
+            ) {
+                gestureTap(svc, n.bounds.centerX(), n.bounds.centerY())
+                return true
+            }
+        }
+        // 策略2.5
+        if (textN0 != null) {
+            val cyT = textN0.bounds.centerY()
+            val sq = nodes.filter { n ->
+                n.enabled && !n.bounds.isEmpty &&
+                    n.bounds.width() in 24..140 && n.bounds.height() in 24..140 &&
+                    Math.abs(n.bounds.width() - n.bounds.height()) <= 40 &&
+                    Math.abs(n.bounds.centerY() - cyT) < Math.max(90, textN0.bounds.height()) &&
+                    n.bounds.right <= textN0.bounds.left + 20 &&
+                    !containsAny(n.label, DANGER_KEYS) && !containsAny(n.label, RECO_KEYS)
+            }.minByOrNull { Math.abs(it.bounds.width() - it.bounds.height()) }
+            if (sq != null) {
+                gestureTap(svc, sq.bounds.centerX(), sq.bounds.centerY())
+                return true
+            }
+        }
+
+        if (!hasCheckContext) return false
+
+        // 策略3/4/5
+        var textN = cands0.firstOrNull { it.label.contains("已了解") }
+            ?: cands0.firstOrNull { it.label.contains("已知悉") }
+            ?: cands0.firstOrNull { it.label.contains("我已知晓") }
+            ?: cands0.firstOrNull { it.label.contains("存在风险") }
+            ?: cands0.maxByOrNull { it.bounds.height() }
+        if (textN == null) {
+            textN = nodes.firstOrNull { containsAny(it.label, SHORT_CONTEXT_KEYS) && it.bounds.width() > 0 }
+            if (textN == null) {
+                try {
+                    for (key in listOf("已了解", "已知悉", "存在风险")) {
+                        val hit = svc.rootInActiveWindow?.findAccessibilityNodeInfosByText(key)?.firstOrNull()
+                        if (hit != null) {
+                            val bn = N()
+                            bn.node = hit
+                            hit.getBoundsInScreen(bn.bounds)
+                            bn.label = hit.text?.toString() ?: ""
+                            bn.clickable = try { hit.isClickable } catch (_: Exception) { false }
+                            if (bn.bounds.width() > 0) { textN = bn; break }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        if (textN != null) {
+            val cy = textN.bounds.centerY()
+            val row = nodes.filter {
+                it.clickable && it.enabled && it.bounds.width() > 0 && it.bounds.height() > 0 &&
+                    Math.abs(it.bounds.centerY() - cy) < Math.max(60, textN.bounds.height() / 2) &&
+                    it.bounds.left < textN.bounds.right &&
+                    !containsAny(it.label, DANGER_KEYS) && !containsAny(it.label, RECO_KEYS)
+            }.minByOrNull { it.bounds.width() }
+            if (row != null) {
+                gestureTap(svc, row.bounds.centerX(), row.bounds.centerY())
+                return true
+            }
+            if (textN.clickable && !textN.bounds.isEmpty) {
+                gestureTap(svc, textN.bounds.centerX(), textN.bounds.centerY())
+                return true
+            }
+            val tx = Math.max(textN.bounds.left - 60, 30)
+            gestureTap(svc, tx, cy)
+            return true
+        }
+        return false
+    }
+
+    /** 原版 finishCurrent：点掉完成/打开，再返回；结果交给 Center 用 PackageManager 核对 */
+    private fun finishCurrent(svc: AccessibilityService, success: Boolean, dismissBtn: AccessibilityNodeInfo?) {
+        if (success) {
+            try { InstallCenter.noteDoneFromUi() } catch (_: Throwable) {}
+        } else {
+            try { InstallCenter.noteBlocked("页面提示安装失败") } catch (_: Throwable) {}
+        }
+        dismissBtn?.let {
+            try {
+                val lb = (it.text?.toString() ?: "") + (it.contentDescription?.toString() ?: "")
+                if (!containsAny(lb, DANGER_KEYS)) it.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            } catch (_: Exception) {
+            }
+        }
+        try { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+        lastClickKey = ""
+    }
+
+    // ---------------- 点击（照抄） ----------------
+
+    private fun findButton(
+        nodes: List<N>,
+        groups: List<List<String>>,
+        exact: Boolean = false,
+        allowFuzzy: Boolean = false
+    ): AccessibilityNodeInfo? {
+        for (group in groups) {
+            var fallback: N? = null
+            for (n in nodes) {
+                if (!n.clickable && !n.checkable) continue
+                if (!n.enabled) continue
+                val label = n.label.trim()
+                if (label.isEmpty() || label.length > (if (exact) 8 else 16)) continue
+                if (containsAny(label, DANGER_KEYS)) continue
+                if (containsAny(label, RECO_KEYS)) continue
+                val l = label.lowercase()
+                val hit = group.any { g -> l == g.lowercase() || (!exact && l.contains(g.lowercase())) }
+                if (!hit) continue
+                if (n.isLeafButton || n.checkable) return n.node
+                if (fallback == null) fallback = n
+            }
+            if (fallback != null) return fallback.node
+        }
+        if (!allowFuzzy && !exact) {
+            for (n in nodes) {
+                if (!n.clickable) continue
+                val label = n.label.trim()
+                if (containsAny(label, DANGER_KEYS) || containsAny(label, RECO_KEYS)) continue
+                if (label.length <= 16) continue
+                if (groups.flatten().any { label.contains(it, true) }) return n.node
+            }
+        }
+        return null
+    }
+
+    private fun click(svc: AccessibilityService, node: AccessibilityNodeInfo) {
+        val key = (node.text?.toString() ?: "") + "|" + (node.viewIdResourceName ?: "")
+        val now = System.currentTimeMillis()
+        if (key == lastClickKey && now - lastClickTime < 1000) return
+        lastClickKey = key
+        lastClickTime = now
+        val ok = try { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Throwable) { false }
+        if (!ok) {
+            try { node.parent?.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Throwable) {}
+        }
+        if (!ok) {
+            val r = Rect()
+            try {
+                node.getBoundsInScreen(r)
+                if (!r.isEmpty) gestureTap(svc, r.centerX(), r.centerY())
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun gestureTap(svc: AccessibilityService, x: Int, y: Int) {
+        if (x <= 0 || y <= 0) return
+        val now = System.currentTimeMillis()
+        val gx = x / 40
+        val gy = y / 40
+        if ("$gx,$gy" == lastGestureKey && now - lastGestureTime < 1500) return
+        lastGestureKey = "$gx,$gy"
+        lastGestureTime = now
+        try {
+            val path = Path().apply { moveTo(x.toFloat(), y.toFloat()) }
+            val stroke = GestureDescription.StrokeDescription(path, 0, 60)
+            svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun doBack(svc: AccessibilityService, allText: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastBackTime < 1200) return
+        lastBackTime = now
+        try { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+        InstallCenter.log("原版引擎：按返回关掉「${allText.take(12)}」")
+    }
+
+    private fun findCloseIcon(nodes: List<N>): AccessibilityNodeInfo? {
+        nodes.firstOrNull { n ->
+            n.node != null && n.bounds.width() in 24..220 && n.bounds.height() in 24..220 &&
+                (n.label.contains("关闭") || n.label.equals("close", true) ||
+                    n.label == "×" || n.label == "✕" || n.label == "X" || n.label == "x")
+        }?.let { return it.node }
+        return nodes.firstOrNull { n ->
+            n.node != null && n.label.isBlank() && n.clickable &&
+                n.bounds.width() in 40..220 && n.bounds.height() in 40..220 &&
+                n.bounds.centerY() < SYS_H * 0.12f && n.bounds.centerX() > SYS_W * 0.8f
+        }?.node
+    }
+
+    private val SYS_W: Int = try { android.content.res.Resources.getSystem().displayMetrics.widthPixels } catch (_: Throwable) { 1080 }
+    private val SYS_H: Int = try { android.content.res.Resources.getSystem().displayMetrics.heightPixels } catch (_: Throwable) { 2340 }
+
+    private fun containsAny(text: String, keys: List<String>): Boolean =
+        keys.any { text.contains(it, true) }
+
+    // ---------------- 词库（逐字照抄） ----------------
+
+    private val INSTALLER_PKGS = listOf(
+        "com.android.packageinstaller", "com.google.android.packageinstaller",
+        "com.android.permissioncontroller", "com.miui.packageinstaller",
+        "com.miui.securitycenter", "com.huawei.packageinstaller",
+        "com.hihonor.packageinstaller", "com.hihonor.securitycenter",
+        "com.hihonor.appmarket", "com.oplus.safecenter", "com.coloros.safecenter",
+        "com.iqoo.secure", "com.vivo.permissionmanager",
+        "com.sec.android.app.samsungapps", "com.samsung.android.packageinstaller",
+        "com.android.systemui", "com.huawei.systemmanager"
+    )
+    private val DONE_KEYS = listOf(
+        "安装完成", "安装成功", "应用已安装", "已安装完成", "app installed", "successfully installed"
+    )
+    private val WAIT_KEYS = listOf(
+        "正在安装", "正在检测", "安全检测中", "正在校验", "正在验证", "正在扫描", "installing"
+    )
+    private val CHECK_CONTEXT_KEYS = listOf(
+        "已了解", "已知悉", "我已知晓", "存在风险", "请谨慎安装", "未经荣耀",
+        "未经审核", "未通过开发者", "风险自负", "了解此应用", "可能无法追溯"
+    )
+    private val SHORT_CONTEXT_KEYS = listOf("已了解", "已知悉", "知晓", "风险", "谨慎")
+    private val FAIL_KEYS = listOf(
+        "安装失败", "无法安装", "应用未安装", "已取消", "安装未完成", "未安装应用"
+    )
+    private val BLOCKED_POPUP_KEYS = listOf(
+        "icp备案", "未进行icp", "备案", "工信部", "未上架", "未经审核", "安全检测未通过",
+        "应用来源不明", "风险应用提醒", "存在风险", "检测到风险", "禁止安装",
+        "该应用未经过", "icp", "domain filed",
+        "未验证应用", "身份未经核实", "无法追溯", "未通过开发者身份验证"
+    )
+    private val POPUP_HINT_KEYS = listOf(
+        "提示", "提醒", "确认", "风险", "弹窗", "注意", "声明", "免责", "备案"
+    )
+    private val CLOSE_KEYS_GROUPS = listOf(
+        listOf("知道了", "我知道了", "我知道", "我知道啦", "确定", "关闭", "好"),
+        listOf("×", "x", "✕", "✖", "关闭弹窗", "close")
+    )
+    private val CHECK_KEYS = listOf(
+        "我已阅读", "已阅读并同意", "同意", "已知悉", "我已知晓", "知晓", "了解",
+        "风险确认", "我确认", "勾选", "我自愿", "责任自负", "已明白", "阅读并同意"
+    )
+    private val BUNDLE_KEYS = listOf("捆绑", "应用名称", "疑似捆绑", "输入应用名称", "请输入")
+    private val RISKY_KEYS_GROUPS = listOf(
+        listOf(
+            "仍要安装", "我仍要安装", "仍然安装", "无视风险", "坚持安装", "继续安装",
+            "风险自负", "install anyway", "install regardless"
+        )
+    )
+    private val POSITIVE_KEYS_GROUPS = listOf(
+        listOf("安装", "install"),
+        listOf("继续", "下一步", "continue", "next"),
+        listOf("确定", "允许", "同意", "ok")
+    )
+    private val RECO_KEYS = listOf(
+        "也安装了", "还安装了", "也在安装", "推荐", "猜你", "猜您", "喜欢", "大家都在",
+        "更多应用", "热门", "精品", "广告", " Advertisement", "Sponsored",
+        "正在安装", "已安装的应用", "安装过的应用", "查找相似"
+    )
+    private val DANGER_KEYS = listOf(
+        "取消", "拒绝", "返回", "以后再说", "暂不", "禁止", "稍后", "退出", "卸载",
+        "cancel", "deny", "later", "dismiss", "close", "no"
+    )
+}
