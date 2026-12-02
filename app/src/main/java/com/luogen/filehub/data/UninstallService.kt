@@ -111,6 +111,40 @@ class UninstallService : AccessibilityService() {
     private var installDialogUp = false
     private var installGoneTicks = 0
 
+    /**
+     * 上一个安装器还赖在屏幕上（最常见是「已安装完成 / 取消安装」那种收尾页）。
+     * 新安装会被它挡在后面，看起来就是「点了没反应 / 一直卡正在安装」。
+     * 这里把它点掉：有「完成/确定/取消/关闭」就点，没有就返回一次。
+     */
+    fun dismissLeftover() {
+        try {
+            val root = rootInActiveWindow ?: return
+            val pkg = root.packageName?.toString() ?: return
+            if (!isInstaller(pkg) && !isMaybeInstaller(pkg)) return
+            val texts = ArrayList<String>()
+            walk(root) { n -> labelOf(n)?.let { texts.add(it) } }
+            val all = texts.joinToString(" ")
+            val closingPage = all.contains("安装完成") || all.contains("已安装") || all.contains("未安装") ||
+                all.contains("取消安装") || all.contains("安装失败") || all.contains("已取消")
+            if (!closingPage) return
+            var t: AccessibilityNodeInfo? = null
+            walk(root) { n ->
+                if (t == null) {
+                    val l = labelOf(n)
+                    if (l == "完成" || l == "确定" || l == "取消" || l == "关闭" || l == "知道了") t = n
+                }
+            }
+            if (t != null) {
+                clickNode(t!!)
+                InstallCenter.log("把上一个安装页留下的「完成」点掉了")
+            } else {
+                backOut(1)
+                InstallCenter.log("把上一个安装页留下的窗口退掉了")
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     /** 外部主动催一次安装页（装完之后点「完成」用） */
     fun kickInstall() {
         ensureInstallLoop()
@@ -612,7 +646,12 @@ class UninstallService : AccessibilityService() {
         // 用户实测：这一页只要挡住不动，1 秒多就该按返回；等 4~5 秒纯属干耗。
         val idleEnough = now - pageStartAt > 1200
         val busyTooLong = now - pageStartAt > 1500 && quietFor > 1200
-        if (!InstallCenter.closing && now - complianceBackAt > 1200 && complianceBacks < 1 &&
+        // 用户实测：有的包压根不弹备案，直接就是「勾选 + 继续安装」；这时候按返回=替他取消。
+        // 所以只要页面上真的有安装操作，就交给下面的勾选/点按钮走，绝不按返回。
+        val hasInstallUi = all.contains("继续安装") || all.contains("仍要安装") || all.contains("仍安装") ||
+            all.contains("安装此应用") || all.contains("已了解") || all.contains("我已知晓") ||
+            all.contains("确认安装") || all.contains("继续")
+        if (!hasInstallUi && !InstallCenter.closing && now - complianceBackAt > 1200 && complianceBacks < 1 &&
             quietFor > 1100 &&
             (busyTooLong || (!progressing && idleEnough))
         ) {
@@ -741,16 +780,16 @@ class UninstallService : AccessibilityService() {
         installStall = 0
         val lbl = labelOf(t) ?: ""
         // 同一个按钮在页面还没变化前不重复猛点（会把 ROM 的勾选/确认点乱）
-        if (lbl.isNotEmpty() && lbl == lastBtnLabel && now - lastBtnAt < 900) return
+        if (lbl.isNotEmpty() && lbl == lastBtnLabel && now - lastBtnAt < 700) return
         lastBtnLabel = lbl
         lastBtnAt = now
         installAt = now
         clickTries++
         // 点完「继续安装」先安静一会儿：系统这时候正在弹「输入应用名称」，
         // 我们再补点就等于是「风险没确认就硬装」，会直接被判取消
-        observeUntil = now + 1300
+        observeUntil = now + 1000
         clickNode(t)
-        main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1400)
+        main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1100)
     }
 
     /** 关掉「开启安全模式 / 纯净模式」这类插播弹窗：文字按钮优先，没有文字就点右上角的 × */

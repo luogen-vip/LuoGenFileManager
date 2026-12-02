@@ -343,7 +343,10 @@ object InstallCenter {
             return
         }
         if (visible) {
-            // 等了 5 秒多安装器还占着屏幕：说明上一个包还在系统里装，绝不能在这里再拉起一个
+            // 等了 5 秒多安装器还占着屏幕：先看是不是上一个包留下的「完成/取消」页赖着不走
+            if (attempt == 6 || attempt == 12) {
+                try { UninstallService.instance?.dismissLeftover() } catch (_: Throwable) {}
+            }
             log("安装器还被上一个安装占着，先等它结束，不叠加")
             cur = null
             closing = false
@@ -582,6 +585,23 @@ object InstallCenter {
     private fun fail(reason: String, cancelled: Boolean = false) {
         if (!running) return
         val job = cur
+        // 收尾之前最后问一次系统：这个包其实已经装上了？
+        // 页面上写着「取消/失败/卡住」都不算数，PackageManager 说装上了就是装上了。
+        if (job != null) {
+            val c0 = appCtx
+            if (c0 != null) {
+                val p0 = try { pkgOf(c0, job.path) } catch (_: Throwable) { null }
+                if (p0 != null) {
+                    val ins = try { isInstalled(c0, p0) } catch (_: Throwable) { false }
+                    val up = try { updateTimeOf(c0, p0) } catch (_: Throwable) { 0L }
+                    if (ins && (!beforeInstalled || up > beforeUpdate)) {
+                        log("界面说要失败/取消，但系统里已经装上了 ${job.label}")
+                        succeed(job)
+                        return
+                    }
+                }
+            }
+        }
         // 用户明确要求：只点了一个包，失败就记失败，绝不自动重试——
         // 重试会把同一个包再拉起一次，跟正在进行的安装叠在一起，越点越乱。
         clearPending()
