@@ -497,12 +497,15 @@ object LegacyEngine {
             val isBox = n.checkable || n.className.contains("CheckBox") ||
                 n.className.contains("Switch") || n.className.contains("RadioButton")
             val isConsent = label.contains("同意") || label.contains("已阅读") || label.contains("我已了解")
+            // 收尾/取消这类按钮本身就是底部的宽条，不受宽度限制；
+            // 但「安装」两个字必须是大按钮才算 —— 推荐卡片那颗小胶囊也叫「安装」。
+            val isFooter = label == "完成" || label == "取消" || label == "关闭" ||
+                label == "知道了" || label == "打开" || label == "确定"
             val isBigBtn = r.width() > SYS_W * 0.5f && (
                 label == "继续安装" || label == "仍要安装" || label == "我仍要安装" ||
-                    label == "安装" || label == "install" || label == "完成" ||
-                    label == "取消" || label == "关闭" || label == "知道了"
+                    label == "安装" || label == "install"
                 )
-            if (isBox || isConsent || isBigBtn) safeRects.add(Rect(r))
+            if (isBox || isConsent || isFooter || isBigBtn) safeRects.add(Rect(r))
         }
     }
 
@@ -666,6 +669,10 @@ object LegacyEngine {
         }
     }
 
+    private fun logTap(x: Int, y: Int, how: String) {
+        if (y > SYS_H * 0.5f) InstallCenter.log("点了($x,$y) $how")
+    }
+
     private fun gestureTap(svc: AccessibilityService, x: Int, y: Int): Boolean {
         if (x <= 0 || y <= 0) return false
         if (isPromoPoint(x, y)) {
@@ -694,6 +701,7 @@ object LegacyEngine {
             val path = Path().apply { moveTo(fx.toFloat(), fy.toFloat()) }
             val stroke = GestureDescription.StrokeDescription(path, 0, 60)
             val ok = svc.dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+            if (ok) logTap(fx, fy, "手势")
             if (!ok) InstallCenter.log("手势点击被系统拒绝：无障碍没开「手势/触摸」权限，勾选只能靠节点点击")
             ok
         } catch (_: Throwable) {
@@ -724,7 +732,10 @@ object LegacyEngine {
         }
         if (node != null) {
             val ok = try { node.performAction(AccessibilityNodeInfo.ACTION_CLICK) } catch (_: Throwable) { false }
-            if (ok) return true
+            if (ok) {
+                logTap(cx, cy, "节点")
+                return true
+            }
             try {
                 val p = node.parent
                 if (p != null && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
