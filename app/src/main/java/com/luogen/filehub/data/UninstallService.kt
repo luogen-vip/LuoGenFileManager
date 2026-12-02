@@ -90,13 +90,17 @@ class UninstallService : AccessibilityService() {
     private var lastBtnAt = 0L
 
     /** 按返回键把卡死的页面退掉（拦截页按钮点不动时用这个） */
-    fun backOut(times: Int) {
+    fun backOut(times: Int): Boolean {
         val n = times.coerceIn(1, 3)
-        for (i in 0 until n) {
+        // 第一下同步发，才能知道系统到底接没接（偶尔会被吞掉，返回 false）
+        var ok = false
+        try { ok = performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+        for (i in 1 until n) {
             main.postDelayed({
                 try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
             }, i * 260L)
         }
+        return ok
     }
 
     /** 安装界面现在是不是还在屏幕上（Center 拉起下一个之前要等它退场） */
@@ -604,20 +608,34 @@ class UninstallService : AccessibilityService() {
                     }
                 }
                 // ② 按一次返回（每个包最多两次、间隔 1.4 秒；连按才会真取消）
-                if (complianceBacks < 1 && now - complianceBackAt > 400) {
+                // 返回键偶尔会被系统吞掉（无障碍 performGlobalAction 不报错但没效果）。
+                // 只要这页“仍然认得出是 ICP 拦截层”，就允许再按一次；一旦弹窗消失就不会再按，
+                // 所以不会出现“弹窗关了还按第二下把安装退掉”。
+                val maxBacks = if (icpBlock) 2 else 1
+                val gapNeeded = if (complianceBacks == 0) 350L else 1200L
+                if (complianceBacks < maxBacks && now - complianceBackAt > gapNeeded) {
                     complianceBacks++
                     complianceBackAt = now
                     installAt = now
                     fastUntil = 0L
-                    observeUntil = now + 900
-                    InstallCenter.log("按了第 $complianceBacks 次返回，先等页面画完")
-                    backOut(1)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 950)
-                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1250)
+                    observeUntil = now + 700
+                    InstallCenter.log(
+                        "看到未备案弹窗，按第 $complianceBacks 次返回" + if (complianceBacks > 1) "（上一次没关掉）" else ""
+                    )
+                    val did = backOut(1)
+                    InstallCenter.log(if (did) "返回已发出" else "系统没接这次返回，0.3 秒后补一次")
+                    if (!did) {
+                        main.postDelayed({
+                            try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+                        }, 300)
+                    }
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 750)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1100)
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1600)
                     return
                 }
-                // ③ 按过了还赖在这页：跳过（不再换通道反复拉起）
-                if (now - complianceBackAt > 3000) {
+                // ③ 两次都没关掉：跳过（不再换通道反复拉起）
+                if (now - complianceBackAt > 2500) {
                     complianceBackAt = now
                     InstallCenter.noteStuck(texts.maxByOrNull { it.length }?.trim()?.take(30) ?: "未备案提示")
                 }
