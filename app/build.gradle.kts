@@ -12,8 +12,8 @@ android {
         applicationId = "com.luogen.filehub"
         minSdk = 24
         targetSdk = 34
-        versionCode = 182
-        versionName = "2.8.41"
+        versionCode = 183
+        versionName = "2.8.42"
         ndk {
             // libarchive 只带这两个 ABI 的原生库，避免包体白胖
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -78,6 +78,9 @@ dependencies {
     implementation("org.brotli:dec:0.1.2")
     implementation("org.tukaani:xz:1.9")
     implementation("com.github.junrar:junrar:7.5.5")
+    // Shizuku：拿到 shell 权限后用 pm install 静默安装，彻底绕开未备案弹窗
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
     // RAR4/RAR5 加密（含加密文件名）读取：junrar 只到 RAR4，RAR5 加密靠 libarchive
     implementation("me.zhanghai.android.libarchive:library:1.1.5")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
