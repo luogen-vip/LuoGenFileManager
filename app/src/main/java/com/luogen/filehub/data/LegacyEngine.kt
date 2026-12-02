@@ -538,7 +538,11 @@ object LegacyEngine {
             } catch (_: Exception) {
             }
         }
-        try { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+        // 单包装完：按一下返回把它收掉；批量连装时绝不按（会退掉我们自己的界面，
+        // 下一个包就只能从后台起界面 —— 系统的安装页闪一下就没了）
+        if (!InstallCenter.hasMore) {
+            try { svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+        }
         lastClickKey = ""
     }
 
@@ -649,6 +653,12 @@ object LegacyEngine {
 
     private fun doBack(svc: AccessibilityService, allText: String) {
         val now = System.currentTimeMillis()
+        // 刚拉起安装器的那 3 秒，屏幕上「正在准备安装应用」这种页最脆弱，
+        // 一下返回就直接把整个安装页退掉 = 用户看到的「闪一下就回 APP」。
+        if (!InstallCenter.backAllowed()) {
+            InstallCenter.log("刚拉起安装页，先不按返回")
+            return
+        }
         if (now - lastBackTime < 1200) return
         val sig = allText.replace("\n", "").take(120)
         // 同一页文字刚按过返回：说明它还没退场（或者根本没理我们）。

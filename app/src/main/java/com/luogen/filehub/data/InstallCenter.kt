@@ -107,6 +107,13 @@ object InstallCenter {
     private var lastUiAt = 0L
     private var uiSeen = false
     private var seenAnyUi = false
+    private var quicklyGoneLogged = false
+    /** 还有没有下一个包（批量连装中） */
+    val hasMore: Boolean get() = running && queue.isNotEmpty()
+    /** 最近一次拉起系统安装器的时间（刚拉起那几秒绝不按返回） */
+    var lastLaunchAt: Long = 0L
+        private set
+    fun backAllowed(): Boolean = System.currentTimeMillis() - lastLaunchAt > 3000L
     /** 收尾之后，到点才拉下一个（给「完成」页留退场时间） */
     private var nextAt = 0L
     /** 每次开新任务 +1：旧任务的延时回调看到代次不对就自己作废，绝不抢跑 */
@@ -238,6 +245,20 @@ object InstallCenter {
                         lastUiAt = now
                         uiSeen = true
                         seenAnyUi = true
+                    }
+                }
+                // 刚拉起 2~8 秒内安装页就没了、包又没装上：说明系统把安装页收回去了（不是我们按返回）
+                if (job != null && lastLaunchAt > 0 && !quicklyGoneLogged) {
+                    val d = now - lastLaunchAt
+                    if (d in 2000..8000) {
+                        val vis = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
+                        val ctx2 = appCtx
+                        val pkg2 = if (ctx2 != null) try { pkgOf(ctx2, job.path) } catch (_: Throwable) { null } else null
+                        val ins2 = ctx2 != null && pkg2 != null && isInstalled(ctx2, pkg2)
+                        if (!vis && !ins2) {
+                            quicklyGoneLogged = true
+                            log("「${job.label}」的安装页刚拉起 ${(d / 1000)} 秒就消失了，包还没装上（系统把安装页收回去了）")
+                        }
                     }
                 }
                 if (job != null && !closing && job.channel != 1) {
@@ -406,6 +427,8 @@ object InstallCenter {
             return
         }
         launchedAt = System.currentTimeMillis()
+        lastLaunchAt = launchedAt
+        quicklyGoneLogged = false
         log("已拉起系统安装器：${job.label}")
         if (pkg != null) startPoll(pkg, job)
         scheduleTimeout(if (job.channel == 1) 70_000L else if (auto) 45_000L else 180_000L)
@@ -478,8 +501,9 @@ object InstallCenter {
     fun onAppResume() {
         if (!running) return
         if (cur == null && queue.isNotEmpty()) {
-            nextAt = 0L
-            try { next() } catch (_: Throwable) {}
+            // 别在「完成页刚关、我们刚回前台」这一瞬间抢着弹下一个：
+            // 上一个安装会话还没彻底结束就发新 intent，系统的安装页会闪一下就自己退出
+            if (nextAt == 0L) nextAt = System.currentTimeMillis() + 800
         } else {
             try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
         }
@@ -612,8 +636,7 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 520)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 900)
         // 给「完成」页 2.2 秒退场（1.5 秒太急，第二个包会被塞在旧页面后面闪一下）
-        nextAt = System.currentTimeMillis() + 2200
-        try { UninstallService.instance?.dismissLeftover() } catch (_: Throwable) {}
+        nextAt = System.currentTimeMillis() + 2600
     }
 
     private fun fail(reason: String, cancelled: Boolean = false) {
@@ -660,8 +683,7 @@ object InstallCenter {
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 140)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 600)
         main.postDelayed({ try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {} }, 1100)
-        nextAt = System.currentTimeMillis() + 2200
-        try { UninstallService.instance?.dismissLeftover() } catch (_: Throwable) {}
+        nextAt = System.currentTimeMillis() + 2600
     }
 
     /**
