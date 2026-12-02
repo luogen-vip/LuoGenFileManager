@@ -586,7 +586,9 @@ class UninstallService : AccessibilityService() {
         }
         val icpBlock = all.contains("核准信息") || all.contains("核准政策") || all.contains("核准申诉") ||
             all.contains("境外应用") || all.contains("单机应用") || all.contains("icp核准") ||
-            all.contains("icp 核准")
+            all.contains("icp 核准") || all.contains("未查询到") || all.contains("未备案") ||
+            all.contains("备案信息") || all.contains("未完成备案") || all.contains("开发者验证") ||
+            all.contains("未通过安全") || all.contains("未经安全") || all.contains("安全审核")
         val complianceHit = complianceWords.any { all.contains(it) }
         if (complianceHit || icpBlock) {
             val hasMainConfirm = all.contains("继续安装") || all.contains("仍要安装") ||
@@ -611,7 +613,7 @@ class UninstallService : AccessibilityService() {
                 // 返回键偶尔会被系统吞掉（无障碍 performGlobalAction 不报错但没效果）。
                 // 只要这页“仍然认得出是 ICP 拦截层”，就允许再按一次；一旦弹窗消失就不会再按，
                 // 所以不会出现“弹窗关了还按第二下把安装退掉”。
-                val maxBacks = if (icpBlock) 2 else 1
+                val maxBacks = if (icpBlock) 3 else 2
                 val gapNeeded = if (complianceBacks == 0) 350L else 1200L
                 if (complianceBacks < maxBacks && now - complianceBackAt > gapNeeded) {
                     complianceBacks++
@@ -661,8 +663,17 @@ class UninstallService : AccessibilityService() {
         // 铁律（用户多次纠正）：只有确认是「未备案 / 境外应用」拦截层才按返回。
         // 「正在准备安装应用」这种加载页、以及任何还能勾选/继续的页面，一律不按——
         // 以前这里只要页面 1 秒没动就按，包大一点准备慢一点，直接被按成取消。
-        if (!hasInstallUi && (icpBlock || complianceHit) && !InstallCenter.closing &&
-            now - complianceBackAt > 1200 && complianceBacks < 1 &&
+        // 有些弹窗一句「备案」都不写，就是一层盖在安装页上的提示（只有「取消 / 知道了」，没有可点的安装按钮）。
+        // 这种只能靠返回关掉。判据：页面上找不到可用的安装按钮、也没有待勾选框、不是「正在安装」、静止 2.5 秒。
+        val hasEnabledInstallBtn = pickInstallBtn(root, all) != null
+        val hasCheckbox = findUnchecked(root) != null
+        val hasCancelish = all.contains("取消") || all.contains("知道了") || all.contains("确定") ||
+            all.contains("关闭") || all.contains("我已知晓")
+        val blockingLayer = !progressing && !hasEnabledInstallBtn && !hasCheckbox && hasCancelish &&
+            findConsentText(root) == null && quietFor > 1800 && now - pageStartAt > 1800
+
+        if (!InstallCenter.closing && (icpBlock || complianceHit || blockingLayer) &&
+            now - complianceBackAt > 1200 && complianceBacks < 3 &&
             now - continueAt > 8000 && quietFor > 1200
         ) {
             complianceBacks++
@@ -671,7 +682,12 @@ class UninstallService : AccessibilityService() {
             fastUntil = 0L
             observeUntil = now + 1500
             InstallCenter.log(
-                "卡住${(now - pageStartAt) / 1000}秒${if (progressing) "（它还说在检测）" else ""}，按第 $complianceBacks 次返回"
+                "挡住${(now - pageStartAt) / 1000}秒，按第 $complianceBacks 次返回" +
+                    when {
+                        icpBlock -> "（未备案层）"
+                        complianceHit -> "（合规校验层）"
+                        else -> "（只有取消/知道了的提示层）"
+                    }
             )
             backOut(1)
             main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1550)
