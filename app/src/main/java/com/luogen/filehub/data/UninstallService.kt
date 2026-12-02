@@ -108,6 +108,8 @@ class UninstallService : AccessibilityService() {
     }
     /** 上次点勾选的时间：点完等它刷新，1.2 秒内不再点，免得「勾上→又被点掉→再勾上」来回跳 */
     private var consentAt = 0L
+    /** 上一次点「继续安装」的时间：点完之后系统在装，8 秒内绝不允许任何返回 */
+    private var continueAt = 0L
     private var installDialogUp = false
     private var installGoneTicks = 0
 
@@ -617,20 +619,6 @@ class UninstallService : AccessibilityService() {
                 }
                 return
             }
-        } else if (!progressing && complianceBacks < 2 && now - installAt > 5000 &&
-            now - complianceBackAt > 1400 &&
-            !all.contains("继续安装") && !all.contains("仍要安装") && !all.contains("安装此应用")
-        ) {
-            // 兜底：页面上明明只有「知道了」，五秒一动不动，就是不认字也得按一次返回（用户实测这是唯一出路）
-            InstallCenter.log("卡住5秒，按第 ${complianceBacks + 1} 次返回")
-            complianceBacks++
-            complianceBackAt = now
-            fastUntil = now + 3200
-            backOut(1)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 80)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 220)
-            main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 420)
-            return
         }
 
         // ⓪-2 硬兜底：这一页三秒完全没动过（点了也没反应），就当它是拦路的弹窗，按一次返回。
@@ -643,17 +631,17 @@ class UninstallService : AccessibilityService() {
         // 关键：页面还在变（段数在跳）说明系统还在推进，这时候按返回就是替用户点取消。
         // 奥里昂商店那次就是：11段 → 25段 正在变，我们 5 秒一到照按，直接把它按成「取消安装」。
         val quietFor = if (lastSegAt > 0) now - lastSegAt else now - pageStartAt
-        // 用户实测：这一页只要挡住不动，1 秒多就该按返回；等 4~5 秒纯属干耗。
-        val idleEnough = now - pageStartAt > 1200
-        val busyTooLong = now - pageStartAt > 1500 && quietFor > 1200
         // 用户实测：有的包压根不弹备案，直接就是「勾选 + 继续安装」；这时候按返回=替他取消。
         // 所以只要页面上真的有安装操作，就交给下面的勾选/点按钮走，绝不按返回。
         val hasInstallUi = all.contains("继续安装") || all.contains("仍要安装") || all.contains("仍安装") ||
             all.contains("安装此应用") || all.contains("已了解") || all.contains("我已知晓") ||
             all.contains("确认安装") || all.contains("继续")
-        if (!hasInstallUi && !InstallCenter.closing && now - complianceBackAt > 1200 && complianceBacks < 1 &&
-            quietFor > 1100 &&
-            (busyTooLong || (!progressing && idleEnough))
+        // 铁律（用户多次纠正）：只有确认是「未备案 / 境外应用」拦截层才按返回。
+        // 「正在准备安装应用」这种加载页、以及任何还能勾选/继续的页面，一律不按——
+        // 以前这里只要页面 1 秒没动就按，包大一点准备慢一点，直接被按成取消。
+        if (!hasInstallUi && (icpBlock || complianceHit) && !InstallCenter.closing &&
+            now - complianceBackAt > 1200 && complianceBacks < 1 &&
+            now - continueAt > 8000 && quietFor > 1200
         ) {
             complianceBacks++
             complianceBackAt = now
@@ -771,6 +759,21 @@ class UninstallService : AccessibilityService() {
         // ⑤ 普通推进按钮
         val t = pickInstallBtn(root, all, strict)
         if (t == null) {
+            // 「继续安装」变灰 = 风险确认那一下没勾上（系统只认勾，不认提醒文字）。
+            // 这时候干等只会超时，必须回头把勾补上。
+            val looksInstallDead = all.contains("继续安装") || all.contains("仍要安装") ||
+                all.contains("已了解") || all.contains("未经") || all.contains("风险")
+            if (looksInstallDead && now - consentAt > 500 && installBoxClicks < 10) {
+                val box = findUnchecked(root) ?: findConsentText(root)
+                if (box != null) {
+                    consentAt = now
+                    installBoxClicks++
+                    clickNode(box)
+                    InstallCenter.log("「继续安装」是灰的，先补勾风险确认（第 $installBoxClicks 次）")
+                    main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 550)
+                    return
+                }
+            }
             val blockKey = blockWords.firstOrNull { all.contains(it) }
             if (blockKey != null && ++installStall >= 8) {
                 installStall = 0
@@ -789,6 +792,7 @@ class UninstallService : AccessibilityService() {
         // 点完「继续安装」先安静一会儿：系统这时候正在弹「输入应用名称」，
         // 我们再补点就等于是「风险没确认就硬装」，会直接被判取消
         observeUntil = now + 1000
+        if (lbl.contains("继续安装") || lbl.contains("仍要安装") || lbl.contains("确认安装")) continueAt = now
         clickNode(t)
         main.postDelayed({ try { tryInstall() } catch (_: Throwable) {} }, 1100)
     }

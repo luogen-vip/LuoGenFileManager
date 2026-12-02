@@ -198,6 +198,9 @@ object InstallCenter {
         stopPoll()
         stopTicker()
         clearProgress()
+        clearPending()
+        // 用户手动停下时把还赖在屏幕上的安装页也收掉，别留着让下一次点安装又撞上它
+        try { UninstallService.instance?.dismissLeftover() } catch (_: Throwable) {}
         if (reason != null) message = reason
     }
 
