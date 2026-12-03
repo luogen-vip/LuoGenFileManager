@@ -12,8 +12,8 @@ android {
         applicationId = "com.luogen.filehub"
         minSdk = 24
         targetSdk = 34
-        versionCode = 233
-        versionName = "2.8.92"
+        versionCode = 234
+        versionName = "2.8.93"
         ndk {
             // libarchive 只带这两个 ABI 的原生库，避免包体白胖
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")

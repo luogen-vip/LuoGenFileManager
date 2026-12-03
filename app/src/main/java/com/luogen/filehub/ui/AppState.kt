@@ -154,6 +154,15 @@ object AppState {
     // 压缩包列表滚到哪，按压缩包路径记住：从里面点开文件看完返回，还停在原位
     private val archiveScrollMemo = HashMap<String, Pair<Int, Int>>()
 
+    // 压缩包当前进到哪一层（前缀）：从里面点文件看完返回，还在原来那一层，而不是弹回压缩包根目录
+    private val archivePrefixMemo = HashMap<String, String>()
+
+    fun archivePrefix(path: String): String = archivePrefixMemo[path] ?: ""
+
+    fun setArchivePrefix(path: String, prefix: String) {
+        if (prefix.isEmpty()) archivePrefixMemo.remove(path) else archivePrefixMemo[path] = prefix
+    }
+
     fun archiveScroll(path: String): Pair<Int, Int>? = archiveScrollMemo[path]
 
     fun setArchiveScroll(path: String, index: Int, offset: Int) {
