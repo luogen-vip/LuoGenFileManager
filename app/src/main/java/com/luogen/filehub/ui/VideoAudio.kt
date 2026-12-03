@@ -9,11 +9,11 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -399,6 +399,7 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
     var seekDrag by remember { mutableStateOf<Float?>(null) }
     var pendingSeek by remember { mutableStateOf<Long?>(null) }
     var queueOpen by remember { mutableStateOf(false) }
+    var infoOpen by remember { mutableStateOf(false) }
 
     val hub = AudioHub
     // 播放队列才是真实音源：从任何地方“加入播放列表”后，这里马上能看到新歌
@@ -480,6 +481,9 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
             IconButton(onClick = { coverPicker.launch("image/*") }) {
                 Icon(Icons.Filled.AddPhotoAlternate, null, tint = TextDim)
             }
+            IconButton(onClick = { infoOpen = true }) {
+                Icon(Icons.Filled.Info, "音频信息", tint = TextDim)
+            }
             IconButton(onClick = {
                 swirl = !swirl
                 Prefs.setSwirl(currentPath, swirl)
@@ -553,31 +557,6 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
             Text(fmtTime(duration), color = TextDim, fontSize = 11.sp)
         }
 
-        // 真波形：解码一段 PCM 算包络画出来（解不出来就整块不显示，不留白条）
-        var peaks by remember(currentPath) { mutableStateOf<FloatArray?>(null) }
-        LaunchedEffect(currentPath) {
-            peaks = withContext(Dispatchers.IO) {
-                try {
-                    com.luogen.filehub.data.AudioPeaks.compute(ctx, File(currentPath), 160)
-                } catch (_: Throwable) { null }
-            }
-        }
-        peaks?.let { arr ->
-            Canvas(Modifier.fillMaxWidth().height(44.dp).padding(top = 8.dp)) {
-                val n = arr.size.coerceAtLeast(1)
-                val bw = size.width / n
-                val mid = size.height / 2f
-                for (i in 0 until n) {
-                    val hh = (arr[i] * size.height * 0.46f).coerceAtLeast(0.5f)
-                    drawRect(
-                        color = BrandBlue.copy(alpha = 0.8f),
-                        topLeft = androidx.compose.ui.geometry.Offset(i * bw, mid - hh),
-                        size = androidx.compose.ui.geometry.Size((bw - 0.8f).coerceAtLeast(0.8f), hh * 2f)
-                    )
-                }
-            }
-        }
-
         Spacer(Modifier.height(10.dp))
         // 五格等宽：循环、上一曲、播放、下一曲、列表，全部严格居中，左右对称
         Row(
@@ -640,6 +619,10 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
         )
     }
 
+    if (infoOpen) {
+        AudioInfoDialog(currentPath, onDismiss = { infoOpen = false })
+    }
+
     if (queueOpen) {
         PlayQueueDialog(
             queue = queuePaths,
@@ -670,6 +653,72 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
             confirmButton = { TextButton(onClick = { toast = null }) { Text("知道了") } }
         )
     }
+}
+
+/** 音频信息单独看：标签、时长、码率、采样率、声道、大小、路径 */
+@Composable
+private fun AudioInfoDialog(path: String, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var rows by remember(path) { mutableStateOf<List<Pair<String, String>>?>(null) }
+
+    LaunchedEffect(path) {
+        rows = withContext(Dispatchers.IO) {
+            val f = File(path)
+            val out = ArrayList<Pair<String, String>>()
+            out.add("文件名" to f.name)
+            out.add("格式" to extOf(f.name).uppercase())
+            out.add("大小" to f.length().toSizeText())
+            out.add("位置" to (f.parent ?: ""))
+            val mmr = android.media.MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(f.absolutePath)
+                fun meta(k: Int): String = try { mmr.extractMetadata(k) ?: "" } catch (_: Throwable) { "" }
+                meta(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION).toLongOrNull()?.let {
+                    if (it > 0) out.add("时长" to fmtTime(it))
+                }
+                meta(android.media.MediaMetadataRetriever.METADATA_KEY_BITRATE).toLongOrNull()?.let {
+                    if (it > 0) out.add("码率" to "${it / 1000} kbps")
+                }
+                meta(android.media.MediaMetadataRetriever.METADATA_KEY_SAMPLERATE).takeIf { it.isNotBlank() }
+                    ?.let { out.add("采样率" to "$it Hz") }
+                meta(android.media.MediaMetadataRetriever.METADATA_KEY_TITLE).takeIf { it.isNotBlank() }
+                    ?.let { out.add("标题" to it) }
+                meta(android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST).takeIf { it.isNotBlank() }
+                    ?.let { out.add("艺术家" to it) }
+                meta(android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM).takeIf { it.isNotBlank() }
+                    ?.let { out.add("专辑" to it) }
+                meta(android.media.MediaMetadataRetriever.METADATA_KEY_YEAR).takeIf { it.isNotBlank() }
+                    ?.let { out.add("年份" to it) }
+            } catch (_: Throwable) {
+            } finally {
+                try { mmr.release() } catch (_: Throwable) {}
+            }
+            out
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("音频信息") },
+        text = {
+            val r = rows
+            if (r == null) {
+                Text("正在读取…", color = TextDim, fontSize = 12.sp)
+            } else {
+                androidx.compose.foundation.layout.Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())
+                ) {
+                    r.forEach { (k, v) ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                            Text(k, color = TextDim, fontSize = 11.5.sp, modifier = Modifier.width(58.dp))
+                            Text(v, color = Color(0xFFE6E8EE), fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
+    )
 }
 
 @Composable

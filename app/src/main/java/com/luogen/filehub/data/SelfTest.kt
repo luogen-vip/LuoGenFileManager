@@ -210,14 +210,23 @@ object SelfTest {
     }
 
     // ---------------- 样本生成 ----------------
-    private val PNG: ByteArray = android.util.Base64.decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-        android.util.Base64.DEFAULT
-    )
-    private val JPG: ByteArray = android.util.Base64.decode(
-        "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwcJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPDs0NDL/wAALCAABAAEBAREA/8QAFAABAQAAAAAAAAAAAAAAAAAAAAv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AmwA/9k=",
-        android.util.Base64.DEFAULT
-    )
+    // 用 lazy：以前这两个常量在 SelfTest 对象初始化时就解码，
+    // 只要有一串 base64 少个补位符，整个对象初始化直接抛 ExceptionInInitializerError，
+    // 于是在任何检查开始之前就把 App 带崩了（正是之前"点自检就回桌面"的真正原因）。
+    private val PNG: ByteArray by lazy { decodeOrEmpty(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    ) }
+    private val JPG: ByteArray by lazy { decodeOrEmpty(
+        "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwcJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPDs0NDL/wAALCAABAAEBAREA/8QAFAABAQAAAAAAAAAAAAAAAAAAAAv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AmwA/9k=="
+    ) }
+
+    /** 解码失败就给空数组，绝不在初始化的路上抛异常 */
+    private fun decodeOrEmpty(s: String): ByteArray = try {
+        android.util.Base64.decode(s, android.util.Base64.DEFAULT)
+    } catch (_: Throwable) {
+        val pad = s.trimEnd('=')
+        try { android.util.Base64.decode(pad + "===", android.util.Base64.DEFAULT) } catch (_: Throwable) { ByteArray(0) }
+    }
 
     private fun be32(v: Int) = byteArrayOf((v ushr 24).toByte(), (v ushr 16).toByte(), (v ushr 8).toByte(), v.toByte())
     private fun le32(v: Int) = byteArrayOf(v.toByte(), (v ushr 8).toByte(), (v ushr 16).toByte(), (v ushr 24).toByte())
