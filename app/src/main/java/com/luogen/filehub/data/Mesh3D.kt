@@ -15,7 +15,7 @@ import kotlin.math.sqrt
  */
 object Mesh3D {
 
-    val EXT = setOf("obj", "stl", "glb", "gltf", "ply", "off", "3mf")
+    val EXT = setOf("obj", "stl", "glb", "gltf", "ply", "off", "3mf", "dae")
 
     fun supports(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in EXT
 
@@ -25,7 +25,9 @@ object Mesh3D {
         val positions: FloatArray,
         val normals: FloatArray,
         val indices: IntArray,
-        val note: String
+        val note: String,
+        /** 每个顶点一个 RGB（0~1），没有就是 null，渲染时用默认蓝灰 */
+        val colors: FloatArray? = null
     ) {
         val triangleCount: Int get() = indices.size / 3
     }
@@ -43,6 +45,7 @@ object Mesh3D {
                 "gltf" -> loadGltf(f)
                 "off" -> loadOff(f)
                 "3mf" -> load3mf(f)
+                "dae" -> loadDae(f)
                 else -> throw ModelError("不认识扩展名 .$ext。")
             }
         } catch (e: ModelError) {
@@ -96,7 +99,7 @@ object Mesh3D {
     }
 
     // ---------------- 通用组装 ----------------
-    private fun build(verts: List<Float>, tris: List<Int>, note: String): Mesh {
+    private fun build(verts: List<Float>, tris: List<Int>, note: String, colors: List<Float>? = null): Mesh {
         if (tris.size < 3) throw ModelError("没有读到三角面（面数据为空）。")
         val pos = verts.toFloatArray()
         if (pos.size < 9) throw ModelError("顶点太少，不构成模型。")
@@ -129,12 +132,15 @@ object Mesh3D {
                 nrm[k * 3 + 1] = 1f
             }
         }
-        return Mesh(pos, nrm, idx, note)
+        val col = if (colors != null && colors.size >= n * 3) colors.toFloatArray().copyOf(n * 3) else null
+        return Mesh(pos, nrm, idx, note, col)
     }
 
     // ---------------- OBJ ----------------
     private fun loadObj(f: File): Mesh {
         val verts = ArrayList<Float>()
+        val cols = ArrayList<Float>()
+        var hasColor = false
         val tris = ArrayList<Int>()
         var faces = 0
         f.bufferedReader().useLines { lines ->
@@ -148,6 +154,13 @@ object Mesh3D {
                             verts.add(p[1].toFloatOrNull() ?: 0f)
                             verts.add(p[2].toFloatOrNull() ?: 0f)
                             verts.add(p[3].toFloatOrNull() ?: 0f)
+                            // 有些 OBJ 把颜色写在同一行：v x y z r g b
+                            if (p.size >= 7) {
+                                cols.add(p[4].toFloatOrNull() ?: 1f)
+                                cols.add(p[5].toFloatOrNull() ?: 1f)
+                                cols.add(p[6].toFloatOrNull() ?: 1f)
+                                hasColor = true
+                            }
                         }
                     }
                     line.startsWith("f ") -> {
@@ -169,7 +182,7 @@ object Mesh3D {
         }
         if (verts.isEmpty()) throw ModelError("OBJ 里没有 v 顶点行。")
         if (faces == 0) throw ModelError("OBJ 里有 ${verts.size / 3} 个顶点，但一行 f 面都没有（可能只有点云或线）。")
-        return build(verts, tris, "OBJ 文本模型")
+        return build(verts, tris, "OBJ 文本模型", if (hasColor) cols else null)
     }
 
     // ---------------- STL ----------------
@@ -216,6 +229,16 @@ object Mesh3D {
     }
 
     // ---------------- PLY ----------------
+    private class PlyProp(val name: String, val type: String, val isList: Boolean = false, val countType: String = "", val itemType: String = "")
+
+    private fun plySize(t: String): Int = when (t) {
+        "char", "uchar", "int8", "uint8" -> 1
+        "short", "ushort", "int16", "uint16" -> 2
+        "int", "uint", "float", "int32", "uint32", "float32" -> 4
+        "double", "float64" -> 8
+        else -> 4
+    }
+
     private fun loadPly(f: File): Mesh {
         val raf = RandomAccessFile(f, "r")
         try {
@@ -234,20 +257,62 @@ object Mesh3D {
             if (!header.startsWith("ply")) throw ModelError("文件开头不是 ply。")
             val format = Regex("format\\s+(\\S+)").find(header)?.groupValues?.get(1)
                 ?: throw ModelError("PLY 头部里没有 format 行。")
-            val vertexCount = Regex("element\\s+vertex\\s+(\\d+)").find(header)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-            val faceCount = Regex("element\\s+face\\s+(\\d+)").find(header)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+
+            // 逐个 element 收集属性（顺序要紧，二进制按它算偏移）
+            var vertexCount = 0
+            var faceCount = 0
+            val vProps = ArrayList<PlyProp>()
+            var fProps = ArrayList<PlyProp>()
+            var cur = ""
+            for (raw in header.lineSequence()) {
+                val l = raw.trim()
+                when {
+                    l.startsWith("element ") -> {
+                        val p = l.split(Regex("\\s+"))
+                        cur = p.getOrNull(1) ?: ""
+                        val n = p.getOrNull(2)?.toIntOrNull() ?: 0
+                        if (cur == "vertex") vertexCount = n
+                        if (cur == "face") { faceCount = n; fProps = ArrayList() }
+                    }
+                    l.startsWith("property list ") && cur == "face" -> {
+                        val p = l.split(Regex("\\s+"))
+                        fProps.add(PlyProp("vertex_indices", "list", true, p.getOrNull(2) ?: "uchar", p.getOrNull(3) ?: "int"))
+                    }
+                    l.startsWith("property ") && cur == "vertex" -> {
+                        val p = l.split(Regex("\\s+"))
+                        if (p.size >= 3) vProps.add(PlyProp(p[2], p[1]))
+                    }
+                }
+            }
             if (vertexCount <= 0) throw ModelError("PLY 里没有顶点元素。")
+
+            val iX = vProps.indexOfFirst { it.name == "x" }
+            val iY = vProps.indexOfFirst { it.name == "y" }
+            val iZ = vProps.indexOfFirst { it.name == "z" }
+            if (iX < 0 || iY < 0 || iZ < 0) throw ModelError("PLY 顶点里没有 x/y/z 属性。")
+            val iR = vProps.indexOfFirst { it.name == "red" || it.name == "r" }
+            val iG = vProps.indexOfFirst { it.name == "green" || it.name == "g" }
+            val iB = vProps.indexOfFirst { it.name == "blue" || it.name == "b" }
+            val hasColor = iR >= 0 && iG >= 0 && iB >= 0
+
             val verts = ArrayList<Float>(vertexCount * 3)
+            val cols = if (hasColor) ArrayList<Float>(vertexCount * 3) else null
             val tris = ArrayList<Int>()
+
             if (format.contains("ascii")) {
                 raf.seek(bodyStart)
                 repeat(vertexCount) {
                     val l = raf.readLine() ?: throw ModelError("PLY 文本读到一半就没了。")
                     val p = l.trim().split(Regex("\\s+"))
-                    if (p.size >= 3) {
-                        verts.add(p[0].toFloatOrNull() ?: 0f)
-                        verts.add(p[1].toFloatOrNull() ?: 0f)
-                        verts.add(p[2].toFloatOrNull() ?: 0f)
+                    verts.add(p.getOrNull(iX)?.toFloatOrNull() ?: 0f)
+                    verts.add(p.getOrNull(iY)?.toFloatOrNull() ?: 0f)
+                    verts.add(p.getOrNull(iZ)?.toFloatOrNull() ?: 0f)
+                    if (cols != null) {
+                        fun cv(i: Int): Float {
+                            val v = p.getOrNull(i)?.toFloatOrNull() ?: 1f
+                            return if (v > 1.5f) v / 255f else v
+                        }
+                        cols.add(cv(iR)); cols.add(cv(iG)); cols.add(cv(iB))
                     }
                 }
                 repeat(faceCount) {
@@ -265,34 +330,139 @@ object Mesh3D {
                 val bytes = ByteArray((f.length() - bodyStart).toInt().coerceAtLeast(0))
                 raf.seek(bodyStart)
                 raf.readFully(bytes)
-                val vp = (bytes.size - faceCount * 13) / vertexCount
-                if (vp < 12) throw ModelError("PLY 二进制顶点步长算不出来（$vp 字节）。")
-                var p = 0
-                repeat(vertexCount) {
-                    verts.add(leFloat(bytes, p))
-                    verts.add(leFloat(bytes, p + 4))
-                    verts.add(leFloat(bytes, p + 8))
-                    p += vp
+                val offsets = IntArray(vProps.size)
+                var acc = 0
+                for (i in vProps.indices) { offsets[i] = acc; acc += plySize(vProps[i].type) }
+                val stride = acc
+                if (stride <= 0) throw ModelError("PLY 顶点结构算不出来。")
+                if (vertexCount.toLong() * stride > bytes.size) throw ModelError("PLY 顶点数据不够（文件被截断？）。")
+                fun rd(at: Int, t: String): Float = when (t) {
+                    "float", "float32" -> leFloat(bytes, at)
+                    "double", "float64" -> java.lang.Double.longBitsToDouble(leLong(bytes, at)).toFloat()
+                    "char", "int8" -> bytes[at].toFloat()
+                    "uchar", "uint8" -> (bytes[at].toInt() and 0xFF).toFloat()
+                    "short", "int16" -> (((bytes[at].toInt() and 0xFF) or (bytes[at + 1].toInt() shl 8)).toShort()).toFloat()
+                    "ushort", "uint16" -> ((bytes[at].toInt() and 0xFF) or ((bytes[at + 1].toInt() and 0xFF) shl 8)).toFloat()
+                    "int", "uint", "int32", "uint32" -> leInt(bytes, at).toFloat()
+                    else -> 0f
                 }
-                var q = vertexCount * vp
+                for (i in 0 until vertexCount) {
+                    val base = i * stride
+                    verts.add(rd(base + offsets[iX], vProps[iX].type))
+                    verts.add(rd(base + offsets[iY], vProps[iY].type))
+                    verts.add(rd(base + offsets[iZ], vProps[iZ].type))
+                    if (cols != null) {
+                        fun cv(idx: Int): Float {
+                            val raw = rd(base + offsets[idx], vProps[idx].type)
+                            return if (raw > 1.5f) raw / 255f else raw
+                        }
+                        cols.add(cv(iR)); cols.add(cv(iG)); cols.add(cv(iB))
+                    }
+                }
+                var q = vertexCount * stride
+                val cntSize = plySize(fProps.firstOrNull()?.countType ?: "uchar")
+                val itemSize = plySize(fProps.firstOrNull()?.itemType ?: "int")
+                val itemType = fProps.firstOrNull()?.itemType ?: "int"
                 repeat(faceCount) {
-                    if (q + 13 > bytes.size) return@repeat
-                    val n = bytes[q].toInt() and 0xFF
-                    q += 1
-                    val ids = ArrayList<Int>()
+                    if (q + cntSize > bytes.size) return@repeat
+                    val n = when (cntSize) {
+                        1 -> bytes[q].toInt() and 0xFF
+                        2 -> (bytes[q].toInt() and 0xFF) or ((bytes[q + 1].toInt() and 0xFF) shl 8)
+                        else -> leInt(bytes, q)
+                    }
+                    q += cntSize
+                    val ids = ArrayList<Int>(n)
                     for (k in 0 until n) {
-                        if (q + 4 > bytes.size) break
-                        ids.add(leInt(bytes, q)); q += 4
+                        if (q + itemSize > bytes.size) break
+                        ids.add(
+                            when (itemType) {
+                                "uchar", "uint8" -> bytes[q].toInt() and 0xFF
+                                "ushort", "uint16" -> (bytes[q].toInt() and 0xFF) or ((bytes[q + 1].toInt() and 0xFF) shl 8)
+                                else -> leInt(bytes, q)
+                            }
+                        )
+                        q += itemSize
                     }
                     for (k in 1 until ids.size - 1) {
                         tris.add(ids[0]); tris.add(ids[k]); tris.add(ids[k + 1])
                     }
                 }
             }
-            return build(verts, tris, "PLY 模型 · $vertexCount 顶点")
+            return build(verts, tris, "PLY 模型 · $vertexCount 顶点", cols)
         } finally {
             try { raf.close() } catch (_: Throwable) {}
         }
+    }
+
+    // ---------------- DAE (Collada) ----------------
+    /** Collada：文本 XML，<source> 存顶点数组，<triangles> 存索引。 */
+    private fun loadDae(f: File): Mesh {
+        val xml = try { f.readText() } catch (e: Throwable) { throw ModelError("读不了这个 DAE：${e.message}") }
+        if (!xml.contains("<COLLADA")) throw ModelError("不是 Collada 文件（缺少 <COLLADA>）。")
+        // 收集所有 source：id -> (数组, 起始偏移, 步长)
+        val sources = HashMap<String, Triple<FloatArray, Int, Int>>()
+        val srcRe = Regex("(?s)<source\\s+id=\"([^\"]+)\"[^>]*>(.*?)</source>")
+        for (m in srcRe.findAll(xml)) {
+            val id = m.groupValues[1]
+            val body = m.groupValues[2]
+            val fa = Regex("(?s)<float_array[^>]*>(.*?)</float_array>").find(body)?.groupValues?.get(1) ?: continue
+            val nums = fa.trim().split(Regex("\\s+")).mapNotNull { it.toFloatOrNull() }.toFloatArray()
+            if (nums.isEmpty()) continue
+            val acc = Regex("(?s)<accessor[^>]*>").find(body)?.value ?: ""
+            val stride = Regex("stride=\"(\\d+)\"").find(acc)?.groupValues?.get(1)?.toIntOrNull() ?: 3
+            val offset = Regex("offset=\"(\\d+)\"").find(acc)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            sources[id] = Triple(nums, offset, stride)
+        }
+        if (sources.isEmpty()) throw ModelError("DAE 里没有 float_array（可能只存了动画/材质）。")
+        val positions = ArrayList<Float>()
+        val allTris = ArrayList<Int>()
+        val colors = ArrayList<Float>()
+        var hasColor = false
+        var blocks = 0
+        val triRe = Regex("(?s)<(triangles|polylist|polygons)[^>]*>(.*?)</\\1>")
+        for (tri in triRe.findAll(xml)) {
+            val body = tri.groupValues[2]
+            val inputs = Regex("<input[^>]*>").findAll(body).mapNotNull { m ->
+                val v = m.value
+                val sem = Regex("semantic=\"([^\"]+)\"").find(v)?.groupValues?.get(1) ?: return@mapNotNull null
+                val src = Regex("source=\"#([^\"]+)\"").find(v)?.groupValues?.get(1) ?: return@mapNotNull null
+                val off = Regex("offset=\"(\\d+)\"").find(v)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                Triple(sem, src, off)
+            }.toList()
+            val vIn = inputs.firstOrNull { it.first == "VERTEX" } ?: continue
+            val cIn = inputs.firstOrNull { it.first == "COLOR" }
+            val vSrc = sources[vIn.second] ?: continue
+            val cSrc = cIn?.let { sources[it.second] }
+            val stride = (inputs.maxOfOrNull { it.third } ?: 0) + 1
+            val pText = Regex("(?s)<p>(.*?)</p>").find(body)?.groupValues?.get(1) ?: continue
+            val idx = pText.trim().split(Regex("\\s+")).mapNotNull { it.toIntOrNull() }
+            if (idx.size < stride * 3) continue
+            val vcount = vSrc.first.size / vSrc.third
+            val base = positions.size / 3
+            for (v in 0 until vcount) {
+                val at = vSrc.second + v * vSrc.third
+                if (at + 2 >= vSrc.first.size) break
+                positions.add(vSrc.first[at]); positions.add(vSrc.first[at + 1]); positions.add(vSrc.first[at + 2])
+                if (cSrc != null) {
+                    val ca = cSrc.second + v * cSrc.third
+                    colors.add(if (ca < cSrc.first.size) cSrc.first[ca] else 1f)
+                    colors.add(if (ca + 1 < cSrc.first.size) cSrc.first[ca + 1] else 1f)
+                    colors.add(if (ca + 2 < cSrc.first.size) cSrc.first[ca + 2] else 1f)
+                    hasColor = true
+                }
+            }
+            var k = 0
+            while (k + stride * 3 - 1 < idx.size) {
+                val a = idx[k + vIn.third]
+                val b = idx[k + stride + vIn.third]
+                val c = idx[k + stride * 2 + vIn.third]
+                allTris.add(base + a); allTris.add(base + b); allTris.add(base + c)
+                k += stride * 3
+            }
+            blocks++
+        }
+        if (positions.isEmpty()) throw ModelError("DAE 里没解出三角面（可能只有 <polylist> 之外的图元，或顶点在外部文件里）。")
+        return build(positions, allTris, "Collada 模型 · $blocks 个网格块", if (hasColor) colors else null)
     }
 
     // ---------------- OFF ----------------
@@ -519,6 +689,10 @@ object Mesh3D {
                     }
                 } catch (_: Throwable) {}
             }
+            if (a.optBoolean("normalized", false) && compType != 5126) {
+                val maxV = when (compType) { 5120 -> 127f; 5121 -> 255f; 5122 -> 32767f; 5123 -> 65535f; else -> 0f }
+                if (maxV > 0f) for (i in out.indices) out[i] = out[i] / maxV
+            }
             return out
         }
 
@@ -546,6 +720,8 @@ object Mesh3D {
 
         val positions = ArrayList<Float>()
         val tris = ArrayList<Int>()
+        val colors = ArrayList<Float>()
+        var anyColor = false
         var meshPrimCount = 0
         var missingPosition = 0
 
@@ -608,6 +784,17 @@ object Mesh3D {
                 val pos = readFloats(posIdx) ?: continue
                 if (pos.size < 9) continue
                 val base = positions.size / 3
+                val vcount = pos.size / 3
+                // 顶点色 COLOR_0，或材质 baseColorFactor
+                val colAcc = if (attrs.has("COLOR_0")) readFloats(attrs.optInt("COLOR_0", -1)) else null
+                val matIdx = prim.optInt("material", -1)
+                val baseColor = root.optJSONArray("materials")?.optJSONObject(matIdx)
+                    ?.optJSONObject("pbrMetallicRoughness")?.optJSONArray("baseColorFactor")
+                val mr = if (baseColor != null && baseColor.length() >= 3)
+                    floatArrayOf(baseColor.optDouble(0, 1.0).toFloat(), baseColor.optDouble(1, 1.0).toFloat(), baseColor.optDouble(2, 1.0).toFloat())
+                else null
+                if (colAcc != null && colAcc.size >= vcount * 3) anyColor = true
+                if (mr != null) anyColor = true
                 var i = 0
                 while (i + 2 < pos.size) {
                     val x = pos[i]; val y = pos[i + 1]; val z = pos[i + 2]
@@ -616,7 +803,15 @@ object Mesh3D {
                     positions.add(world[2] * x + world[6] * y + world[10] * z + world[14])
                     i += 3
                 }
-                val vcount = pos.size / 3
+                for (v in 0 until vcount) {
+                    when {
+                        colAcc != null && colAcc.size >= (v + 1) * 3 -> {
+                            colors.add(colAcc[v * 3]); colors.add(colAcc[v * 3 + 1]); colors.add(colAcc[v * 3 + 2])
+                        }
+                        mr != null -> { colors.add(mr[0]); colors.add(mr[1]); colors.add(mr[2]) }
+                        else -> { colors.add(0.62f); colors.add(0.74f); colors.add(0.92f) }
+                    }
+                }
                 val mode = prim.optInt("mode", 4)
                 val idx = if (prim.has("indices")) readInts(prim.optInt("indices", -1)) else null
                 val seq = idx ?: IntArray(vcount) { it }
@@ -704,7 +899,7 @@ object Mesh3D {
             throw ModelError(why.toString())
         }
         if (tris.isEmpty()) throw ModelError("顶点有 ${positions.size / 3} 个，但三角面为 0（可能只有点或线）。")
-        return build(positions, tris, "$note · ${tris.size / 3} 个三角面")
+        return build(positions, tris, "$note · ${tris.size / 3} 个三角面", if (anyColor) colors else null)
     }
 
     // ---------------- 小工具 ----------------
@@ -713,4 +908,7 @@ object Mesh3D {
             ((b[o + 2].toInt() and 0xFF) shl 16) or ((b[o + 3].toInt() and 0xFF) shl 24)
 
     private fun leFloat(b: ByteArray, o: Int): Float = Float.fromBits(leInt(b, o))
+
+    private fun leLong(b: ByteArray, o: Int): Long =
+        (leInt(b, o).toLong() and 0xFFFFFFFFL) or (leInt(b, o + 4).toLong() shl 32)
 }

@@ -786,6 +786,11 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         nav.push(Screen.WebView(cardPage))
         return
     }
+    // 3D 模型：可旋转缩放查看（必须排在结构说明前面，否则 dae/3mf 会被结构页截走）
+    if (com.luogen.filehub.data.Mesh3D.supports(item.name)) {
+        nav.push(Screen.Model3D(item.path))
+        return
+    }
     // MIDI / Tracker 模块 / FON 点阵字体：给一页结构说明，能看懂里面有什么
     if (com.luogen.filehub.data.BinaryInfo.supports(item.name)) {
         val page = try { com.luogen.filehub.data.BinaryInfo.page(ctx, file) } catch (_: Throwable) { null }
@@ -793,11 +798,6 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             nav.push(Screen.WebView(page))
             return
         }
-    }
-    // 3D 模型：可旋转缩放查看
-    if (com.luogen.filehub.data.Mesh3D.supports(item.name)) {
-        nav.push(Screen.Model3D(item.path))
-        return
     }
     // Windows 动态光标 .ani：抽出每一帧，按多图浏览
     if (com.luogen.filehub.data.AniCursor.supports(item.name)) {
