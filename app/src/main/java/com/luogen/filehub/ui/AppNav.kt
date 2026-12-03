@@ -80,6 +80,7 @@ private fun ScreenBody(ctx: Context, nav: NavStack, repo: FileRepo, s: Screen) {
         is Screen.CodeView -> CodeViewerScreen(nav, s.path)
         is Screen.SvgView -> SvgViewerScreen(nav, s.path)
         is Screen.Model3D -> Model3DViewerScreen(nav, s.path)
+        is Screen.Bytecode -> BytecodeScreen(ctx, nav, s.path)
         is Screen.Score -> ScoreViewerScreen(nav, s.path)
         is Screen.SelfTest -> SelfTestScreen(nav)
         is Screen.GlobalSearch -> GlobalSearchScreen(ctx, nav, repo, s.query)

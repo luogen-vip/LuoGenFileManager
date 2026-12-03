@@ -149,36 +149,46 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     // 压缩包里其实是扁平路径；这里按当前前缀折叠成“一层”：子目录只出现一行，可以点进去
     class Row(val entry: ArchiveEntry?, val name: String, val isDir: Boolean, val fullPath: String)
 
-    val shown = remember(entries, filter, prefix) {
+    /** 某一层的行（纯函数，给自愈逻辑复用；不掺搜索过滤） */
+    fun rowsAt(pfx: String): List<Row> {
         val out = ArrayList<Row>()
         val seenDir = HashSet<String>()
+        val pre = if (pfx.isEmpty() || pfx.endsWith("/")) pfx else "$pfx/"
         for (e in entries) {
-            if (prefix.isNotEmpty() && !e.name.startsWith(prefix, ignoreCase = true)) continue
-            val rest = if (prefix.isEmpty()) e.name else e.name.substring(prefix.length)
+            if (e.name == pre) continue                       // 目录条目本身不算子项
+            if (pre.isNotEmpty() && !e.name.startsWith(pre, ignoreCase = true)) continue
+            val rest = e.name.substring(pre.length).trimStart('/')
             if (rest.isEmpty()) continue
             val slash = rest.indexOf('/')
             if (slash >= 0) {
                 val d = rest.substring(0, slash + 1)
                 // 完整路径不靠拼接，直接用真实条目名的前一段：保证和 entries 里的名字逐字一致
-                val full = e.name.substring(0, prefix.length + slash + 1)
+                val full = e.name.substring(0, pre.length + slash + 1)
                 if (d != "/" && seenDir.add(d)) out.add(Row(null, d, true, full))
             } else {
-                out.add(Row(e, rest, e.isDir, prefix + rest))
+                out.add(Row(e, rest, e.isDir, pre + rest))
             }
         }
-        if (filter.isBlank()) out else out.filter { it.name.contains(filter, true) }
+        return out
+    }
+
+    val shown = remember(entries, filter, prefix) {
+        val r = rowsAt(prefix)
+        if (filter.isBlank()) r else r.filter { it.name.contains(filter, true) }
     }
 
     // 兜底自愈：万一记住的层级和这个压缩包的实际路径对不上（大小写、旧记录、嵌套包），
     // 就自动往上一层层退，退到有内容的那层；一层都对不上就回根目录。绝不留一整页空白。
     LaunchedEffect(entries, prefix) {
         if (entries.isEmpty() || prefix.isEmpty()) return@LaunchedEffect
-        if (entries.any { it.name.startsWith(prefix, ignoreCase = true) }) return@LaunchedEffect
+        if (rowsAt(prefix).isNotEmpty()) return@LaunchedEffect
+        // 用「这一层能不能列出东西」判断，而不是只比名字前缀：
+        // 名字前缀能对上但列不出内容（只剩一个同名目录条目）时，也继续往上退
         var seg = prefix.trimEnd('/')
         while (seg.isNotEmpty()) {
             seg = seg.substringBeforeLast('/', "")
             val probe = if (seg.isEmpty()) "" else "$seg/"
-            if (probe.isEmpty() || entries.any { it.name.startsWith(probe, ignoreCase = true) }) {
+            if (rowsAt(probe).isNotEmpty() || probe.isEmpty()) {
                 prefix = probe
                 return@LaunchedEffect
             }
@@ -518,10 +528,15 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                                     else "这一层没有内容：${prefix.trimEnd('/')}",
                                     color = TextDim, fontSize = 12.5.sp, lineHeight = 18.sp
                                 )
-                                if (prefix.isNotEmpty()) {
-                                    Spacer(Modifier.height(8.dp))
-                                    androidx.compose.material3.TextButton(onClick = { prefix = "" }) {
-                                        Text("回到压缩包根目录", color = BrandBlue, fontSize = 12.5.sp)
+                                Spacer(Modifier.height(8.dp))
+                                Row {
+                                    if (prefix.isNotEmpty()) {
+                                        androidx.compose.material3.TextButton(onClick = { prefix = "" }) {
+                                            Text("回到压缩包根目录", color = BrandBlue, fontSize = 12.5.sp)
+                                        }
+                                    }
+                                    androidx.compose.material3.TextButton(onClick = { pwdTick++ }) {
+                                        Text("重新读一遍", color = BrandBlue, fontSize = 12.5.sp)
                                     }
                                 }
                             }
