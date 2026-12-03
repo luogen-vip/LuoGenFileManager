@@ -376,7 +376,7 @@ object CodeLang {
             emptySet()
         ),
         Lang(
-            "JSON", setOf("json", "jsonc", "json5", "geojson", "topojson", "har", "jsonl", "ndjson", "avsc"),
+            "JSON", setOf("json", "jsonc", "json5", "geojson", "topojson", "har", "jsonl", "ndjson", "avsc", "webmanifest"),
             listOf("//"),
             "/*" to "*/",
             kw("true false null"),
@@ -397,7 +397,7 @@ object CodeLang {
             emptySet()
         ),
         Lang(
-            "INI / 配置", setOf("ini", "cfg", "conf", "properties", "env", "editorconfig", "gitconfig", "npmrc", "yarnrc"),
+            "INI / 配置", setOf("ini", "cfg", "conf", "properties", "env", "editorconfig", "gitconfig", "npmrc", "yarnrc", "htaccess", "browserslistrc", "babelrc"),
             listOf(";", "#"),
             null,
             emptySet(),

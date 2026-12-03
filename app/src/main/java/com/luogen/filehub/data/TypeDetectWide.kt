@@ -183,7 +183,18 @@ object TypeDetectWide {
         "mhtml" to "网页归档 · MHTML", "mht" to "网页归档 · MHT", "webarchive" to "Safari 网页归档",
         "har" to "HTTP 抓包归档", "warc" to "网页归档 · WARC", "atom" to "Atom 订阅",
         "rss" to "RSS 订阅", "opml" to "订阅清单 · OPML", "webloc" to "网址快捷方式",
-        "url" to "网址快捷方式"
+        "url" to "网址快捷方式",
+        // 浏览器 / 前端资源
+        "css" to "样式表 · CSS", "scss" to "样式表 · SCSS", "sass" to "样式表 · Sass",
+        "less" to "样式表 · LESS", "styl" to "样式表 · Stylus",
+        "js" to "脚本 · JavaScript", "mjs" to "模块脚本 · JavaScript", "cjs" to "CommonJS 脚本",
+        "jsx" to "组件 · JSX", "ts" to "脚本 · TypeScript", "tsx" to "组件 · TSX",
+        "json" to "数据 · JSON", "jsonc" to "数据 · JSON with Comments", "json5" to "数据 · JSON5",
+        "yaml" to "配置 · YAML", "yml" to "配置 · YAML",
+        "ico" to "图标 · ICO", "cur" to "光标 · CUR", "icns" to "图标 · ICNS",
+        "webmanifest" to "网页应用清单 · Web App Manifest", "htaccess" to "服务器配置 · .htaccess",
+        "browserslistrc" to "浏览器兼容清单", "babelrc" to "Babel 配置",
+        "robots" to "爬虫规则 · robots.txt", "sitemap" to "站点地图 · Sitemap"
     )
 
     fun labelOf(ext: String): String? = LABELS[ext.lowercase()]
