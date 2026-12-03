@@ -154,16 +154,22 @@ class UninstallService : AccessibilityService() {
      * 直接读当前窗口的文字，认得出来就点「确定」，顺手返回 false/true 告诉调用方。
      */
     fun tryDismissParseError(): Boolean {
+        if (InstallCenter.closing || InstallCenter.tidy) return false
         val root = rootInActiveWindow ?: return false
+        // 关键：绝不看我们自己 APP 的界面（结果列表里就写着「安装包解析失败」，以前会误判）
+        val rp = root.packageName?.toString() ?: return false
+        if (rp == packageName) return false
         val texts = ArrayList<String>()
         walk(root) { n -> labelOf(n)?.let { if (it.isNotBlank()) texts.add(it) } }
         if (texts.isEmpty()) return false
         val all = texts.joinToString(" ")
+        val lowAll = all.lowercase()
         val looksParseBad =
-            (all.contains("解析") && (all.contains("错误") || all.contains("问题") || all.contains("失败"))) ||
-                all.contains("安装包已损坏") || all.contains("安装包损坏") ||
-                all.contains("安装文件损坏") || all.contains("不是有效的安装包") ||
-                all.lowercase().contains("problem parsing")
+            all.contains("解析包") || all.contains("解析软件包") || all.contains("解析安装包") ||
+                all.contains("解析错误") || all.contains("安装包已损坏") || all.contains("安装包损坏") ||
+                all.contains("安装文件损坏") || all.contains("不是有效的安装包") || all.contains("无效的安装包") ||
+                lowAll.contains("problem parsing") || lowAll.contains("parse error") ||
+                (all.contains("解析") && all.contains("错误"))
         if (!looksParseBad) return false
         var t: AccessibilityNodeInfo? = null
         walk(root) { n ->
@@ -501,7 +507,7 @@ class UninstallService : AccessibilityService() {
         if (InstallCenter.autoRunning && !InstallCenter.closing && !InstallCenter.tidy) {
             // 坏包（解析错误）对话框最优先：点掉它，直接换下一个
             try {
-                if (tryDismissParseError()) {
+                if (InstallCenter.currentLabel.isNotBlank() && tryDismissParseError()) {
                     InstallCenter.noteParseError()
                     return
                 }
