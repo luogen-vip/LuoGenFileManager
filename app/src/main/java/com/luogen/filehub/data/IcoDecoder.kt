@@ -53,6 +53,36 @@ object IcoDecoder {
         }
     }
 
+    /** 解一整段 ICO/CUR 文件字节（ANI 的每一帧就是这样一段） */
+    fun decodeBytes(data: ByteArray): Bitmap? {
+        return try {
+            if (data.size < 6) return null
+            fun u16(o: Int) = (data[o].toInt() and 0xFF) or ((data[o + 1].toInt() and 0xFF) shl 8)
+            fun i32(o: Int) = (data[o].toInt() and 0xFF) or ((data[o + 1].toInt() and 0xFF) shl 8) or
+                ((data[o + 2].toInt() and 0xFF) shl 16) or ((data[o + 3].toInt() and 0xFF) shl 24)
+            val count = u16(4)
+            if (u16(0) != 0 || count <= 0 || count > 64) return null
+            var bestOff = -1
+            var bestLen = 0
+            var bestSize = -1
+            for (i in 0 until count) {
+                val e = 6 + i * 16
+                if (e + 16 > data.size) break
+                val w = (data[e].toInt() and 0xFF).let { if (it == 0) 256 else it }
+                val h = (data[e + 1].toInt() and 0xFF).let { if (it == 0) 256 else it }
+                val len = i32(e + 8)
+                val off = i32(e + 12)
+                if (len > 0 && off >= 0 && off + len <= data.size && w * h > bestSize) {
+                    bestSize = w * h; bestOff = off; bestLen = len
+                }
+            }
+            if (bestOff < 0) return null
+            decodeEntry(data.copyOfRange(bestOff, bestOff + bestLen))
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun decodeEntry(bytes: ByteArray): Bitmap? {
         // 内嵌 PNG
         if (bytes.size > 8 && (bytes[0].toInt() and 0xFF) == 0x89 && bytes[1].toInt() == 0x50) {

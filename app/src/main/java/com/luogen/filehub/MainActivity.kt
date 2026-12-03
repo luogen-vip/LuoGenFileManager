@@ -643,6 +643,14 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             }
         }
     }
+    // Windows 动态光标 .ani：抽出每一帧，按多图浏览
+    if (com.luogen.filehub.data.AniCursor.supports(item.name)) {
+        val frames = try { com.luogen.filehub.data.AniCursor.framesToCache(ctx, file) } catch (_: Throwable) { emptyList() }
+        if (frames.isNotEmpty()) {
+            nav.push(Screen.ImageView(frames, 0, "dir"))
+            return
+        }
+    }
     // 系统图库不认的老式/专业位图（QOI / TGA / PNM / farbfeld / WBMP / XBM / PCX / DDS）
     if (com.luogen.filehub.data.ImageDecodeExtra.supports(item.name)) {
         val cached = try { com.luogen.filehub.data.ImageDecodeExtra.decodeToCache(ctx, file) } catch (_: Throwable) { null }
