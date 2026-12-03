@@ -9,6 +9,14 @@ import java.io.File
  */
 object FileIntro {
 
+    private fun magicLabel(magic: String?): String? = when (magic) {
+        null -> null
+        "dex" -> "dex（Android 程序字节码）"
+        "zip" -> "zip（压缩包 / Office / APK 容器）"
+        "txt" -> "txt（纯文本）"
+        else -> magic
+    }
+
     fun page(ctx: Context, f: File): File {
         val head = try { f.inputStream().use { ins -> ByteArray(512).let { b -> val n = ins.read(b); if (n > 0) b.copyOf(n) else ByteArray(0) } } } catch (_: Throwable) { ByteArray(0) }
         val magic = try { TypeDetect.detectByMagic(f) } catch (_: Throwable) { null }
@@ -25,11 +33,16 @@ object FileIntro {
         sb.append("<h3>").append(DocHtml.esc(f.name)).append("</h3>")
         sb.append("<p><b>文件大小：</b>").append(f.length()).append(" 字节</p>")
         sb.append("<p><b>识别到的真实类型：</b>")
-            .append(DocHtml.esc(magic ?: "认不出来（文件头不属于常见格式）")).append("</p>")
+            .append(DocHtml.esc(magicLabel(magic) ?: "认不出来（文件头不属于常见格式）")).append("</p>")
+        val ext = f.name.substringAfterLast('.', "").lowercase()
+        val same = magic != null && TypeDetect.sameFormat(magic, ext)
         sb.append("<p><b>为什么打不开：</b>")
             .append(
-                if (magic == null) "这个后缀不在内置预览范围里，内容也不是文本；可能是小众格式，或者后缀被改过。"
-                else "内容看起来是「$magic」，但和 .${f.name.substringAfterLast('.', "")} 后缀对不上，多半是改过后缀。"
+                when {
+                    magic == null -> "这个后缀不在内置预览范围里，内容也不是文本；可能是小众格式，或者后缀被改过。"
+                    same -> "后缀和内容是一致的（就是 .$ext 这个格式），只是 App 里没有内置它的查看器，所以这里给你文件头和开头文字。要看内容可以点顶部「其它应用」交给系统里的对应工具。"
+                    else -> "内容其实是「$magic」，和 .$ext 后缀不一致，多半是改过后缀。"
+                }
             ).append("</p>")
         if (text.isNotBlank()) {
             sb.append("<h4>开头能读出来的文字</h4><pre>")

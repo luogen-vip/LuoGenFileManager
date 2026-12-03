@@ -229,17 +229,11 @@ object ArchiveUtil {
     /** 后缀和真实内容对不上时，直接说清楚，别只丢一句英文 */
     private fun mismatchHint(file: File, e: String): String? {
         val magic = try { TypeDetect.detectByMagic(file) } catch (_: Throwable) { null } ?: return null
-        val knownZip = e in ZIPLIKE
-        val magicZip = magic == "zip"
-        if (knownZip && !magicZip) {
-            return "后缀是 .$e，但文件内容其实是 ${TypeDetect.labelOf("x.$magic")}（可能被改过后缀）"
-        }
-        if (!knownZip && magicZip) return null
-        val sameFamily = (e == magic) || (e in RARLIKE && magic == "rar") || (e in SEVENZ && magic == "7z")
-        if (!sameFamily && magic != "txt") {
-            return "后缀是 .$e，实际内容看起来是 ${TypeDetect.labelOf("x.$magic")}（可能被改过后缀）"
-        }
-        return null
+        // 嗅探出来就是同一类（.dex 嗅探成 dex、.apk 嗅探成 zip 等）时不该提示"改过后缀"
+        if (TypeDetect.sameFormat(magic, e)) return null
+        if (magic == "txt") return null
+        if (magic == "zip" && (e in ZIPLIKE)) return null
+        return "后缀是 .$e，实际内容看起来是 ${TypeDetect.labelOf("x.$magic")}（可能被改过后缀）"
     }
 
     /** 打开这个压缩包是否需要密码（目录看不了，或有加密条目）。用于进页面就弹密码框 */

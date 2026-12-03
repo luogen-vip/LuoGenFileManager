@@ -51,7 +51,10 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     var toast by remember { mutableStateOf<String?>(null) }
     var filter by remember(path) { mutableStateOf(AppState.archiveFilter(path)) }
     // 压缩包内部当前所在的“文件夹”（以 / 结尾的前缀，空 = 根）
-    var prefix by remember(path) { mutableStateOf(AppState.archivePrefix(path)) }
+    var prefix by remember(path) {
+        val saved = AppState.archivePrefix(path)
+        mutableStateOf(if (saved.isEmpty() || saved.endsWith("/")) saved else "$saved/")
+    }
     // 这一层要活过“点文件 → 预览 → 返回”：写进 AppState，重组后照样回来
     SideEffect { AppState.setArchivePrefix(path, prefix) }
     var pendingEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
@@ -156,7 +159,9 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
             val slash = rest.indexOf('/')
             if (slash >= 0) {
                 val d = rest.substring(0, slash + 1)
-                if (d != "/" && seenDir.add(d)) out.add(Row(null, d, true, prefix + d))
+                // 完整路径不靠拼接，直接用真实条目名的前一段：保证和 entries 里的名字逐字一致
+                val full = e.name.substring(0, prefix.length + slash + 1)
+                if (d != "/" && seenDir.add(d)) out.add(Row(null, d, true, full))
             } else {
                 out.add(Row(e, rest, e.isDir, prefix + rest))
             }
@@ -169,13 +174,16 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     LaunchedEffect(entries, prefix) {
         if (entries.isEmpty() || prefix.isEmpty()) return@LaunchedEffect
         if (entries.any { it.name.startsWith(prefix, ignoreCase = true) }) return@LaunchedEffect
-        var p = prefix
-        while (p.isNotEmpty()) {
-            p = p.substringBeforeLast('/', "")
-            val probe = if (p.isEmpty()) "" else p + "/"
-            if (probe.isEmpty() || entries.any { it.name.startsWith(probe, ignoreCase = true) }) break
+        var seg = prefix.trimEnd('/')
+        while (seg.isNotEmpty()) {
+            seg = seg.substringBeforeLast('/', "")
+            val probe = if (seg.isEmpty()) "" else "$seg/"
+            if (probe.isEmpty() || entries.any { it.name.startsWith(probe, ignoreCase = true) }) {
+                prefix = probe
+                return@LaunchedEffect
+            }
         }
-        prefix = p
+        prefix = ""
     }
 
     fun extractAll(dest: String) {
@@ -465,6 +473,9 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                                     if (row.isDir) {
                                         prefix = row.fullPath
                                     } else if (e != null) {
+                                        // 记的是这个文件真实的父目录，返回时不会对不上
+                                        val dir = e.name.substringBeforeLast('/', "")
+                                        AppState.setArchivePrefix(path, if (dir.isEmpty()) "" else "$dir/")
                                         if (isArchiveFile(FileItem(path = e.name, name = e.name.substringAfterLast('/'), mime = "")))
                                             nestedEntry = e
                                         else pendingEntry = e
