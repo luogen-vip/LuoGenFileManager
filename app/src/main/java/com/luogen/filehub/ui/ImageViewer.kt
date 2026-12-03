@@ -87,6 +87,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     var renameFor by remember { mutableStateOf<String?>(null) }
     var zoomed by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
+    var playFor by remember { mutableStateOf<String?>(null) }
 
     /**
      * 返回键归图片页自己管。
@@ -136,6 +137,48 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             )
         }
 
+        playFor?.let { p ->
+            androidx.compose.ui.window.Dialog(onDismissRequest = { playFor = null }, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .clickable { playFor = null },
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.ui.viewinterop.AndroidView(
+                        modifier = Modifier.fillMaxSize(),
+                        factory = { c ->
+                            android.widget.ImageView(c).apply {
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                                scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+                                try {
+                                    val src = android.graphics.ImageDecoder.createSource(File(p))
+                                    val d = android.graphics.ImageDecoder.decodeDrawable(src)
+                                    if (d is android.graphics.drawable.AnimatedImageDrawable) {
+                                        d.repeatCount = android.graphics.drawable.AnimatedImageDrawable.REPEAT_INFINITE
+                                        setImageDrawable(d)
+                                        d.start()
+                                    } else {
+                                        setImageDrawable(d)
+                                    }
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        }
+                    )
+                    Text(
+                        "点任意处关闭 · 动图正在循环播放",
+                        color = Color(0xCCFFFFFF),
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 40.dp)
+                    )
+                }
+            }
+        }
+
         if (chrome) {
             Row(
                 Modifier
@@ -149,6 +192,9 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 Column(Modifier.weight(1f)) {
                     Text(File(cur).name, color = Color.White, fontSize = 14.sp, maxLines = 1)
                     Text("${pagerState.currentPage + 1} / ${pages.size}", color = Color(0xCCFFFFFF), fontSize = 11.sp)
+                }
+                if (canAnimate(cur)) {
+                    IconButton(onClick = { playFor = cur }) { Icon(Icons.Filled.PlayArrow, null, tint = Color.White) }
                 }
                 IconButton(onClick = { infoFor = cur }) { Icon(Icons.Filled.Info, null, tint = Color.White) }
                 IconButton(onClick = { FileOps.share(ctx, listOf(itemOf(cur))) }) {
@@ -962,4 +1008,24 @@ private fun restoreImageGroup(ctx: android.content.Context, only: String, scope:
     val want = Prefs.lastViewer("image")
     val idx = (if (want != null) list.indexOf(want) else -1).let { if (it >= 0) it else list.indexOf(only) }.coerceAtLeast(0)
     return list to idx
+}
+
+private fun canAnimate(path: String): Boolean {
+    if (android.os.Build.VERSION.SDK_INT < 28) return false
+    val e = path.substringAfterLast('.', "").lowercase()
+    if (e in setOf("gif", "apng", "webp", "gifv", "awebp")) return true
+    if (e == "png") {
+        // APNG 后缀也是 .png，只有带 acTL 块才是动图
+        return try {
+            java.io.FileInputStream(File(path)).use { ins ->
+                val b = ByteArray(64 * 1024)
+                val n = ins.read(b)
+                val t = String(b, 0, maxOf(n, 0), Charsets.ISO_8859_1)
+                t.contains("acTL")
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+    return false
 }

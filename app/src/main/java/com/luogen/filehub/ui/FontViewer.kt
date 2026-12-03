@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.FontConvert
 import com.luogen.filehub.data.TypeDetect
 import java.io.File
 
@@ -35,10 +36,21 @@ fun FontViewerScreen(nav: NavStack, path: String) {
     val f = remember(path) { File(path) }
     var typeface by remember(path) { mutableStateOf<Typeface?>(null) }
     var failed by remember(path) { mutableStateOf(false) }
+    var note by remember(path) { mutableStateOf("") }
 
     LaunchedEffect(path) {
+        var target: File? = if (f.exists() && f.isFile) f else null
+        if (target != null && FontConvert.supports(target.name)) {
+            val prep = FontConvert.prepare(ctx, target)
+            note = prep.note
+            target = prep.path?.let { File(it) }
+            if (target == null) {
+                failed = true
+                return@LaunchedEffect
+            }
+        }
         typeface = try {
-            if (f.exists() && f.isFile) Typeface.createFromFile(f) else null
+            target?.let { Typeface.createFromFile(it) }
         } catch (_: Throwable) {
             null
         }
@@ -73,6 +85,9 @@ fun FontViewerScreen(nav: NavStack, path: String) {
                     color = Color(0xFF8C93A8),
                     fontSize = 12.sp
                 )
+                if (note.isNotBlank()) {
+                    Text(note, color = Color(0xFF7FB2FF), fontSize = 11.sp, maxLines = 2)
+                }
             }
         }
 
@@ -81,8 +96,9 @@ fun FontViewerScreen(nav: NavStack, path: String) {
                 Text("这个字体打不开", color = Color(0xFFFF8A80), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "可能是 WOFF / WOFF2 这类网页专用字体（需要解压才能用），也可能是字体文件不完整。\n" +
-                        "TTF、OTF、TTC、OTC 一般都能直接预览。",
+                    if (note.isNotBlank()) note
+                    else "可能是字体文件不完整或用了私有加密，也可能是 .fon 这类 Windows 点阵字体（Android 字体引擎不认）。\n" +
+                        "TTF、OTF、TTC、OTC、WOFF、未压缩 EOT 一般都能直接预览。",
                     color = Color(0xFFB8BECC),
                     fontSize = 13.sp
                 )
