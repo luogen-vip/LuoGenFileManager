@@ -516,6 +516,7 @@ sealed class Screen {
     data class ArchiveView(val path: String) : Screen()
     /** 字体文件：用系统字体引擎直接渲染样张 */
     data class FontView(val path: String) : Screen()
+    data class Model3D(val path: String) : Screen()
     /** 代码：语法高亮 + 行号 */
     data class CodeView(val path: String) : Screen()
     /** SVG / SVGZ：预览 · 源码 · 十六进制 · 导出 PNG */
@@ -546,6 +547,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.PdfView -> "pdf|" + enc(path)
     is Screen.ArchiveView -> "archive|" + enc(path)
     is Screen.FontView -> "font|" + enc(path)
+    is Screen.Model3D -> "model3d|" + enc(path)
     is Screen.CodeView -> "code|" + enc(path)
     is Screen.SvgView -> "svg|" + enc(path)
     is Screen.GlobalSearch -> "search|" + enc(query)
@@ -593,6 +595,7 @@ private fun routeToScreen(route: String): Screen? {
         "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.WebView(it.absolutePath) }
         "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
         "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
+        "model3d" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Model3D(it.absolutePath) }
         "code" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.CodeView(it.absolutePath) }
         "svg" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.SvgView(it.absolutePath) }
         "pdf" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.PdfView(it.absolutePath) }
@@ -642,6 +645,19 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             } catch (_: Throwable) {
             }
         }
+    }
+    // MIDI / Tracker 模块 / FON 点阵字体：给一页结构说明，能看懂里面有什么
+    if (com.luogen.filehub.data.BinaryInfo.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.BinaryInfo.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // 3D 模型：可旋转缩放查看
+    if (com.luogen.filehub.data.Mesh3D.supports(item.name)) {
+        nav.push(Screen.Model3D(item.path))
+        return
     }
     // Windows 动态光标 .ani：抽出每一帧，按多图浏览
     if (com.luogen.filehub.data.AniCursor.supports(item.name)) {
