@@ -335,6 +335,11 @@ object InstallCenter {
                         }
                     }
                 }
+                if (running && cur != null) {
+                    try {
+                        if (UninstallService.instance?.tryDismissParseError() == true) noteParseError()
+                    } catch (_: Throwable) {}
+                }
                 try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
                 if (cur == null && now >= nextAt) {
                     if (queue.isEmpty()) {

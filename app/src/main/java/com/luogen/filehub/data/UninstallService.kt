@@ -148,6 +148,40 @@ class UninstallService : AccessibilityService() {
         }
     }
 
+    /**
+     * 「解析错误 / 解析包时出现问题」这种坏包对话框：自己点掉。
+     * 不走引擎那套窗口过滤（系统对话框的包名千奇百怪，以前就是在这里漏掉的），
+     * 直接读当前窗口的文字，认得出来就点「确定」，顺手返回 false/true 告诉调用方。
+     */
+    fun tryDismissParseError(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val texts = ArrayList<String>()
+        walk(root) { n -> labelOf(n)?.let { if (it.isNotBlank()) texts.add(it) } }
+        if (texts.isEmpty()) return false
+        val all = texts.joinToString(" ")
+        val looksParseBad =
+            (all.contains("解析") && (all.contains("错误") || all.contains("问题") || all.contains("失败"))) ||
+                all.contains("安装包已损坏") || all.contains("安装包损坏") ||
+                all.contains("安装文件损坏") || all.contains("不是有效的安装包") ||
+                all.lowercase().contains("problem parsing")
+        if (!looksParseBad) return false
+        var t: AccessibilityNodeInfo? = null
+        walk(root) { n ->
+            if (t == null) {
+                val l = labelOf(n)
+                if (l == "确定" || l == "确认" || l == "好的" || l == "知道了" || l == "关闭" || l == "OK") t = n
+            }
+        }
+        if (t != null) {
+            clickNode(t!!)
+            InstallCenter.log("看到「解析错误」弹窗，已点「确定」")
+        } else {
+            backOut(1)
+            InstallCenter.log("看到「解析错误」弹窗，没有确定按钮，按了返回")
+        }
+        return true
+    }
+
     /** 外部主动催一次安装页（装完之后点「完成」用） */
     fun kickInstall() {
         ensureInstallLoop()
@@ -465,6 +499,13 @@ class UninstallService : AccessibilityService() {
         // 所以不能再让下面的 pn == packageName 提前 return —— 返回关弹窗的那一瞬间
         // 活动窗口可能正好是我们 APP，之前就是这样把引擎整段跳过了（该点不点）。
         if (InstallCenter.autoRunning && !InstallCenter.closing && !InstallCenter.tidy) {
+            // 坏包（解析错误）对话框最优先：点掉它，直接换下一个
+            try {
+                if (tryDismissParseError()) {
+                    InstallCenter.noteParseError()
+                    return
+                }
+            } catch (_: Throwable) {}
             // 自动安装只由引擎一个人说了算：它不认这一屏就不动。
             // 绝不落到下面那套旧逻辑上（两套逻辑抢着点，正是「时灵时不灵 + 点到推荐位」的来源）
             try { LegacyEngine.handle(this) } catch (_: Throwable) {}
