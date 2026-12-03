@@ -29,8 +29,8 @@ import com.luogen.filehub.data.SvgPreview
 import java.io.File
 
 /**
- * SVG / SVGZ 查看器：预览（常驻 WebView，切换视图不再重新加载）、源码、可编辑保存、
- * 十六进制、导出 1024/2048/4096 宽高清 PNG。
+ * SVG / SVGZ 查看器：预览（常驻 WebView）、源码、编辑保存即时生效、十六进制、
+ * 导出高清 PNG（相册 / 应用私有），导出后可直接点开查看。
  */
 @Composable
 fun SvgViewerScreen(nav: NavStack, path: String) {
@@ -40,9 +40,14 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
     var valid by remember(path) { mutableStateOf(false) }
     var tab by remember(path) { mutableIntStateOf(0) }
     var loading by remember(path) { mutableStateOf(true) }
+    var sizeLen by remember(path) { mutableStateOf(if (f.exists()) f.length() else 0L) }
     var toast by remember { mutableStateOf<String?>(null) }
     var askExport by remember { mutableStateOf(false) }
+    var exportWidth by remember { mutableStateOf(2048) }
+    var exportDest by remember { mutableStateOf(SvgPreview.Dest.PUBLIC) }
     var exporting by remember { mutableStateOf(false) }
+    var exportedPath by remember { mutableStateOf<String?>(null) }
+    var exportedMsg by remember { mutableStateOf("") }
     var editing by remember(path) { mutableStateOf(false) }
     var editText by remember(path) { mutableStateOf("") }
     var web by remember { mutableStateOf<WebView?>(null) }
@@ -56,6 +61,7 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
         val s = SvgPreview.source(f)
         src = s
         valid = SvgPreview.looksValid(s)
+        sizeLen = f.length()
         loading = false
         if (!valid) tab = 1
     }
@@ -80,7 +86,7 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
                 Text(f.name, color = Color(0xFFE6E8EE), fontSize = 15.sp, maxLines = 1)
                 Text(
                     (if (valid) "矢量图 · SVG" else "SVG 解析失败 · 已切到源码") +
-                        " · ${f.length() / 1024} KB" + if (editing) " · 编辑中" else "",
+                        " · " + SvgPreview.sizeText(sizeLen) + if (editing) " · 编辑中" else "",
                     color = Color(0xFF8C93A8),
                     fontSize = 11.sp
                 )
@@ -141,10 +147,12 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
                                     f.writeText(s)
                                     src = s
                                     valid = true
+                                    sizeLen = f.length()
                                     editing = false
                                     tab = 0
                                     loadInto(web, s)
-                                    toast = "已保存，预览已按新内容刷新"
+                                    File(path).let { if (it.exists()) sizeLen = it.length() }
+                                    toast = "已保存 · 当前大小 " + SvgPreview.sizeText(sizeLen) + "，预览已按新内容刷新"
                                 } catch (e: Throwable) {
                                     toast = "保存失败：${e.message ?: e.javaClass.simpleName}"
                                 }
@@ -190,7 +198,7 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
         }
 
         Box(Modifier.fillMaxSize()) {
-            // 预览 WebView 常驻：切到源码/十六进制只是隐藏不销毁，回来不会再白屏重新加载
+            // 预览 WebView 常驻：切到源码/十六进制只是隐藏不销毁，回来不会重新加载
             if (src != null && valid) {
                 AndroidView(
                     modifier = Modifier
@@ -280,37 +288,101 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
         }
     }
 
+    // 导出设置
     if (askExport) {
+        val ratio = remember(src) { src?.let { SvgPreview.aspect(it) } ?: 1f }
         AlertDialog(
             onDismissRequest = { askExport = false },
             title = { Text("导出高清 PNG") },
-            text = { Text("选择导出宽度（高度按原图比例）：\n1024 适合发消息，2048 适合看细节，4096 适合打印/存档。") },
+            text = {
+                Column {
+                    Text("尺寸（高度按原图比例）", color = Color(0xFF8C93A8), fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1024, 2048, 4096).forEach { w ->
+                            TabChip(
+                                if (w == 2048) "2048 宽" else "$w",
+                                exportWidth == w,
+                                true
+                            ) { exportWidth = w }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "按比例约 ${exportWidth} × ${if (ratio > 0f) (exportWidth / ratio).toInt() else exportWidth} 像素",
+                        color = Color(0xFF6D7A8C),
+                        fontSize = 11.sp
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Text("保存位置", color = Color(0xFF8C93A8), fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TabChip("相册（推荐）", exportDest == SvgPreview.Dest.PUBLIC, true) {
+                            exportDest = SvgPreview.Dest.PUBLIC
+                        }
+                        TabChip("应用私有", exportDest == SvgPreview.Dest.PRIVATE, true) {
+                            exportDest = SvgPreview.Dest.PRIVATE
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (exportDest == SvgPreview.Dest.PUBLIC)
+                            "存到 Pictures/罗根文件管家，系统相册、其他文件管理器都能直接看到。"
+                        else
+                            "存到本应用私有目录，最干净，但其他应用看不到。",
+                        color = Color(0xFF6D7A8C),
+                        fontSize = 11.sp
+                    )
+                }
+            },
             confirmButton = {
                 TextButton(onClick = {
                     askExport = false
-                    doExport(ctx, src, 4096, f, { exporting = true }) { ok, msg ->
-                        exporting = false
-                        toast = if (ok) "已导出：$msg" else msg
+                    val s = src
+                    if (s == null) {
+                        toast = "源码读不出来，没法导出"
+                        return@TextButton
                     }
-                }) { Text("4096 宽") }
+                    exporting = true
+                    SvgPreview.exportAsync(
+                        ctx, s, exportWidth, exportDest, f.nameWithoutExtension
+                    ) { p, m ->
+                        exporting = false
+                        if (p != null) {
+                            exportedPath = p
+                            exportedMsg = m
+                        } else {
+                            toast = m
+                        }
+                    }
+                }) { Text("导出") }
             },
             dismissButton = {
-                Row {
-                    TextButton(onClick = {
-                        askExport = false
-                        doExport(ctx, src, 2048, f, { exporting = true }) { ok, msg ->
-                            exporting = false
-                            toast = if (ok) "已导出：$msg" else msg
-                        }
-                    }) { Text("2048") }
-                    TextButton(onClick = {
-                        askExport = false
-                        doExport(ctx, src, 1024, f, { exporting = true }) { ok, msg ->
-                            exporting = false
-                            toast = if (ok) "已导出：$msg" else msg
-                        }
-                    }) { Text("1024") }
+                TextButton(onClick = { askExport = false }) { Text("取消") }
+            }
+        )
+    }
+
+    // 导出成功：可以直接点开看
+    exportedPath?.let { p ->
+        AlertDialog(
+            onDismissRequest = { exportedPath = null },
+            title = { Text("导出成功") },
+            text = {
+                Column {
+                    Text(exportedMsg, color = Color(0xFFB8BECC), fontSize = 12.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(p, color = Color(0xFF7FB2FF), fontSize = 11.sp)
                 }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    exportedPath = null
+                    nav.push(Screen.ImageView(listOf(p), 0, "dir"))
+                }) { Text("查看图片") }
+            },
+            dismissButton = {
+                TextButton(onClick = { exportedPath = null }) { Text("知道了") }
             }
         )
     }
@@ -352,23 +424,6 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
             }
         }
     }
-}
-
-private fun doExport(
-    ctx: android.content.Context,
-    src: String?,
-    width: Int,
-    f: File,
-    onStart: () -> Unit,
-    onDone: (Boolean, String) -> Unit
-) {
-    if (src == null) {
-        onDone(false, "源码读不出来，没法导出")
-        return
-    }
-    onStart()
-    val out = File(SvgPreview.exportDir(ctx), f.nameWithoutExtension + "_" + width + "px.png")
-    SvgPreview.exportPng(ctx, src, width, out, onDone)
 }
 
 @Composable

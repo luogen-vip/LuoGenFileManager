@@ -12,8 +12,8 @@ android {
         applicationId = "com.luogen.filehub"
         minSdk = 24
         targetSdk = 34
-        versionCode = 218
-        versionName = "2.8.77"
+        versionCode = 219
+        versionName = "2.8.78"
         ndk {
             // libarchive 只带这两个 ABI 的原生库，避免包体白胖
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -84,6 +84,7 @@ dependencies {
     // RAR4/RAR5 加密（含加密文件名）读取：junrar 只到 RAR4，RAR5 加密靠 libarchive
     implementation("me.zhanghai.android.libarchive:library:1.1.5")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    implementation("com.caverock:androidsvg-aar:1.4")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
