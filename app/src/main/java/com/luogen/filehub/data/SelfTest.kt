@@ -18,19 +18,36 @@ object SelfTest {
         if (!exists()) mkdirs()
     }
 
-    fun run(ctx: Context, onStep: ((String) -> Unit)? = null): List<Item> {
+    fun run(
+        ctx: Context,
+        onStep: ((String) -> Unit)? = null,
+        onItem: ((Item) -> Unit)? = null
+    ): List<Item> {
         val d = dir(ctx)
         val out = ArrayList<Item>()
         fun check(name: String, block: () -> String?) {
             onStep?.invoke(name)
             val r = try {
-                val detail = block()
-                if (detail == null) Item(name, false, "解析返回空结果")
-                else Item(name, true, detail)
+                // 每条单独看着走：某条卡死/炸掉不会把后面全部拖下水
+                var detail: String? = null
+                var err: Throwable? = null
+                val th = Thread {
+                    try { detail = block() } catch (t: Throwable) { err = t }
+                }
+                th.isDaemon = true
+                th.start()
+                th.join(6000)
+                when {
+                    th.isAlive -> Item(name, false, "超过 6 秒没跑完（可能卡在这个格式上）")
+                    err != null -> Item(name, false, (err!!.message ?: err!!.javaClass.simpleName).take(160))
+                    detail == null -> Item(name, false, "解析返回空结果")
+                    else -> Item(name, true, detail!!)
+                }
             } catch (e: Throwable) {
                 Item(name, false, (e.message ?: e.javaClass.simpleName).take(160))
             }
             out.add(r)
+            onItem?.invoke(r)
         }
 
         // ---------------- 文本 / 网页 ----------------

@@ -233,18 +233,29 @@ object Thumbs {
             (value.width * value.height * 4L / 1024L).toInt().coerceAtLeast(1)
     }
     private val failed = HashSet<String>()
+    // 同时只解 4 张：以前一次滑一屏几十张一起解，CPU 被吃满，整页点半天没反应
+    private val gate = kotlinx.coroutines.sync.Semaphore(4)
 
     fun peek(key: String): ImageBitmap? = cache.get(key)
+
+    /** 内存紧的时候把缩略图全丢掉，比被系统直接杀掉好 */
+    fun dropAll() {
+        try { cache.evictAll() } catch (_: Throwable) {}
+        try { failed.clear() } catch (_: Throwable) {}
+    }
 
     suspend fun load(ctx: Context, path: String, isVideo: Boolean, req: Int = 320): ImageBitmap? {
         val key = "$req|$path"
         cache.get(key)?.let { return it }
         if (failed.contains(key)) return null
         return withContext(Dispatchers.IO) {
+            gate.acquire()
             val bmp = try {
                 if (isVideo) videoThumb(path, req) else imageThumb(ctx, path, req)
             } catch (_: Throwable) {
                 null
+            } finally {
+                gate.release()
             }
             if (bmp == null) failed.add(key)
             bmp?.let {

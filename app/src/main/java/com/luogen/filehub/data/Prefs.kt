@@ -95,7 +95,8 @@ object Prefs {
 
     fun saveNavRoutes(routes: List<String>) {
         val arr = org.json.JSONArray()
-        routes.takeLast(24).forEach { arr.put(it) }
+        // 「格式自检」不记：万一它把进程搞崩过，下次启动就不会自动又跳回去再崩一遍
+        routes.filterNot { it.startsWith("selftest") }.takeLast(24).forEach { arr.put(it) }
         commit { putString("nav_routes", arr.toString()) }
     }
 

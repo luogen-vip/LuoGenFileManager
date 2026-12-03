@@ -69,4 +69,17 @@ class App : Application() {
             previous?.uncaughtException(thread, e)
         }
     }
+
+    /** 系统说内存紧了：先把缩略图缓存丢掉，别等到被系统直接干掉 */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            try { com.luogen.filehub.ui.Thumbs.dropAll() } catch (_: Throwable) {}
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        try { com.luogen.filehub.ui.Thumbs.dropAll() } catch (_: Throwable) {}
+    }
 }

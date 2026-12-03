@@ -9,6 +9,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -550,6 +551,31 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
             Text(fmtTime(seekDrag?.let { (it * duration).toLong() } ?: pendingSeek ?: position), color = TextDim, fontSize = 11.sp)
             Spacer(Modifier.weight(1f))
             Text(fmtTime(duration), color = TextDim, fontSize = 11.sp)
+        }
+
+        // 真波形：解码一段 PCM 算包络画出来（解不出来就整块不显示，不留白条）
+        var peaks by remember(currentPath) { mutableStateOf<FloatArray?>(null) }
+        LaunchedEffect(currentPath) {
+            peaks = withContext(Dispatchers.IO) {
+                try {
+                    com.luogen.filehub.data.AudioPeaks.compute(ctx, File(currentPath), 160)
+                } catch (_: Throwable) { null }
+            }
+        }
+        peaks?.let { arr ->
+            Canvas(Modifier.fillMaxWidth().height(44.dp).padding(top = 8.dp)) {
+                val n = arr.size.coerceAtLeast(1)
+                val bw = size.width / n
+                val mid = size.height / 2f
+                for (i in 0 until n) {
+                    val hh = (arr[i] * size.height * 0.46f).coerceAtLeast(0.5f)
+                    drawRect(
+                        color = BrandBlue.copy(alpha = 0.8f),
+                        topLeft = androidx.compose.ui.geometry.Offset(i * bw, mid - hh),
+                        size = androidx.compose.ui.geometry.Size((bw - 0.8f).coerceAtLeast(0.8f), hh * 2f)
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(10.dp))
