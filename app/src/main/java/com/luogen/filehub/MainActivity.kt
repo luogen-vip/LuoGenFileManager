@@ -519,6 +519,8 @@ sealed class Screen {
     data class Model3D(val path: String) : Screen()
     /** 乐谱：MIDI 钢琴卷帘（可播放）/ MuseScore / MusicXML */
     data class Score(val path: String) : Screen()
+    /** 格式自检：内置样本逐条验证 */
+    object SelfTest : Screen()
     /** 代码：语法高亮 + 行号 */
     data class CodeView(val path: String) : Screen()
     /** SVG / SVGZ：预览 · 源码 · 十六进制 · 导出 PNG */
@@ -551,6 +553,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.FontView -> "font|" + enc(path)
     is Screen.Model3D -> "model3d|"
     is Screen.Score -> "score|" + enc(path)
+    is Screen.SelfTest -> "selftest"
     is Screen.CodeView -> "code|" + enc(path)
     is Screen.SvgView -> "svg|" + enc(path)
     is Screen.GlobalSearch -> "search|" + enc(query)
@@ -600,6 +603,7 @@ private fun routeToScreen(route: String): Screen? {
         "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
         "model3d" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Model3D(it.absolutePath) }
         "score" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Score(it.absolutePath) }
+        "selftest" -> Screen.SelfTest
         "code" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.CodeView(it.absolutePath) }
         "svg" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.SvgView(it.absolutePath) }
         "pdf" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.PdfView(it.absolutePath) }
@@ -676,7 +680,11 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 if (pages.isNotEmpty()) {
                     nav.push(Screen.ImageView(pages, 0, "dir"))
                 } else {
-                    android.widget.Toast.makeText(ctx, "这个漫画包解不开：可能是 cb7/cba 这类暂不支持的压缩，或里面没有图片", android.widget.Toast.LENGTH_LONG).show()
+                    val diag = try {
+                        com.luogen.filehub.data.ComicView.diagnose(ctx.applicationContext, file)
+                    } catch (_: Throwable) { null }
+                    if (diag != null) nav.push(Screen.WebView(diag))
+                    else android.widget.Toast.makeText(ctx, "这个漫画包解不开，也没读出目录", android.widget.Toast.LENGTH_LONG).show()
                 }
             }
         }.start()

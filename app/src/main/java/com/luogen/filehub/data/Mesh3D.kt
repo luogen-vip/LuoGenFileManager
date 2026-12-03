@@ -412,6 +412,8 @@ object Mesh3D {
         }
 
         // 收集 buffer 数据
+        val missingFiles = ArrayList<String>()
+        val emptyBuffers = ArrayList<Int>()
         val binData = ArrayList<ByteArray>()
         val buffers = root.optJSONArray("buffers")
         if (buffers != null) {
@@ -423,12 +425,21 @@ object Mesh3D {
                         Base64.getDecoder().decode(uri.substringAfter("base64,", ""))
                     } catch (_: Throwable) { null }
                     uri.isNotEmpty() -> {
-                        val cand = File(baseFile.parentFile, android.net.Uri.decode(uri))
-                        if (cand.exists()) try { cand.readBytes() } catch (_: Throwable) { null } else null
+                        val rel = android.net.Uri.decode(uri)
+                        val cand = File(baseFile.parentFile, rel)
+                        if (cand.exists()) try { cand.readBytes() } catch (_: Throwable) { null } else {
+                            // 同目录里换大小写再找一次（Windows 拷过来的模型常见）
+                            val alt = baseFile.parentFile?.listFiles()?.firstOrNull { it.name.equals(File(rel).name, true) }
+                            if (alt != null) try { alt.readBytes() } catch (_: Throwable) { null } else {
+                                missingFiles.add(rel)
+                                null
+                            }
+                        }
                     }
                     glbBin != null && i == 0 -> glbBin
                     else -> null
                 }
+                if (data == null || data.isEmpty()) emptyBuffers.add(i)
                 binData.add(data ?: ByteArray(0))
             }
         }
@@ -657,12 +668,40 @@ object Mesh3D {
             if (meshes != null) for (i in 0 until meshes.length()) emitMesh(i, identity)
         }
 
+        if (positions.isEmpty() && accessors.length() > 0) {
+            // 兜底：有些导出器不写 nodes/meshes，只留 accessors。
+            // 找出最大的 VEC3 浮点 accessor 当顶点，顶点顺序直接当三角形。
+            for (i in 0 until accessors.length()) {
+                val a = accessors.optJSONObject(i) ?: continue
+                if (a.optString("type") != "VEC3") continue
+                if (a.optInt("componentType", 5126) != 5126) continue
+                val v = try { readFloats(i) } catch (_: Throwable) { null } ?: continue
+                if (v.size < 9) continue
+                positions.clear()
+                for (x in v) positions.add(x)
+                break
+            }
+            if (positions.isNotEmpty()) {
+                val n = positions.size / 3
+                for (k in 0 until n) tris.add(k)
+            }
+        }
         if (positions.isEmpty()) {
-            val accCount = accessors.length()
-            throw ModelError(
-                "读到 JSON 了，但没解出顶点（accessors=$accCount，primitive=$meshPrimCount，缺 POSITION=$missingPosition）。" +
-                    "常见原因：几何体在外部 .bin 里找不到、用了 Draco 压缩，或者是空场景。"
-            )
+            val why = StringBuilder()
+            if (missingFiles.isNotEmpty()) {
+                why.append("缺少外部数据文件：").append(missingFiles.joinToString("、"))
+                    .append("。glTF 把顶点存在旁边的 .bin 里，要把那个文件一起拷到同一目录。")
+            } else if (emptyBuffers.isNotEmpty()) {
+                why.append("buffer #").append(emptyBuffers.joinToString(",")).append(" 里没有数据（读不到或长度为 0）。")
+            } else if (meshPrimCount == 0) {
+                why.append("文件里没有可用的网格节点（nodes/meshes 为空，或 primitive 缺 POSITION）。")
+            } else {
+                why.append("网格读到了但顶点为空。")
+            }
+            why.append("　（accessors=").append(accessors.length())
+                .append("，primitive=").append(meshPrimCount)
+                .append("，缺 POSITION=").append(missingPosition).append("）")
+            throw ModelError(why.toString())
         }
         if (tris.isEmpty()) throw ModelError("顶点有 ${positions.size / 3} 个，但三角面为 0（可能只有点或线）。")
         return build(positions, tris, "$note · ${tris.size / 3} 个三角面")

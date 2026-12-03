@@ -16,7 +16,8 @@ object XcfView {
         val magic = String(bytes, 0, 9, Charsets.ISO_8859_1)
         if (!magic.startsWith("gimp xcf")) return null
         val version = String(bytes, 9, minOf(8, bytes.size - 9), Charsets.ISO_8859_1).trim('\u0000', ' ')
-        var p = 14
+        // 头部是 "gimp xcf " + 版本串（v011 之类）以 0 结束，宽度紧跟在 0 后面
+        var p = 9
         while (p < bytes.size && bytes[p].toInt() != 0) p++
         p++
         if (p + 12 > bytes.size) return null
