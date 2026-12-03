@@ -51,7 +51,9 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     var toast by remember { mutableStateOf<String?>(null) }
     var filter by remember(path) { mutableStateOf(AppState.archiveFilter(path)) }
     // 压缩包内部当前所在的“文件夹”（以 / 结尾的前缀，空 = 根）
-    var prefix by remember(path) { mutableStateOf("") }
+    var prefix by remember(path) { mutableStateOf(AppState.archivePrefix(path)) }
+    // 这一层要活过“点文件 → 预览 → 返回”：写进 AppState，重组后照样回来
+    SideEffect { AppState.setArchivePrefix(path, prefix) }
     var pendingEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var nestedEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var doneDir by remember { mutableStateOf<String?>(null) }
@@ -323,7 +325,10 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                         IconButton(onClick = {
                             if (filter.isNotBlank()) clearFilter()
                             else if (prefix.isNotEmpty()) prefix = prefix.substringBeforeLast('/', "")
-                            else nav.pop()
+                            else {
+                                AppState.setArchivePrefix(path, "")
+                                nav.pop()
+                            }
                         }) { Icon(Icons.Filled.ArrowBack, null, tint = TextMain) }
                     },
                     actions = {
