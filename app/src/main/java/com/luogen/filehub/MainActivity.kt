@@ -514,12 +514,16 @@ sealed class Screen {
     data class DocView(val path: String) : Screen()
     data class PdfView(val path: String) : Screen()
     data class ArchiveView(val path: String) : Screen()
+    /** 字体文件：用系统字体引擎直接渲染样张 */
+    data class FontView(val path: String) : Screen()
     data class GlobalSearch(val query: String) : Screen()
     data class CleanCat(val cat: com.luogen.filehub.model.Cat) : Screen()
     object Vault : Screen()
     object Ftp : Screen()
     data class VaultViewer(val cachedPath: String, val name: String) : Screen()
 }
+
+private val FONT_EXT = setOf("ttf", "otf", "ttc", "otc", "dfont", "pfb", "pfm")
 
 private fun enc(s: String): String = try { android.net.Uri.encode(s) } catch (_: Throwable) { s }
 private fun dec(s: String): String = try { android.net.Uri.decode(s) } catch (_: Throwable) { s }
@@ -537,6 +541,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.DocView -> "doc|" + enc(path)
     is Screen.PdfView -> "pdf|" + enc(path)
     is Screen.ArchiveView -> "archive|" + enc(path)
+    is Screen.FontView -> "font|" + enc(path)
     is Screen.GlobalSearch -> "search|" + enc(query)
     is Screen.CleanCat -> "clean|" + cat.name
     is Screen.Vault -> "vault"
@@ -581,6 +586,7 @@ private fun routeToScreen(route: String): Screen? {
         "text" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.TextView(it.absolutePath) }
         "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.WebView(it.absolutePath) }
         "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
+        "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
         "pdf" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.PdfView(it.absolutePath) }
         "archive" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.ArchiveView(it.absolutePath) }
         "search" -> path(1)?.let { Screen.GlobalSearch(it) }
@@ -664,6 +670,19 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                     android.widget.Toast.LENGTH_LONG
                 ).show()
                 return
+            }
+            // 字体文件：直接渲染样张（TTF / OTF / TTC / OTC）
+            if (ext in FONT_EXT) {
+                nav.push(Screen.FontView(item.path))
+                return
+            }
+            // CSV / TSV / PSV：按表格显示，比纯文本好读
+            if (com.luogen.filehub.data.CsvHtml.supports(probeName) && file.length() in 1..(16L * 1024 * 1024)) {
+                val page = try { com.luogen.filehub.data.CsvHtml.page(ctx, file) } catch (_: Throwable) { null }
+                if (page != null) {
+                    nav.push(Screen.WebView(page.absolutePath))
+                    return
+                }
             }
             when {
                 ext == "pdf" -> nav.push(Screen.PdfView(item.path))

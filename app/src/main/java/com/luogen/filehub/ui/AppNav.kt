@@ -76,6 +76,7 @@ private fun ScreenBody(ctx: Context, nav: NavStack, repo: FileRepo, s: Screen) {
         is Screen.DocView -> DocViewerScreen(nav, s.path)
         is Screen.PdfView -> PdfViewerScreen(nav, s.path)
         is Screen.ArchiveView -> ArchiveViewerScreen(ctx, nav, s.path)
+        is Screen.FontView -> FontViewerScreen(nav, s.path)
         is Screen.GlobalSearch -> GlobalSearchScreen(ctx, nav, repo, s.query)
         is Screen.CleanCat -> CleanCatScreen(ctx, nav, repo, s.cat)
         is Screen.Vault -> VaultScreen(ctx, nav, repo)
