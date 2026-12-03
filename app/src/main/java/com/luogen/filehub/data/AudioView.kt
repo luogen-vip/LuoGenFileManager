@@ -101,12 +101,55 @@ object AudioView {
         }
         sb.append("</svg>")
         sb.append("<div class=\"k\" style=\"margin-top:12px\">这是文件里真实的 PCM 采样包络，不是装饰图。</div>")
+        sb.append("<div class=\"w\" style=\"color:#ffcf8a\">这个格式系统播放器解不了，所以这里只给波形；想听声音可以点右上角分享，用能放它的播放器打开。</div>")
         sb.append("</body></html>")
         val dir = File(ctx.cacheDir, "audioview").apply { mkdirs() }
         val out = File(dir, "audio_${f.name.hashCode()}.html")
         out.writeText(sb.toString())
         return out.absolutePath
     }
+
+    /** 给播放页画的包络条：PCM 格式直接算，压过的格式交给 AudioPeaks 解码 */
+    fun pcmPeaks(f: File, buckets: Int = 180): FloatArray? {
+        val ext = f.name.substringAfterLast('.', "").lowercase()
+        val info = try {
+            when (ext) {
+                "aiff", "aif", "aifc" -> readAiff(f)
+                "au", "snd" -> readAu(f)
+                else -> readWav(f)
+            }
+        } catch (_: Throwable) { null } ?: return null
+        val bytesPer = info.bits / 8
+        if (bytesPer <= 0 || info.channels <= 0) return null
+        val frameBytes = bytesPer * info.channels
+        val totalFrames = minOf(info.frames, (info.data.size - info.offset) / frameBytes.coerceAtLeast(1))
+        if (totalFrames <= 0) return null
+        val per = (totalFrames / buckets).coerceAtLeast(1)
+        val stride = (per / 48).coerceAtLeast(1)
+        val out = FloatArray(buckets)
+        var fr = 0
+        while (fr < totalFrames) {
+            val b = (fr / per).coerceIn(0, buckets - 1)
+            val at = info.offset + fr * frameBytes
+            if (at + bytesPer > info.data.size) break
+            val v = abs(sampleAt(info.data, at, info.bits, info.bigEndian, info.unsigned8))
+            if (v > out[b]) out[b] = v
+            fr += stride
+        }
+        var peak = 0f
+        for (v in out) if (v > peak) peak = v
+        if (peak <= 0.0001f) return null
+        for (i in out.indices) out[i] = (out[i] / peak).coerceIn(0f, 1f)
+        return out
+    }
+
+    /** 这些格式系统解码器基本都能放，直接进播放器而不是只给一页文字 */
+    private val PLAYABLE_EXT = setOf(
+        "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus",
+        "wav", "wave", "amr", "mka", "m4r", "3gp", "mp2", "mpeg3"
+    )
+
+    fun playable(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in PLAYABLE_EXT
 
     private fun sampleAt(b: ByteArray, at: Int, bits: Int, bigEndian: Boolean, unsigned8: Boolean): Float = when (bits) {
         8 -> ((if (unsigned8) (b[at].toInt() and 0xFF) - 128 else b[at].toInt()).toFloat()) / 128f
@@ -248,7 +291,7 @@ object AudioView {
         if (duration > 0) sb.append("<div class=\"k\">时长：").append(fmtMs(duration)).append("</div>")
         if (bitrate.isNotBlank()) sb.append("<div class=\"k\">码率：").append(bitrate.toLongOrNull()?.div(1000) ?: bitrate).append(" kbps</div>")
         sb.append("<div class=\"k\">大小：").append(f.length() / 1024).append(" KB</div>")
-        sb.append("<div class=\"w\">这个格式要解码成 PCM 才能画波形，当前版本先给标签和封面；波形在下一版补。</div>")
+        sb.append("<div class=\"w\">这个格式系统播放器解不了，先给你标签和封面；点右上角分享可以用别的播放器打开。</div>")
         sb.append("</body></html>")
         val dir = File(ctx.cacheDir, "audioview").apply { mkdirs() }
         val out = File(dir, "meta_${f.name.hashCode()}.html")

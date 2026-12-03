@@ -743,8 +743,18 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             return
         }
     }
-    // 音频：aiff/aifc/au/wav 画真实波形，opus/ogg/flac 给标签+封面
+    // 音频：默认直接进播放器（同目录的音频排成播放列表，波形画在播放页里）
     if (com.luogen.filehub.data.AudioView.supports(item.name)) {
+        if (com.luogen.filehub.data.AudioView.playable(item.name)) {
+            val audios = siblings.filter {
+                com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == com.luogen.filehub.model.Cat.AUDIO
+            }
+            val list = if (audios.any { it.path == item.path }) audios.map { it.path } else listOf(item.path)
+            val idx = list.indexOf(item.path).coerceAtLeast(0)
+            nav.push(Screen.AudioView(list, idx))
+            return
+        }
+        // 系统解码器放不了的（ape/wv/wma/aiff/au…）：给波形或标签，并写清为什么没直接播
         val page = try { com.luogen.filehub.data.AudioView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
             nav.push(Screen.WebView(page))
