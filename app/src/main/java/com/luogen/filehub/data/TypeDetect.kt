@@ -1238,6 +1238,7 @@ object TypeDetect {
         all.addAll(TypeDetectWide.AUDIO_EXT); all.addAll(TypeDetectWide.DOC_EXT)
         all.addAll(TypeDetectWide.ARCHIVE_EXT); all.addAll(TypeDetectWide.TEXT_EXT)
         all.addAll(TypeDetectWide.LABELS.keys)
+        all.addAll(CodeLang.EXT)
         return all.size
     }
 
@@ -1257,6 +1258,7 @@ object TypeDetect {
         more5Label(e)?.let { return it }
         more6Label(e)?.let { return it }
         more7Label(e)?.let { return it }
+        CodeLang.labelOf(e)?.let { return it }
         TypeDetectWide.labelOf(e)?.let { return it }
         TypeDetectExtra.labelOf(e)?.let { return it }
         val known = when {

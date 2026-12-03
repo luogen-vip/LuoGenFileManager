@@ -516,6 +516,8 @@ sealed class Screen {
     data class ArchiveView(val path: String) : Screen()
     /** 字体文件：用系统字体引擎直接渲染样张 */
     data class FontView(val path: String) : Screen()
+    /** 代码：语法高亮 + 行号 */
+    data class CodeView(val path: String) : Screen()
     data class GlobalSearch(val query: String) : Screen()
     data class CleanCat(val cat: com.luogen.filehub.model.Cat) : Screen()
     object Vault : Screen()
@@ -542,6 +544,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.PdfView -> "pdf|" + enc(path)
     is Screen.ArchiveView -> "archive|" + enc(path)
     is Screen.FontView -> "font|" + enc(path)
+    is Screen.CodeView -> "code|" + enc(path)
     is Screen.GlobalSearch -> "search|" + enc(query)
     is Screen.CleanCat -> "clean|" + cat.name
     is Screen.Vault -> "vault"
@@ -587,6 +590,7 @@ private fun routeToScreen(route: String): Screen? {
         "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.WebView(it.absolutePath) }
         "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
         "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
+        "code" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.CodeView(it.absolutePath) }
         "pdf" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.PdfView(it.absolutePath) }
         "archive" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.ArchiveView(it.absolutePath) }
         "search" -> path(1)?.let { Screen.GlobalSearch(it) }
@@ -669,6 +673,11 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                     "这个文档里没抽出可显示的文字（可能内容全是图片，或文件已损坏）",
                     android.widget.Toast.LENGTH_LONG
                 ).show()
+                return
+            }
+            // 代码文件：语法高亮预览（Kotlin / Java / Python / JS / TS / C / C++ / Go / Rust …）
+            if (com.luogen.filehub.data.CodeLang.of(ext) != null && file.length() <= 4L * 1024 * 1024) {
+                nav.push(Screen.CodeView(item.path))
                 return
             }
             // 字体文件：直接渲染样张（TTF / OTF / TTC / OTC）
