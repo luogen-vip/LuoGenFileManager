@@ -148,50 +148,6 @@ class UninstallService : AccessibilityService() {
         }
     }
 
-    /**
-     * 「解析错误 / 解析包时出现问题」这种坏包对话框：自己点掉。
-     * 不走引擎那套窗口过滤（系统对话框的包名千奇百怪，以前就是在这里漏掉的），
-     * 直接读当前窗口的文字，认得出来就点「确定」，顺手返回 false/true 告诉调用方。
-     */
-    fun tryDismissParseError(): Boolean {
-        if (InstallCenter.closing || InstallCenter.tidy) return false
-        val root = rootInActiveWindow ?: return false
-        // 关键：绝不看我们自己 APP 的界面（结果列表里就写着「安装包解析失败」，以前会误判）
-        val rp = root.packageName?.toString() ?: return false
-        if (rp == packageName) return false
-        val texts = ArrayList<String>()
-        walk(root) { n -> labelOf(n)?.let { if (it.isNotBlank()) texts.add(it) } }
-        if (texts.isEmpty()) return false
-        val all = texts.joinToString(" ")
-        val lowAll = all.lowercase()
-        // 只认明确的“坏了”提示，绝不用「解析包 / 解析安装包」这种会被
-        // 「正在解析安装包…」命中的词，否则会把正常安装按成取消
-        val hasProgress = all.contains("正在解析") || all.contains("正在安装") || all.contains("正在校验") ||
-            all.contains("正在验证") || all.contains("正在准备") || all.contains("检测中") ||
-            lowAll.contains("installing") || lowAll.contains("verifying")
-        val looksParseBad = !hasProgress && (
-            all.contains("解析错误") || all.contains("解析包时出现问题") ||
-                all.contains("解析软件包时出现问题") || all.contains("安装包已损坏") ||
-                all.contains("安装包损坏") || all.contains("安装文件损坏") ||
-                all.contains("不是有效的安装包") || all.contains("无效的安装包") ||
-                lowAll.contains("problem parsing") || lowAll.contains("parse error") ||
-                (all.contains("解析") && all.contains("错误"))
-            )
-        if (!looksParseBad) return false
-        // 没有「确定」按钮就什么都不做：宁可不动，也绝不按返回（按返回=取消安装）
-        var t: AccessibilityNodeInfo? = null
-        walk(root) { n ->
-            if (t == null) {
-                val l = labelOf(n)
-                if (l == "确定" || l == "确认" || l == "好的" || l == "知道了" || l == "OK") t = n
-            }
-        }
-        if (t == null) return false
-        clickNode(t)
-        InstallCenter.log("看到「解析错误」弹窗，已点「确定」")
-        return true
-    }
-
     /** 外部主动催一次安装页（装完之后点「完成」用） */
     fun kickInstall() {
         ensureInstallLoop()
@@ -509,13 +465,6 @@ class UninstallService : AccessibilityService() {
         // 所以不能再让下面的 pn == packageName 提前 return —— 返回关弹窗的那一瞬间
         // 活动窗口可能正好是我们 APP，之前就是这样把引擎整段跳过了（该点不点）。
         if (InstallCenter.autoRunning && !InstallCenter.closing && !InstallCenter.tidy) {
-            // 坏包（解析错误）对话框最优先：点掉它，直接换下一个
-            try {
-                if (InstallCenter.currentLabel.isNotBlank() && tryDismissParseError()) {
-                    InstallCenter.noteParseError()
-                    return
-                }
-            } catch (_: Throwable) {}
             // 自动安装只由引擎一个人说了算：它不认这一屏就不动。
             // 绝不落到下面那套旧逻辑上（两套逻辑抢着点，正是「时灵时不灵 + 点到推荐位」的来源）
             try { LegacyEngine.handle(this) } catch (_: Throwable) {}
