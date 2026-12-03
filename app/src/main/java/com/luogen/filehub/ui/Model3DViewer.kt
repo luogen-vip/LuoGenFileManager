@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.sp
 import com.luogen.filehub.data.Mesh3D
 import com.luogen.filehub.data.SvgPreview
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.cos
@@ -172,17 +173,31 @@ private fun ModelCanvas(mesh: Mesh3D.Mesh, ctx: android.content.Context) {
     var bitmap by remember(mesh) { mutableStateOf<Bitmap?>(null) }
     var rendering by remember(mesh) { mutableStateOf(true) }
     var rough by remember(mesh) { mutableStateOf(false) }
+    // 手指还在动：先用低清出图跟手，停下来 180ms 后再补一张全清
+    var interacting by remember(mesh) { mutableStateOf(false) }
 
     // 顶点归一化只做一次：居中到原点、最大半径缩到 1
     val norm = remember(mesh) { normalize(mesh) }
 
     LaunchedEffect(rotX, rotY, zoom, size) {
         if (size.width <= 0 || size.height <= 0) return@LaunchedEffect
-        rendering = true
-        val bmp = withContext(Dispatchers.Default) {
-            renderMesh(norm, mesh.indices, rotX, rotY, zoom, size.width, size.height, rough)
+        // 出手之后停一下，再补全清图
+        if (interacting) {
+            kotlinx.coroutines.delay(180)
+            interacting = false
         }
-        bitmap = bmp
+    }
+
+    LaunchedEffect(rotX, rotY, zoom, size, interacting) {
+        if (size.width <= 0 || size.height <= 0) return@LaunchedEffect
+        rendering = true
+        val ctx = kotlin.coroutines.coroutineContext
+        val low = interacting
+        val bmp = withContext(Dispatchers.Default) {
+            // 中途被新的手势打断就放弃，别让几张旧图排队挤占 CPU
+            renderMesh(norm, mesh.indices, rotX, rotY, zoom, size.width, size.height, low) { !ctx.isActive }
+        }
+        if (bmp != null) bitmap = bmp
         rendering = false
     }
 
@@ -197,6 +212,7 @@ private fun ModelCanvas(mesh: Mesh3D.Mesh, ctx: android.content.Context) {
             }
             .pointerInput(mesh) {
                 detectTransformGestures { _, pan, gestureZoom, _ ->
+                    interacting = true
                     if (gestureZoom != 1f) zoom = (zoom * gestureZoom).coerceIn(0.3f, 8f)
                     if (pan.x != 0f || pan.y != 0f) {
                         rotY += pan.x * 0.25f
@@ -244,7 +260,7 @@ private fun ModelCanvas(mesh: Mesh3D.Mesh, ctx: android.content.Context) {
 }
 
 /** 居中 + 缩放到半径 1 的顶点数组 */
-private class NormMesh(val pos: FloatArray)
+private class NormMesh(val pos: FloatArray, val colors: FloatArray? = null)
 
 private fun normalize(mesh: Mesh3D.Mesh): NormMesh {
     val p = mesh.positions
@@ -270,7 +286,7 @@ private fun normalize(mesh: Mesh3D.Mesh): NormMesh {
         out[i + 2] = (p[i + 2] - cz) * s
         i += 3
     }
-    return NormMesh(out)
+    return NormMesh(out, mesh.colors)
 }
 
 /**
@@ -285,9 +301,12 @@ private fun renderMesh(
     zoom: Float,
     viewW: Int,
     viewH: Int,
-    rough: Boolean
-): Bitmap {
-    val outW = viewW.coerceIn(240, 900)
+    rough: Boolean,
+    cancel: () -> Boolean = { false }
+): Bitmap? {
+    // 拖动时：分辨率砍到 420 宽、三角形抽稀到 1.8 万以内，先把手指跟住
+    // 松手后：900 宽、全量三角形，补一张清晰的
+    val outW = if (rough) viewW.coerceIn(320, 460) else viewW.coerceIn(480, 900)
     val outH = (outW.toFloat() * viewH / viewW.coerceAtLeast(1)).toInt().coerceIn(240, 1400)
     val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
@@ -319,6 +338,7 @@ private fun renderMesh(
         val y1 = y0 * cosX - z1 * sinX
         val z2 = y0 * sinX + z1 * cosX
         val k = i / 3
+        if (k % 16384 == 0 && cancel()) return null
         xs[k] = x1; ys[k] = y1; zs[k] = z2
         val a = kotlin.math.abs(x1); if (a > maxAbs) maxAbs = a
         val b = kotlin.math.abs(y1); if (b > maxAbs) maxAbs = b
@@ -346,11 +366,14 @@ private fun renderMesh(
     }
 
     val triCount = indices.size / 3
-    val step = if (rough || triCount > 90_000) 3 else 1
+    val budget = if (rough) 12_000 else 160_000
+    val step = if (triCount > budget) (triCount / budget).coerceAtLeast(1) else 1
     data class Tri(val a: Int, val b: Int, val c: Int, val depth: Float)
     val list = ArrayList<Tri>(if (step == 1) triCount else triCount / step + 8)
     var t = 0
+    var guard = 0
     while (t + 2 < indices.size) {
+        if (++guard % 8192 == 0 && cancel()) return null
         val a = indices[t]; val b = indices[t + 1]; val c = indices[t + 2]
         if (a < n && b < n && c < n) {
             if (!sx[a].isNaN() && !sx[b].isNaN() && !sx[c].isNaN()) {
@@ -367,7 +390,7 @@ private fun renderMesh(
     edge.style = Paint.Style.STROKE
     edge.strokeWidth = 0.7f
     edge.color = AColor.argb(70, 10, 14, 20)
-    val drawEdges = list.size < 6000
+    val drawEdges = !rough && list.size < 5000
     val path = Path()
 
     // 光源（视图空间，指向光源）
@@ -396,9 +419,16 @@ private fun renderMesh(
             val d2 = kotlin.math.max(0f, nx * l2x + ny * l2y + nz * l2z)
             shade = (0.30f + 0.62f * d1 + 0.26f * d2).coerceIn(0f, 1.15f)
         }
-        val r = (0.58f * 255 * shade).toInt().coerceIn(0, 255)
-        val g = (0.70f * 255 * shade).toInt().coerceIn(0, 255)
-        val b = (0.94f * 255 * shade).toInt().coerceIn(0, 255)
+        var cr = 0.58f; var cg = 0.70f; var cb = 0.94f
+        val cols = mesh.colors
+        if (cols != null && cols.size >= n * 3) {
+            cr = (cols[tri.a * 3] + cols[tri.b * 3] + cols[tri.c * 3]) / 3f
+            cg = (cols[tri.a * 3 + 1] + cols[tri.b * 3 + 1] + cols[tri.c * 3 + 1]) / 3f
+            cb = (cols[tri.a * 3 + 2] + cols[tri.b * 3 + 2] + cols[tri.c * 3 + 2]) / 3f
+        }
+        val r = (cr * 255 * shade).toInt().coerceIn(0, 255)
+        val g = (cg * 255 * shade).toInt().coerceIn(0, 255)
+        val b = (cb * 255 * shade).toInt().coerceIn(0, 255)
         fill.color = AColor.rgb(r, g, b)
         canvas.drawPath(path, fill)
         if (drawEdges) canvas.drawPath(path, edge)
