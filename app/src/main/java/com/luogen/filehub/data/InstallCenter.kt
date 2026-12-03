@@ -335,7 +335,7 @@ object InstallCenter {
                         }
                     }
                 }
-                if (running && cur != null) {
+                if (running && auto && cur != null && !closing && !tidy) {
                     try {
                         if (UninstallService.instance?.tryDismissParseError() == true) noteParseError()
                     } catch (_: Throwable) {}
