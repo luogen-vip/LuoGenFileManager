@@ -703,15 +703,16 @@ private fun AudioInfoDialog(path: String, onDismiss: () -> Unit) {
         text = {
             val r = rows
             if (r == null) {
-                Text("正在读取…", color = TextDim, fontSize = 12.sp)
+                Text("正在读取…", color = Color(0xFF6B7280), fontSize = 12.sp)
             } else {
                 androidx.compose.foundation.layout.Column(
                     Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())
                 ) {
                     r.forEach { (k, v) ->
-                        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                            Text(k, color = TextDim, fontSize = 11.5.sp, modifier = Modifier.width(58.dp))
-                            Text(v, color = Color(0xFFE6E8EE), fontSize = 12.sp)
+                        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+                            // 弹窗是浅底，值必须用深色，否则白字白底什么都看不见
+                            Text(k, color = Color(0xFF6B7280), fontSize = 12.sp, modifier = Modifier.width(64.dp))
+                            Text(v, color = Color(0xFF14171F), fontSize = 12.5.sp)
                         }
                     }
                 }

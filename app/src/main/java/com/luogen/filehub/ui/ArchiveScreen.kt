@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -364,7 +365,25 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                         OutlinedButton(onClick = { FileOps.openWith(ctx, path) }) { Text("用其他应用打开") }
                     }
                 }
-                else -> LazyColumn(Modifier.fillMaxSize()) {
+                else -> {
+                    // 记住滚动位置：从压缩包里点文件/嵌套压缩包看完返回，停在原来那一行
+                    val memo = remember(path) { AppState.archiveScroll(path) }
+                    val listState = rememberLazyListState(
+                        initialFirstVisibleItemIndex = memo?.first ?: 0,
+                        initialFirstVisibleItemScrollOffset = memo?.second ?: 0
+                    )
+                    DisposableEffect(path) {
+                        onDispose {
+                            try {
+                                AppState.setArchiveScroll(
+                                    path,
+                                    listState.firstVisibleItemIndex,
+                                    listState.firstVisibleItemScrollOffset
+                                )
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                    LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
                     item {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -418,6 +437,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                         }
                     }
                     item { Spacer(Modifier.height(16.dp)) }
+                    }
                 }
             }
         }

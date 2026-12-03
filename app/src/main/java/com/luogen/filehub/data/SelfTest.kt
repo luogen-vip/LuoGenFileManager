@@ -188,7 +188,9 @@ object SelfTest {
             ImageDecodeExtra.decodeToCache(ctx, f) ?: throw IllegalStateException("解码失败")
         }
         check("图片 farbfeld") {
-            val f = File(d, "t.ff"); f.writeBytes("farbfeld".toByteArray() + be32(2) + be32(2) + ByteArray(16) { 0xC0.toByte() })
+            // 2×2 每像素 RGBA 各 2 字节 = 4×8 = 32 字节，之前只写了 16 字节，等于样本本身就是坏的
+            val f = File(d, "t.ff")
+            f.writeBytes("farbfeld".toByteArray() + be32(2) + be32(2) + ByteArray(32) { 0xC0.toByte() })
             ImageDecodeExtra.decodeToCache(ctx, f) ?: throw IllegalStateException("解码失败")
         }
 
@@ -200,7 +202,13 @@ object SelfTest {
             val f = File(d, "t.xcf"); f.writeBytes(xcf()); XcfView.page(ctx, f) ?: throw IllegalStateException("没生成页面")
         }
         check("相机 RAW 预览") {
-            val f = File(d, "t.cr3"); f.writeBytes(ByteArray(4096) + JPG + ByteArray(512))
+            // 真 RAW 里的内嵌预览都远大于 8KB，挖图逻辑会跳过太小的缩略图，
+            // 样本必须做成同样"够大"的 JPEG，否则测的是样本不是代码
+            val big = java.io.ByteArrayOutputStream()
+            big.write(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()))
+            big.write(ByteArray(9000))  // 挖图逻辑会忽略小于 8KB 的缩略图，样本必须过这个门槛
+            big.write(byteArrayOf(0xFF.toByte(), 0xD9.toByte()))
+            val f = File(d, "t.cr3"); f.writeBytes(ByteArray(4096) + big.toByteArray() + ByteArray(512))
             val p = RawView.extract(ctx, f)
             if (p.isEmpty()) throw IllegalStateException("没挖到内嵌预览")
             "${p.size} 张预览"
