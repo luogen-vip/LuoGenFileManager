@@ -277,6 +277,8 @@ object TypeDetect {
         if (ascii(b, 0, 4) == "%PDF") return "pdf"
         if (ascii(b, 0, 4) == "Rar!") return "rar"
         if (m(0) == 0x37 && m(1) == 0x7A && m(2) == 0xBC && m(3) == 0xAF) return "7z"
+        if (b.size > 262 && ascii(b, 257, 5) == "ustar") return "tar"
+        if (m(0) == 0x37 && m(1) == 0x7A && m(2) == 0xBC && m(3) == 0xAF) return "7z"
         if (m(0) == 0x50 && m(1) == 0x4B) {
             // zip 家族（可能是 docx/xlsx/apk）
             if (f.length() > 30) {
