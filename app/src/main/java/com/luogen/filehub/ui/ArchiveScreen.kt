@@ -247,6 +247,38 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
         }
     }
 
+    /** 直接在应用里预览压缩包内的单个条目：解到缓存，不落到 Download */
+    fun previewThis(entry: ArchiveEntry) {
+        if (entry.encrypted && password == null) {
+            askPassword(entry.name, false) { retryAfterPwd = null; previewThis(entry) }
+            return
+        }
+        scope.launch {
+            val cache = File(ctx.cacheDir, "arcview/" + entry.name.hashCode())
+            prog = Prog("正在解出这一个文件", null, entry.name)
+            val r = withContext(Dispatchers.IO) {
+                try { ArchiveUtil.extractOne(file, entry.name, cache, password) } catch (_: Throwable) { null }
+            }
+            prog = null
+            val target = File(cache, entry.name)
+            if (target.exists() && target.isFile) {
+                pendingEntry = null
+                openItem(
+                    ctx, nav,
+                    com.luogen.filehub.model.FileItem(
+                        path = target.absolutePath,
+                        name = target.name,
+                        size = target.length(),
+                        mime = ""
+                    ),
+                    emptyList()
+                )
+            } else {
+                toast = r?.message ?: "这个条目解不出来：可能加密了，或者本身已损坏"
+            }
+        }
+    }
+
     Scaffold(
         containerColor = BgDeep,
         topBar = {
@@ -433,18 +465,26 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
             title = { Text("查看「${e.name.substringAfterLast('/')}」") },
             text = {
                 Text(
-                    "压缩包里的文件需要先解压才能预览。要现在就解压到 Download/${nameNoExt(file.name)} 并打开吗？",
+                    "可以直接预览（只解到缓存，不占 Download 空间）；也可以解压到 Download/${nameNoExt(file.name)} 留在手机里。",
                     fontSize = 13.sp
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
                     val entry = e
-                    pendingEntry = null
-                    extractThis(entry)
-                }) { Text("解压并查看") }
+                    previewThis(entry)
+                }) { Text("直接预览") }
             },
-            dismissButton = { TextButton(onClick = { pendingEntry = null }) { Text("先不解压") } }
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val entry = e
+                        pendingEntry = null
+                        extractThis(entry)
+                    }) { Text("解压到 Download") }
+                    TextButton(onClick = { pendingEntry = null }) { Text("取消") }
+                }
+            }
         )
     }
 
