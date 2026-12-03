@@ -628,6 +628,21 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         nav.push(Screen.Browse(file.absolutePath))
         return
     }
+    // ICO / CUR / ICNS 图标：系统图库不认，这里解成位图再看
+    if (com.luogen.filehub.data.IcoDecoder.supports(item.name)) {
+        val bmp = try { com.luogen.filehub.data.IcoDecoder.decode(file) } catch (_: Throwable) { null }
+        if (bmp != null) {
+            try {
+                val dir = File(ctx.cacheDir, "icons")
+                if (!dir.exists()) dir.mkdirs()
+                val out = File(dir, item.name.hashCode().toString() + ".png")
+                java.io.FileOutputStream(out).use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                nav.push(Screen.ImageView(listOf(out.absolutePath), 0, "dir"))
+                return
+            } catch (_: Throwable) {
+            }
+        }
+    }
     // SVG / SVGZ：走专门的矢量查看器（可看源码、导出高清 PNG），
     // 不能丢给图片查看器——它渲染不了矢量，只会是一张白图
     if (com.luogen.filehub.data.SvgPreview.supports(item.name)) {
