@@ -32,6 +32,40 @@ import java.net.URLDecoder
  * 这些地方普通应用一律读写不了。提前认出来，就不用等操作失败才解释。
  */
 object PathGuard {
+    /** 本应用自己的目录：这些地方永远算“能读”，不再一律套用 /data 不可读的结论 */
+    private val selfDirs = java.util.Collections.synchronizedList(ArrayList<String>())
+
+    fun registerSelf(ctx: Context) {
+        val ctx1 = ctx.applicationContext ?: ctx
+        val dirs = ArrayList<String>()
+        fun add(f: File?) {
+            try {
+                if (f != null) dirs.add(f.absolutePath.trimEnd('/'))
+            } catch (_: Throwable) {}
+        }
+        add(ctx1.filesDir); add(ctx1.cacheDir); add(ctx1.noBackupFilesDir); add(ctx1.codeCacheDir)
+        add(try { ctx1.dataDir } catch (_: Throwable) { null })
+        try { ctx1.getExternalFilesDirs(null).forEach { add(it) } } catch (_: Throwable) {}
+        try { ctx1.externalCacheDir?.let { add(it) } } catch (_: Throwable) {}
+        selfDirs.clear()
+        selfDirs.addAll(dirs.filter { it.isNotEmpty() })
+        // 包名对应的私有目录（/data/data/<包名>、/data/user/0/<包名>）
+        val pkg = ctx1.packageName
+        if (!pkg.isNullOrEmpty()) {
+            selfDirs.add("/data/data/$pkg")
+            selfDirs.add("/data/user/0/$pkg")
+        }
+    }
+
+    fun isSelf(path: String): Boolean {
+        val p = path.trim().trimEnd('/')
+        if (p.isEmpty()) return false
+        for (d in selfDirs) {
+            if (p == d || p.startsWith("$d/")) return true
+        }
+        return false
+    }
+
     private val roots = listOf(
         "/data/app", "/data/data", "/data/user", "/data/dalvik-cache", "/data/misc",
         "/data/local", "/data/adb", "/data/system", "/data/tombstones",
@@ -41,12 +75,15 @@ object PathGuard {
     fun isLocked(path: String): Boolean {
         val p = path.trim().lowercase()
         if (p.isEmpty()) return false
+        if (isSelf(path.trim())) return false
         return roots.any { p == it || p.startsWith("$it/") }
     }
 
     fun reason(path: String): String {
         val p = path.trim().lowercase()
         return when {
+            isSelf(path.trim()) ->
+                "这是本应用自己的目录，正常情况下能读；现在读不到，通常是目标文件已被删除、被系统清理，或者被别的进程占用。"
             p.startsWith("/data/app") ->
                 "这是系统安装目录里的安装包（安装后由系统保管），只有系统能读写：本应用打不开、也删不掉。想把应用移除，请到「应用 → 已安装」点它的「卸载」。"
             p.startsWith("/data/") ->
@@ -129,17 +166,20 @@ object PathProbe {
         val cands = PathJump.candidates(raw)
         if (cands.isEmpty()) return Result(NONE)
         val head = cands.first()
-        if (PathGuard.isLocked(head.absolutePath)) {
-            return Result(LOCKED, head, emptyList(), PathGuard.reason(head.absolutePath))
-        }
         val target = cands.firstOrNull { it.exists() }
         if (target == null) {
+            // 只有“真的不存在”时才去猜原因；存在的话一律按实际读写结果说话
+            if (PathGuard.isLocked(head.absolutePath)) {
+                return Result(LOCKED, head, emptyList(), PathGuard.reason(head.absolutePath))
+            }
             val p = head.absolutePath.lowercase()
             val priv = p.contains("/android/data") || p.contains("/android/obb") ||
                 p.startsWith("/data/") || p.startsWith("/root")
             return if (priv) Result(
                 LOCKED, head, emptyList(),
-                "这个路径在其他应用的私有目录里，系统不允许本应用读取，所以看不到里面的内容"
+                if (PathGuard.isSelf(head.absolutePath))
+                    "这个路径不存在：本应用自己的目录里没有这个文件或文件夹，可能已经被删了。"
+                else "这个路径在其他应用的私有目录里，系统不允许本应用读取，所以看不到里面的内容"
             ) else Result(
                 MISSING, head, emptyList(),
                 "这个路径在手机里不存在，可能被移动、改名或删除了"
@@ -150,12 +190,22 @@ object PathProbe {
                 target.listFiles()
             } catch (_: Throwable) {
                 null
-            } ?: return Result(LOCKED, target, emptyList(), "这个文件夹确实存在，但系统没给本应用读取权限")
+            } ?: return Result(
+                LOCKED, target, emptyList(),
+                if (PathGuard.isSelf(target.absolutePath))
+                    "这个文件夹是本应用的，但这次列出内容失败（可能刚被删除或正被占用），可以返回重点一次。"
+                else "这个文件夹确实存在，但系统没给本应用读取权限"
+            )
             val list = kids.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() }))
                 .map { PathJump.itemOf(it) }
             return Result(DIR, target, list, if (list.isEmpty()) "这个文件夹是空的，里面没有文件" else "")
         }
-        if (!target.canRead()) return Result(LOCKED, target, emptyList(), "这个文件确实存在，但没有读取权限")
+        if (!target.canRead()) return Result(
+            LOCKED, target, emptyList(),
+            if (PathGuard.isSelf(target.absolutePath))
+                "文件存在，但本应用读不了它（可能被系统正在占用）；稍后再试或换一个位置。"
+            else "这个文件确实存在，但没有读取权限"
+        )
         return Result(FILE, target, listOf(PathJump.itemOf(target)), "")
     }
 }
