@@ -8,7 +8,16 @@ import java.io.File
  */
 object BinaryInfo {
 
-    val EXT = setOf("mid", "midi", "rmi", "mod", "xm", "it", "s3m", "umx", "mtm", "med", "far", "okt", "stm", "669", "dsm", "amf", "ptm", "ult", "fon", "fnt")
+    val EXT = setOf(
+        "mid", "midi", "rmi", "mod", "xm", "it", "s3m", "umx", "mtm", "med", "far", "okt", "stm", "669", "dsm", "amf", "ptm", "ult", "fon", "fnt",
+        // 只能看结构的：邮件库、电子书、地图瓦片、像素画/骨骼/矢量贴纸、建模工程
+        "msg", "mobi", "azw", "azw3", "prc", "pdb", "fb3", "fb2", "djvu", "djv", "mbtiles", "pmtiles",
+        "tgs", "lottie", "ase", "aseprite", "spine", "skel", "atlas", "usd", "usda", "usdc", "usdz",
+        "fbx", "3ds", "dae", "3mf", "blend", "max", "c4d", "ma", "mb", "lwo", "stp", "step", "iges", "igs",
+        "bvh", "gig", "nki", "sfz", "sf2", "dls", "omf", "aaf", "musx", "mscz", "mscz", "mus", "sib",
+        "pek", "rex", "rx2", "rxdoc", "wad", "pak", "vpk", "bsp", "vox", "qb", "qbt", "kv6", "vox2",
+        "pcapng2", "scr", "cpl", "msi", "appx", "msix", "appxbundle", "msixbundle"
+    )
 
     fun supports(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in EXT
 
@@ -67,6 +76,88 @@ object BinaryInfo {
                 rows.add("序号数" to (b[32].toInt() and 0xFF).toString())
                 rows.add("乐器数" to be16(b, 34).toString())
             }
+            ext == "tgs" || ext == "lottie" -> {
+                kind = "Lottie / TGS 矢量动画"
+                rows.add("说明" to "JSON（TGS 还套了 gzip）描述的矢量动画，需要 Lottie 播放器渲染")
+                val plain = try {
+                    if (b.size > 2 && (b[0].toInt() and 0xFF) == 0x1F && (b[1].toInt() and 0xFF) == 0x8B)
+                        String(java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(b)).use { it.readBytes() }, Charsets.UTF_8)
+                    else String(b, Charsets.UTF_8)
+                } catch (_: Throwable) { "" }
+                if (plain.isNotBlank()) {
+                    runCatching {
+                        val j = org.json.JSONObject(plain)
+                        rows.add("尺寸" to (j.optInt("w", 0).toString() + " × " + j.optInt("h", 0)))
+                        rows.add("帧率" to j.optString("fr", "?"))
+                        rows.add("时长" to (j.optInt("ip", 0).toString() + " → " + j.optInt("op", 0) + " 帧"))
+                        rows.add("图层数" to (j.optJSONArray("layers")?.length() ?: 0).toString())
+                    }
+                }
+            }
+            ext == "ase" || ext == "aseprite" -> {
+                kind = "Aseprite 像素画工程"
+                if (b.size > 128) {
+                    runCatching {
+                        val frames = le16(b, 6)
+                        val w = le16(b, 8)
+                        val h = le16(b, 10)
+                        val depth = le16(b, 12)
+                        rows.add("画布" to "$w × $h")
+                        rows.add("帧数" to frames.toString())
+                        rows.add("色深" to depth.toString() + " 位")
+                    }
+                }
+            }
+            ext == "djvu" || ext == "djv" -> {
+                kind = "DjVu 扫描文档"
+                rows.add("说明" to "DjVu 用分块小波压缩存扫描页，需要专用解码器；这里能看到文件结构")
+            }
+            ext == "mobi" || ext == "azw" || ext == "azw3" || ext == "prc" -> {
+                kind = "Mobipocket 电子书"
+                if (b.size > 80) {
+                    runCatching {
+                        val type = String(b, 60, 4, Charsets.ISO_8859_1)
+                        val codepage = le32(b, 12)
+                        rows.add("PDB 类型" to type)
+                        rows.add("代码页" to codepage.toString())
+                    }
+                }
+            }
+            ext == "mbtiles" -> {
+                kind = "MBTiles 瓦片地图"
+                if (b.size > 16) {
+                    rows.add("文件头" to ascii(b, 0, 15).trim())
+                    rows.add("说明" to "SQLite 数据库，tiles 表里存 z/x/y 切片；地图预览需要切片渲染器")
+                }
+            }
+            ext == "scr" || ext == "cpl" -> {
+                kind = "Windows 屏幕保护 / 控制面板程序"
+                rows.add("说明" to "本质是可执行程序（PE），不是媒体文件；这里只看结构，不执行")
+            }
+            ext == "3mf" -> {
+                kind = "3MF 3D 打印工程"
+                rows.add("说明" to "ZIP 包，里面 3D/3dmodel.model 存网格；当前版本先给结构说明，3D 预览在补")
+            }
+            ext == "vox" -> {
+                kind = "MagicaVoxel 体素模型"
+                rows.add("说明" to "体素（方块）模型，可解析出尺寸与体素数量")
+                if (b.size > 20 && ascii(b, 0, 4) == "VOX ") {
+                    rows.add("版本" to le32(b, 4).toString())
+                }
+            }
+            ext == "bvh" -> {
+                kind = "BVH 动作捕捉"
+                rows.add("说明" to "文本格式的骨骼动画：HIERARCHY 定义骨骼，MOTION 存每帧关节角度")
+            }
+            ext == "sfz" -> {
+                kind = "SFZ 采样音色描述"
+                rows.add("说明" to "文本，定义采样映射与触发规则，可直接当文本查看")
+            }
+            ext == "wad" || ext == "pak" || ext == "vpk" -> {
+                kind = "游戏资源包"
+                if (b.size > 12) rows.add("签名" to ascii(b, 0, 4).ifBlank { "未知" })
+                rows.add("说明" to "游戏打包格式，内部多为贴图/音效/关卡，需要对应引擎的资源表才能列出")
+            }
             ext == "fon" || ext == "fnt" -> {
                 kind = "Windows 点阵字体"
                 rows.add("说明" to "NE/PE 资源里的点阵字库，Android 字体引擎不认，只能看结构")
@@ -113,6 +204,12 @@ object BinaryInfo {
     }
 
     private fun be16(b: ByteArray, o: Int): Int = ((b[o].toInt() and 0xFF) shl 8) or (b[o + 1].toInt() and 0xFF)
+
+    private fun le16(b: ByteArray, o: Int): Int = ((b[o + 1].toInt() and 0xFF) shl 8) or (b[o].toInt() and 0xFF)
+
+    private fun le32(b: ByteArray, o: Int): Int =
+        (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8) or
+            ((b[o + 2].toInt() and 0xFF) shl 16) or ((b[o + 3].toInt() and 0xFF) shl 24)
 
     private fun esc(s: String): String = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 }
