@@ -159,12 +159,8 @@ object LegacyEngine {
                 listOf(listOf("确定", "确认", "好的", "知道了", "关闭", "OK")),
                 exact = true
             )
-            if (okBtn != null) {
-                click(svc, okBtn)
-            } else {
-                // 没有确定按钮就按一下返回，把这个对话框收掉
-                doBack(svc, allText)
-            }
+            // 没有确定按钮就什么都不做（按返回等于取消安装，不能乱按）
+            if (okBtn != null) click(svc, okBtn) else return false
             try {
                 InstallCenter.noteParseError()
             } catch (_: Throwable) {}
@@ -844,8 +840,8 @@ object LegacyEngine {
     )
     /** 安装包本身坏了 / 不是这个系统能识别的包：系统会弹「解析错误 · 解析包时出现问题」 */
     private val PARSE_FAIL_KEYS = listOf(
-        "解析错误", "解析包时出现问题", "解析软件包时出现问题", "解析安装包", "安装包解析",
-        "安装包损坏", "安装包已损坏", "安装文件损坏", "无法解析", "不是有效的安装包",
+        "解析错误", "解析包时出现问题", "解析软件包时出现问题",
+        "安装包损坏", "安装包已损坏", "安装文件损坏", "不是有效的安装包", "无效的安装包",
         "problem parsing the package", "parse error", "invalid package"
     )
 

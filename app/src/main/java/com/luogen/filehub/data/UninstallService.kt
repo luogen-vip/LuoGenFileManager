@@ -164,27 +164,31 @@ class UninstallService : AccessibilityService() {
         if (texts.isEmpty()) return false
         val all = texts.joinToString(" ")
         val lowAll = all.lowercase()
-        val looksParseBad =
-            all.contains("解析包") || all.contains("解析软件包") || all.contains("解析安装包") ||
-                all.contains("解析错误") || all.contains("安装包已损坏") || all.contains("安装包损坏") ||
-                all.contains("安装文件损坏") || all.contains("不是有效的安装包") || all.contains("无效的安装包") ||
+        // 只认明确的“坏了”提示，绝不用「解析包 / 解析安装包」这种会被
+        // 「正在解析安装包…」命中的词，否则会把正常安装按成取消
+        val hasProgress = all.contains("正在解析") || all.contains("正在安装") || all.contains("正在校验") ||
+            all.contains("正在验证") || all.contains("正在准备") || all.contains("检测中") ||
+            lowAll.contains("installing") || lowAll.contains("verifying")
+        val looksParseBad = !hasProgress && (
+            all.contains("解析错误") || all.contains("解析包时出现问题") ||
+                all.contains("解析软件包时出现问题") || all.contains("安装包已损坏") ||
+                all.contains("安装包损坏") || all.contains("安装文件损坏") ||
+                all.contains("不是有效的安装包") || all.contains("无效的安装包") ||
                 lowAll.contains("problem parsing") || lowAll.contains("parse error") ||
                 (all.contains("解析") && all.contains("错误"))
+            )
         if (!looksParseBad) return false
+        // 没有「确定」按钮就什么都不做：宁可不动，也绝不按返回（按返回=取消安装）
         var t: AccessibilityNodeInfo? = null
         walk(root) { n ->
             if (t == null) {
                 val l = labelOf(n)
-                if (l == "确定" || l == "确认" || l == "好的" || l == "知道了" || l == "关闭" || l == "OK") t = n
+                if (l == "确定" || l == "确认" || l == "好的" || l == "知道了" || l == "OK") t = n
             }
         }
-        if (t != null) {
-            clickNode(t!!)
-            InstallCenter.log("看到「解析错误」弹窗，已点「确定」")
-        } else {
-            backOut(1)
-            InstallCenter.log("看到「解析错误」弹窗，没有确定按钮，按了返回")
-        }
+        if (t == null) return false
+        clickNode(t)
+        InstallCenter.log("看到「解析错误」弹窗，已点「确定」")
         return true
     }
 
