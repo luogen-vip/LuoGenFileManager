@@ -7,17 +7,20 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -49,6 +52,9 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
     var loading by remember(path) { mutableStateOf(true) }
     var truncated by remember(path) { mutableStateOf(false) }
     var wrap by remember(path) { mutableStateOf(true) }
+    var rawText by remember(path) { mutableStateOf("") }
+    var toast by remember(path) { mutableStateOf<String?>(null) }
+    val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(path) {
         val out = ArrayList<AnnotatedString>()
@@ -68,6 +74,7 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
                 }
             } else f.readText()
 
+            rawText = text
             var inBlock = false
             // split 出来多少行就是多少行：文件末尾的换行不再额外多出一个空行编号
             val raw = text.split("\n")
@@ -88,6 +95,11 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
     }
 
     BackHandler { nav.pop() }
+    LaunchedEffect(toast) {
+        val t = toast ?: return@LaunchedEffect
+        kotlinx.coroutines.delay(1800)
+        if (toast == t) toast = null
+    }
 
     Column(
         Modifier
@@ -105,12 +117,26 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
             }
             Column(Modifier.weight(1f)) {
                 Text(f.name, color = C_PLAIN, fontSize = 15.sp, maxLines = 1)
+                val tip = toast
                 Text(
-                    "${lang?.name ?: "纯文本"} · ${lines.size} 行 · ${sizeText(f.length())}" +
-                        if (truncated) " · 只显示前 $MAX_LINES 行" else "",
-                    color = Color(0xFF8C93A8),
-                    fontSize = 11.sp
+                    tip ?: ("${lang?.name ?: "纯文本"} · ${lines.size} 行 · ${sizeText(f.length())}" +
+                        if (truncated) " · 只显示前 $MAX_LINES 行" else ""),
+                    color = if (tip != null) Color(0xFF7FB2FF) else Color(0xFF8C93A8),
+                    fontSize = 11.sp,
+                    maxLines = 1
                 )
+            }
+            IconButton(onClick = {
+                // 直接复制纯文本，不靠长按选择：几万行的文件长按「全选」会把主线程卡死
+                val clip = rawText
+                if (clip.isEmpty()) {
+                    toast = "没有可复制的内容"
+                } else {
+                    clipboard.setText(AnnotatedString(clip))
+                    toast = "已复制 ${lines.size} 行（${clip.length} 个字符）"
+                }
+            }) {
+                Icon(Icons.Filled.ContentCopy, contentDescription = "复制全部", tint = C_PLAIN)
             }
             Text(
                 if (wrap) "自动换行 开" else "自动换行 关",
@@ -134,25 +160,29 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
             return
         }
 
-        SelectionContainer {
-            if (wrap) {
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 24.dp)
-                ) {
-                    lines.forEachIndexed { idx, line -> CodeRow(idx, line, wrap = true) }
+        // 行数一多，Compose 的「长按 → 全选」要traverse上千个 Text，直接卡死主线程（用户遇到的死机就是这个）。
+        // 所以大文件关掉长按选择，改成右上角一键复制；小文件照旧可以拖动选中。
+        val allowSelect = lines.size <= 500
+        if (allowSelect) {
+            SelectionContainer {
+                val base = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                val scrollMod = if (wrap) base else base.horizontalScroll(rememberScrollState())
+                Column(scrollMod.padding(bottom = 24.dp)) {
+                    lines.forEachIndexed { idx, line -> CodeRow(idx, line, wrap = wrap) }
                 }
-            } else {
-                // 整块横向滑动：左右拖动的是整段代码，不是单独某一行
-                Column(
-                    Modifier
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(bottom = 24.dp)
-                ) {
-                    lines.forEachIndexed { idx, line -> CodeRow(idx, line, wrap = false) }
+            }
+        } else {
+            LazyColumn(Modifier.fillMaxSize().padding(bottom = 24.dp)) {
+                items(count = lines.size) { idx -> CodeRow(idx, lines[idx], wrap = wrap) }
+                item {
+                    Text(
+                        "这个文件 ${lines.size} 行，长按选择已关闭（大文件全选会把界面卡死）。要整份内容点右上角「复制」按钮。",
+                        color = Color(0xFF8C93A8),
+                        fontSize = 11.5.sp,
+                        modifier = Modifier.padding(16.dp)
+                    )
                 }
             }
         }
