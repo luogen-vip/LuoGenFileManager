@@ -716,6 +716,11 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 ).show()
                 return
             }
+            // 网页文件必须排在代码分支前面：html/htm 也属于「代码语言」，但用户要的是渲染后的网页
+            if (ext in WEB_EXT) {
+                nav.push(Screen.WebView(item.path))
+                return
+            }
             // 代码文件：语法高亮预览（Kotlin / Java / Python / JS / TS / C / C++ / Go / Rust …）
             if (com.luogen.filehub.data.CodeLang.of(ext) != null && file.length() <= 4L * 1024 * 1024) {
                 nav.push(Screen.CodeView(item.path))
