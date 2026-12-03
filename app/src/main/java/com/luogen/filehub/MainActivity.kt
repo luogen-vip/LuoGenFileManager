@@ -646,6 +646,78 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             }
         }
     }
+    // 邮件 .eml：解析主题、收发件人、正文与附件
+    if (com.luogen.filehub.data.MailView.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.MailView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // 电子书 .epub：按 spine 顺序拼正文
+    if (com.luogen.filehub.data.EbookView.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.EbookView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // 漫画包 .cbz/.cbr/.cbt：解出图片按页看
+    if (com.luogen.filehub.data.ComicView.supports(item.name)) {
+        android.widget.Toast.makeText(ctx, "正在解开漫画包…", android.widget.Toast.LENGTH_SHORT).show()
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread {
+            val pages = try { com.luogen.filehub.data.ComicView.pages(ctx.applicationContext, file) } catch (_: Throwable) { emptyList() }
+            handler.post {
+                if (pages.isNotEmpty()) {
+                    nav.push(Screen.ImageView(pages, 0, "dir"))
+                } else {
+                    android.widget.Toast.makeText(ctx, "这个漫画包解不开：可能是 cb7/cba 这类暂不支持的压缩，或里面没有图片", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+        return
+    }
+    // 证书 .cer/.crt/.pem/.pfx：解出主体、颁发者、有效期、公钥
+    if (com.luogen.filehub.data.CertView.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.CertView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // 快捷方式 .lnk/.url/.desktop/.webloc：读目标路径、参数、网址
+    if (com.luogen.filehub.data.LinkView.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.LinkView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // 字幕 / 歌词：时间轴列表
+    if (com.luogen.filehub.data.SubtitleView.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.SubtitleView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // 抓包 .har/.pcap/.pcapng
+    if (com.luogen.filehub.data.NetCapture.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.NetCapture.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // 地图数据 .geojson
+    if (com.luogen.filehub.data.GeoView.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.GeoView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
     // MIDI / Tracker 模块 / FON 点阵字体：给一页结构说明，能看懂里面有什么
     if (com.luogen.filehub.data.BinaryInfo.supports(item.name)) {
         val page = try { com.luogen.filehub.data.BinaryInfo.page(ctx, file) } catch (_: Throwable) { null }
