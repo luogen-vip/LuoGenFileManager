@@ -28,7 +28,7 @@ class SelfTestService : Service() {
                 }
                 append(out, "@done")
             } catch (t: Throwable) {
-                append(out, "@error\t" + esc(t.message ?: t.javaClass.simpleName))
+                append(out, "@error\t" + esc(describe(t)))
                 append(out, "@done")
             } finally {
                 stopSelf()
@@ -44,6 +44,26 @@ class SelfTestService : Service() {
             try {
                 ctx.startService(Intent(ctx, SelfTestService::class.java))
             } catch (_: Throwable) {}
+        }
+
+        /** 把异常链和头几行堆栈写出来，不然只看到 "ExceptionInInitializerError" 根本没法查 */
+        private fun describe(t: Throwable): String {
+            val sb = StringBuilder()
+            var e: Throwable? = t
+            var depth = 0
+            while (e != null && depth < 4) {
+                if (depth > 0) sb.append(" ← ")
+                sb.append(e.javaClass.simpleName)
+                e.message?.let { sb.append(": ").append(it) }
+                e = e.cause
+                depth++
+            }
+            val frames = (t.cause ?: t).stackTrace.take(6)
+            if (frames.isNotEmpty()) {
+                sb.append(" | ")
+                frames.forEach { sb.append(it.className.substringAfterLast('.')).append('.').append(it.methodName).append(':').append(it.lineNumber).append("  ") }
+            }
+            return sb.toString()
         }
 
         private fun esc(s: String): String =
