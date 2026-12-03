@@ -1305,6 +1305,28 @@ object TypeDetect {
     )
 
     /** 读文件头判断真实类型，和扩展名对不上就返回提示，对的返回 null */
+    /** 嗅探出来的类型和后缀是不是同一类（.dex 嗅探成 dex 就不该提示"改过后缀"） */
+    fun sameFormat(magic: String, ext: String): Boolean {
+        val m = magic.lowercase()
+        val e = ext.lowercase()
+        if (m == e) return true
+        return when (m) {
+            "zip" -> e in ZIP_FAMILY || e in setOf("apk", "jar", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "cbz", "whl", "xpi", "kepub")
+            "jpg" -> e in setOf("jpg", "jpeg", "jfif", "jpe")
+            "tiff" -> e in setOf("tif", "tiff")
+            "heic" -> e in setOf("heic", "heif")
+            "wav" -> e in setOf("wav", "wave")
+            "gz" -> e in setOf("gz", "tgz")
+            "txt" -> e in setOf(
+                "txt", "md", "log", "json", "xml", "html", "htm", "ini", "csv", "yaml", "yml",
+                "kt", "kts", "java", "c", "h", "cpp", "hpp", "py", "js", "ts", "sh", "bat",
+                "gradle", "properties", "toml", "svg", "sql", "css", "lua", "go", "rs", "php"
+            )
+            "mp4" -> e in setOf("mp4", "m4v")
+            else -> false
+        }
+    }
+
     fun mismatchHint(f: File): String? {
         if (!f.isFile || f.length() < 12) return null
         val head = ByteArray(16)
