@@ -102,7 +102,7 @@ object SvgPreview {
      * 真正把 SVG 画成位图（AndroidSVG 解析、按目标宽度等比缩放）。
      * 之前用离屏 WebView 截图，没挂到窗口上时只画出一张白纸加一条线，所以换掉。
      */
-    fun renderPng(src: String, targetWidth: Int): Bitmap? {
+    fun renderPng(src: String, targetWidth: Int, transparent: Boolean = true): Bitmap? {
         val width = targetWidth.coerceIn(32, 8192)
         return try {
             val svg = SVG.getFromString(src)
@@ -127,7 +127,7 @@ object SvgPreview {
             val pic = svg.renderToPicture(width, h)
             val bmp = Bitmap.createBitmap(width, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
-            canvas.drawColor(Color.WHITE)
+            if (!transparent) canvas.drawColor(Color.WHITE)
             canvas.drawPicture(pic)
             bmp
         } catch (_: Throwable) {
@@ -143,9 +143,16 @@ object SvgPreview {
      * PUBLIC  → 相册可见：Pictures/罗根文件管家（MediaStore，其他图库/文件管理器都能看到）
      * PRIVATE → 应用私有：Android/data/com.luogen.filehub/files/Pictures/SvgExport
      */
-    fun savePng(ctx: Context, src: String, width: Int, dest: Dest, baseName: String): Pair<String?, String> {
-        val bmp = renderPng(src, width) ?: return null to "这个 SVG 画不出来（可能用了不支持的滤镜或脚本），先看预览吧"
-        val name = "${baseName}_${width}px.png"
+    fun savePng(
+        ctx: Context,
+        src: String,
+        width: Int,
+        dest: Dest,
+        baseName: String,
+        transparent: Boolean = true
+    ): Pair<String?, String> {
+        val bmp = renderPng(src, width, transparent) ?: return null to "这个 SVG 画不出来（可能用了不支持的滤镜或脚本），先看预览吧"
+        val name = "${baseName}_${width}px" + (if (transparent) "_透明" else "") + ".png"
         try {
             if (dest == Dest.PRIVATE) {
                 val out = File(exportDir(ctx), name)
@@ -262,11 +269,12 @@ object SvgPreview {
         width: Int,
         dest: Dest,
         baseName: String,
+        transparent: Boolean,
         onDone: (path: String?, msg: String) -> Unit
     ) {
         val main = Handler(Looper.getMainLooper())
         Thread {
-            val (p, m) = savePng(ctx.applicationContext, src, width, dest, baseName)
+            val (p, m) = savePng(ctx.applicationContext, src, width, dest, baseName, transparent)
             main.post { onDone(p, m) }
         }.start()
     }

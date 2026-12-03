@@ -45,6 +45,7 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
     var askExport by remember { mutableStateOf(false) }
     var exportWidth by remember { mutableStateOf(2048) }
     var exportDest by remember { mutableStateOf(SvgPreview.Dest.PUBLIC) }
+    var exportTransparent by remember { mutableStateOf(true) }
     var exporting by remember { mutableStateOf(false) }
     var exportedPath by remember { mutableStateOf<String?>(null) }
     var exportedMsg by remember { mutableStateOf("") }
@@ -91,17 +92,43 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
                     fontSize = 11.sp
                 )
             }
-            if (valid && !editing) {
-                Text(
-                    "导出 PNG",
-                    color = Color(0xFF7FB2FF),
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .padding(end = 10.dp)
-                        .background(Color(0xFF1D2432), RoundedCornerShape(20.dp))
-                        .clickable { if (!exporting) askExport = true }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+            // 右侧动作固定在标题行，绝不挤动下面那排「预览 / 源码 / 十六进制」
+            Row(
+                Modifier.padding(end = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (editing) {
+                    ActionPill("保存", Color(0xFF9BD67A)) {
+                        val s = editText
+                        if (s.isBlank() || !SvgPreview.looksValid(s)) {
+                            toast = "这段内容不是有效的 SVG，没保存（要包含 <svg> … </svg>）"
+                        } else {
+                            try {
+                                val bak = File(f.absolutePath + ".bak")
+                                if (f.exists() && !bak.exists()) f.copyTo(bak, overwrite = true)
+                                f.writeText(s)
+                                src = s
+                                valid = true
+                                sizeLen = f.length()
+                                editing = false
+                                tab = 0
+                                loadInto(web, s)
+                                toast = "已保存 · 当前大小 " + SvgPreview.sizeText(sizeLen) + "，预览已按新内容刷新"
+                            } catch (e: Throwable) {
+                                toast = "保存失败：${e.message ?: e.javaClass.simpleName}"
+                            }
+                        }
+                    }
+                    ActionPill("取消", Color(0xFFB8BECC)) { editing = false }
+                } else if (tab == 1) {
+                    if (src != null) ActionPill("编辑", Color(0xFF7FB2FF)) {
+                        editText = src ?: ""
+                        editing = true
+                    }
+                } else if (valid) {
+                    ActionPill("导出 PNG", Color(0xFF7FB2FF)) { if (!exporting) askExport = true }
+                }
             }
         }
 
@@ -116,61 +143,6 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
             TabChip("源码", tab == 1, true) { tab = 1 }
             TabChip("十六进制", tab == 2, true) { tab = 2 }
             Spacer(Modifier.weight(1f))
-            if (tab == 1 && !editing && src != null) {
-                Text(
-                    "编辑",
-                    color = Color(0xFF0D1117),
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .background(Color(0xFF7FB2FF), RoundedCornerShape(20.dp))
-                        .clickable {
-                            editText = src ?: ""
-                            editing = true
-                        }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                )
-            } else if (editing) {
-                Text(
-                    "保存",
-                    color = Color(0xFF0D1117),
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .background(Color(0xFF9BD67A), RoundedCornerShape(20.dp))
-                        .clickable {
-                            val s = editText
-                            if (s.isBlank() || !SvgPreview.looksValid(s)) {
-                                toast = "这段内容不是有效的 SVG，没保存（要包含 <svg> … </svg>）"
-                            } else {
-                                try {
-                                    val bak = File(f.absolutePath + ".bak")
-                                    if (f.exists() && !bak.exists()) f.copyTo(bak, overwrite = true)
-                                    f.writeText(s)
-                                    src = s
-                                    valid = true
-                                    sizeLen = f.length()
-                                    editing = false
-                                    tab = 0
-                                    loadInto(web, s)
-                                    File(path).let { if (it.exists()) sizeLen = it.length() }
-                                    toast = "已保存 · 当前大小 " + SvgPreview.sizeText(sizeLen) + "，预览已按新内容刷新"
-                                } catch (e: Throwable) {
-                                    toast = "保存失败：${e.message ?: e.javaClass.simpleName}"
-                                }
-                            }
-                        }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "取消",
-                    color = Color(0xFFB8BECC),
-                    fontSize = 12.sp,
-                    modifier = Modifier
-                        .background(Color(0xFF1D2432), RoundedCornerShape(20.dp))
-                        .clickable { editing = false }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                )
-            }
         }
 
         if (!valid && !loading && !editing) {
@@ -333,6 +305,22 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
                         color = Color(0xFF6D7A8C),
                         fontSize = 11.sp
                     )
+                    Spacer(Modifier.height(14.dp))
+                    Text("背景", color = Color(0xFF8C93A8), fontSize = 12.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TabChip("透明", exportTransparent, true) { exportTransparent = true }
+                        TabChip("白色", !exportTransparent, true) { exportTransparent = false }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (exportTransparent)
+                            "输出真正的 32 位 PNG（带 alpha 通道），叠在任何底色上都透明，微信/网页都能直接用。"
+                        else
+                            "铺白底输出，适合直接当头像或发朋友圈。",
+                        color = Color(0xFF6D7A8C),
+                        fontSize = 11.sp
+                    )
                 }
             },
             confirmButton = {
@@ -345,7 +333,7 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
                     }
                     exporting = true
                     SvgPreview.exportAsync(
-                        ctx, s, exportWidth, exportDest, f.nameWithoutExtension
+                        ctx, s, exportWidth, exportDest, f.nameWithoutExtension, exportTransparent
                     ) { p, m ->
                         exporting = false
                         if (p != null) {
@@ -428,20 +416,42 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
 
 @Composable
 private fun TabChip(text: String, active: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    Text(
-        text,
-        color = when {
-            !enabled -> Color(0xFF5A6474)
-            active -> Color(0xFF0D1117)
-            else -> Color(0xFFB8BECC)
-        },
-        fontSize = 12.sp,
-        modifier = Modifier
+    Box(
+        Modifier
+            .height(30.dp)
             .background(
                 if (active) Color(0xFF7FB2FF) else Color(0xFF1D2432),
                 RoundedCornerShape(20.dp)
             )
             .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 14.dp, vertical = 6.dp)
-    )
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text,
+            color = when {
+                !enabled -> Color(0xFF5A6474)
+                active -> Color(0xFF0D1117)
+                else -> Color(0xFFB8BECC)
+            },
+            fontSize = 12.sp,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/** 标题栏右侧的胶囊按钮，高度固定，不会把下面那排标签顶下去 */
+@Composable
+private fun ActionPill(text: String, bg: Color, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .height(30.dp)
+            .background(bg, RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = Color(0xFF0D1117), fontSize = 12.sp, maxLines = 1, softWrap = false)
+    }
 }
