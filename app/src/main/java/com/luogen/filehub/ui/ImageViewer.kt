@@ -228,6 +228,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             BitmapFactory.decodeFile(path, o)
             "${o.outWidth} × ${o.outHeight}"
         }
+        val exifRows = remember(path) { com.luogen.filehub.data.ExifInfo.rows(path) }
         InfoDialog(
             title = f.name,
             rows = listOf(
@@ -235,9 +236,8 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 "大小" to f.length().toSizeText(),
                 "修改时间" to f.lastModified().toFullTime(),
                 "格式" to com.luogen.filehub.model.extOf(f.name).uppercase(),
-                "文件类型" to TypeDetect.labelOf(f.name),
-                "完整路径" to path
-            ),
+                "文件类型" to TypeDetect.labelOf(f.name)
+            ) + exifRows + listOf("完整路径" to path),
             onCopy = { clipboard.setText(AnnotatedString(it)); toast = "路径已复制" },
             onDismiss = { infoFor = null }
         )
