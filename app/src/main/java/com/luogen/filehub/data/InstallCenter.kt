@@ -335,11 +335,6 @@ object InstallCenter {
                         }
                     }
                 }
-                if (running && auto && cur != null && !closing && !tidy) {
-                    try {
-                        if (UninstallService.instance?.tryDismissParseError() == true) noteParseError()
-                    } catch (_: Throwable) {}
-                }
                 try { UninstallService.instance?.kickInstall() } catch (_: Throwable) {}
                 if (cur == null && now >= nextAt) {
                     if (queue.isEmpty()) {
@@ -675,15 +670,15 @@ object InstallCenter {
     }
 
     /** 页面自己写了「安装失败 / 取消安装 / 已取消」：不许再等，立刻记掉并换下一个 */
-    fun notePageCancelled(reason: String) {
-        if (!running || closing) return
-        fail(reason, cancelled = true, force = true)
-    }
-
-    /** 安装包本身解析失败（包损坏 / 不是有效的安装包）：记原因，直接换下一个 */
+    /** 包本身坏了（解析错误）：点掉确定后记原因、直接换下一个 */
     fun noteParseError() {
         if (!running || closing) return
         fail("安装包解析失败（系统提示「解析包时出现问题」）：这个包坏了或不是有效的安装包，换下一个", force = true)
+    }
+
+    fun notePageCancelled(reason: String) {
+        if (!running || closing) return
+        fail(reason, cancelled = true, force = true)
     }
 
     /** 无障碍服务遇到纯净模式 / 安全模式这类根本不让装的页面 */
