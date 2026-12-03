@@ -150,6 +150,27 @@ object LegacyEngine {
         val hasCheckContext = containsAny(allText, CHECK_CONTEXT_KEYS) ||
             containsAny(allText, CONSENT_TEXT_KEYS) || hasUncheckedBox
 
+        // ---------- 包坏了：解析错误 ----------
+        // 这种包永远装不上，系统只弹一个「解析错误 / 解析包时出现问题」+ 确定。
+        // 必须自己点掉，然后记原因、直接换下一个（批量时不该让用户手动点）。
+        if (containsAny(allText, PARSE_FAIL_KEYS)) {
+            val okBtn = findButton(
+                nodes,
+                listOf(listOf("确定", "确认", "好的", "知道了", "关闭", "OK")),
+                exact = true
+            )
+            if (okBtn != null) {
+                click(svc, okBtn)
+            } else {
+                // 没有确定按钮就按一下返回，把这个对话框收掉
+                doBack(svc, allText)
+            }
+            try {
+                InstallCenter.noteParseError()
+            } catch (_: Throwable) {}
+            return true
+        }
+
         // —— 你点名要的两条（唯一新增）——
         if ((low.contains("安全模式") && (low.contains("未开启") || low.contains("开启安全模式"))) ||
             (low.contains("防范安装恶意应用") && low.contains("安全模式"))
@@ -821,6 +842,13 @@ object LegacyEngine {
     private val DONE_KEYS = listOf(
         "安装完成", "安装成功", "应用已安装", "已安装完成", "app installed", "successfully installed"
     )
+    /** 安装包本身坏了 / 不是这个系统能识别的包：系统会弹「解析错误 · 解析包时出现问题」 */
+    private val PARSE_FAIL_KEYS = listOf(
+        "解析错误", "解析包时出现问题", "解析软件包时出现问题", "解析安装包", "安装包解析",
+        "安装包损坏", "安装包已损坏", "安装文件损坏", "无法解析", "不是有效的安装包",
+        "problem parsing the package", "parse error", "invalid package"
+    )
+
     private val WAIT_KEYS = listOf(
         "正在安装", "正在检测", "安全检测中", "正在校验", "正在验证", "正在扫描", "installing"
     )
