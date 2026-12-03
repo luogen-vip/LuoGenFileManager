@@ -189,14 +189,14 @@ object TypeDetect {
         return when {
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
             e == "apk" || e == "xapk" || e == "apks" || mime == "application/vnd.android.package-archive" -> Cat.APP
-            e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || mime.startsWith("image/") -> Cat.IMAGE
+            e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || mime.startsWith("image/") -> Cat.IMAGE
             // .ts 既是 MPEG-TS 视频也是 TypeScript；只有明确视频 MIME 才当视频
             e == "ts" && isTsCode(mime) -> Cat.DOC
-            e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || mime.startsWith("video/") -> Cat.VIDEO
-            e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || mime.startsWith("audio/") -> Cat.AUDIO
-            e in ARCHIVE_EXT || e in TypeDetectExtra.ARCHIVE_EXT || e.matches(Regex("(\\d{3}|r\\d{2}|z\\d{2})")) ||
+            e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || e in TypeDetectWide.VIDEO_EXT || mime.startsWith("video/") -> Cat.VIDEO
+            e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || mime.startsWith("audio/") -> Cat.AUDIO
+            e in ARCHIVE_EXT || e in TypeDetectExtra.ARCHIVE_EXT || e in TypeDetectWide.ARCHIVE_EXT || e.matches(Regex("(\\d{3}|r\\d{2}|z\\d{2})")) ||
                 mime.contains("zip") || mime.contains("compressed") || mime.contains("x-7z") -> Cat.ARCHIVE
-            e in DOC_EXT || e in TypeDetectExtra.DOC_EXT || e in TypeDetectExtra.TEXT_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
+            e in DOC_EXT || e in TypeDetectExtra.DOC_EXT || e in TypeDetectWide.DOC_EXT || e in TypeDetectExtra.TEXT_EXT || e in TypeDetectWide.TEXT_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
                 mime.contains("word") || mime.contains("sheet") || mime.contains("presentation") ||
                 mime.contains("officedocument") -> Cat.DOC
             else -> Cat.FILE
@@ -301,6 +301,7 @@ object TypeDetect {
         if (m(0) == 0x42 && m(1) == 0x5A && m(2) == 0x68) return "bz2"
         if (m(0) == 0xFD && m(1) == 0x37 && m(2) == 0x7A && m(3) == 0x58 && m(4) == 0x5A && m(5) == 0x00) return "xz"
         // 第二批格式（数据库、字体、安装包、证书镜像等）
+        try { TypeDetectWide.magicOf(b) } catch (_: Throwable) { null }?.let { return it }
         try { TypeDetectExtra.magicOf(b) } catch (_: Throwable) { null }?.let { return it }
         // 纯文本：前 64 字节可打印比例
         return if (looksText(f)) "txt" else null
@@ -1225,6 +1226,21 @@ object TypeDetect {
     }
 
     /** 人类可读的文件类型标签，一眼看懂；未知扩展给出“未知类型”而不是原样吐 tx2 */
+    /** 认得的格式总数（列表页 / 关于页用来给用户看「支持多少种」） */
+    fun knownFormatCount(): Int {
+        val all = HashSet<String>()
+        all.addAll(IMAGE_EXT); all.addAll(VIDEO_EXT); all.addAll(AUDIO_EXT)
+        all.addAll(ARCHIVE_EXT); all.addAll(DOC_EXT); all.addAll(TEXT_EXT)
+        all.addAll(TypeDetectExtra.IMAGE_EXT); all.addAll(TypeDetectExtra.VIDEO_EXT)
+        all.addAll(TypeDetectExtra.AUDIO_EXT); all.addAll(TypeDetectExtra.DOC_EXT)
+        all.addAll(TypeDetectExtra.ARCHIVE_EXT); all.addAll(TypeDetectExtra.TEXT_EXT)
+        all.addAll(TypeDetectWide.IMAGE_EXT); all.addAll(TypeDetectWide.VIDEO_EXT)
+        all.addAll(TypeDetectWide.AUDIO_EXT); all.addAll(TypeDetectWide.DOC_EXT)
+        all.addAll(TypeDetectWide.ARCHIVE_EXT); all.addAll(TypeDetectWide.TEXT_EXT)
+        all.addAll(TypeDetectWide.LABELS.keys)
+        return all.size
+    }
+
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
         splitVolumeLabel(name)?.let { return it }
@@ -1241,6 +1257,7 @@ object TypeDetect {
         more5Label(e)?.let { return it }
         more6Label(e)?.let { return it }
         more7Label(e)?.let { return it }
+        TypeDetectWide.labelOf(e)?.let { return it }
         TypeDetectExtra.labelOf(e)?.let { return it }
         val known = when {
             e == "apk" || e == "xapk" -> "APK 安装包"

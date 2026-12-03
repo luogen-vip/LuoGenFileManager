@@ -293,7 +293,11 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
         }
 
         Spacer(Modifier.height(12.dp))
-        Text("v2.8.72 · 罗根", color = TextDim, fontSize = 11.sp)
+        Text(
+            "v2.8.73 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
+            color = TextDim,
+            fontSize = 11.sp
+        )
         Spacer(Modifier.height(20.dp))
     }
 }
