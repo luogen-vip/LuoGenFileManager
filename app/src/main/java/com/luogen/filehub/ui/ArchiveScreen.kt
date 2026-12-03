@@ -144,24 +144,38 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
 
     val root = android.os.Environment.getExternalStorageDirectory().absolutePath
     // 压缩包里其实是扁平路径；这里按当前前缀折叠成“一层”：子目录只出现一行，可以点进去
-    class Row(val entry: ArchiveEntry?, val name: String, val isDir: Boolean)
+    class Row(val entry: ArchiveEntry?, val name: String, val isDir: Boolean, val fullPath: String)
 
     val shown = remember(entries, filter, prefix) {
         val out = ArrayList<Row>()
         val seenDir = HashSet<String>()
         for (e in entries) {
-            if (prefix.isNotEmpty() && !e.name.startsWith(prefix)) continue
-            val rest = if (prefix.isEmpty()) e.name else e.name.removePrefix(prefix)
+            if (prefix.isNotEmpty() && !e.name.startsWith(prefix, ignoreCase = true)) continue
+            val rest = if (prefix.isEmpty()) e.name else e.name.substring(prefix.length)
             if (rest.isEmpty()) continue
             val slash = rest.indexOf('/')
             if (slash >= 0) {
                 val d = rest.substring(0, slash + 1)
-                if (d != "/" && seenDir.add(d)) out.add(Row(null, d, true))
+                if (d != "/" && seenDir.add(d)) out.add(Row(null, d, true, prefix + d))
             } else {
-                out.add(Row(e, rest, e.isDir))
+                out.add(Row(e, rest, e.isDir, prefix + rest))
             }
         }
         if (filter.isBlank()) out else out.filter { it.name.contains(filter, true) }
+    }
+
+    // 兜底自愈：万一记住的层级和这个压缩包的实际路径对不上（大小写、旧记录、嵌套包），
+    // 就自动往上一层层退，退到有内容的那层；一层都对不上就回根目录。绝不留一整页空白。
+    LaunchedEffect(entries, prefix) {
+        if (entries.isEmpty() || prefix.isEmpty()) return@LaunchedEffect
+        if (entries.any { it.name.startsWith(prefix, ignoreCase = true) }) return@LaunchedEffect
+        var p = prefix
+        while (p.isNotEmpty()) {
+            p = p.substringBeforeLast('/', "")
+            val probe = if (p.isEmpty()) "" else p + "/"
+            if (probe.isEmpty() || entries.any { it.name.startsWith(probe, ignoreCase = true) }) break
+        }
+        prefix = p
     }
 
     fun extractAll(dest: String) {
@@ -449,7 +463,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                                 .fillMaxWidth()
                                 .clickable {
                                     if (row.isDir) {
-                                        prefix = prefix + row.name
+                                        prefix = row.fullPath
                                     } else if (e != null) {
                                         if (isArchiveFile(FileItem(path = e.name, name = e.name.substringAfterLast('/'), mime = "")))
                                             nestedEntry = e
@@ -483,6 +497,23 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                                 Spacer(Modifier.width(6.dp))
                             }
                             if (!row.isDir) Icon(Icons.Filled.Unarchive, null, tint = TextDim, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    if (shown.isEmpty() && !loading) {
+                        item {
+                            Column(Modifier.fillMaxWidth().padding(20.dp)) {
+                                Text(
+                                    if (prefix.isEmpty()) "这个压缩包里没有可显示的内容"
+                                    else "这一层没有内容：${prefix.trimEnd('/')}",
+                                    color = TextDim, fontSize = 12.5.sp, lineHeight = 18.sp
+                                )
+                                if (prefix.isNotEmpty()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    androidx.compose.material3.TextButton(onClick = { prefix = "" }) {
+                                        Text("回到压缩包根目录", color = BrandBlue, fontSize = 12.5.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                     item { Spacer(Modifier.height(16.dp)) }
