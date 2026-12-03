@@ -22,7 +22,7 @@ object BytecodeInfo {
     )
 
     fun supports(ext: String): Boolean = ext in setOf(
-        "dex", "class", "elf", "so", "o", "ko", "a", "lib", "vdex", "odex", "oat", "art"
+        "dex", "class", "elf", "so", "o", "ko", "a", "lib", "vdex", "odex", "oat", "art", "deb", "udeb", "ar"
     )
 
     fun analyze(f: File): Report? {

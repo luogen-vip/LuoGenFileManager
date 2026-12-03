@@ -899,6 +899,14 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             }
             // dex / class / so / elf / a / vdex / oat：按结构打开，能看类名、方法名、架构
             val magicNow = try { com.luogen.filehub.data.TypeDetect.detectByMagic(file) } catch (_: Throwable) { null }
+            // 其实都是 zip 的包：jar / aar / whl / nupkg / ipa / xpi / jmod / war / ear / har
+            // 以前点了会掉到「结构说明」页，现在直接当压缩包浏览，里面的类、资源都能翻
+            if (ext in setOf("jar", "aar", "whl", "nupkg", "ipa", "xpi", "jmod", "war", "ear", "har", "orx", "j2me") &&
+                (magicNow == "zip" || magicNow == null)
+            ) {
+                nav.push(Screen.ArchiveView(item.path))
+                return
+            }
             if (com.luogen.filehub.data.BytecodeInfo.supports(ext) ||
                 magicNow == "dex" || magicNow == "class" || magicNow == "elf"
             ) {

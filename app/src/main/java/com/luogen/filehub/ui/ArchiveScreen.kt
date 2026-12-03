@@ -92,8 +92,23 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
         filter = ""
         AppState.setArchiveFilter(path, "")
     }
-    BackHandler(enabled = filter.isNotBlank()) { clearFilter() }
-    BackHandler(enabled = prefix.isNotEmpty()) { prefix = prefix.substringBeforeLast('/', "") }
+    val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
+    fun upOneLevel(): Boolean {
+        return when {
+            filter.isNotBlank() -> { clearFilter(); true }
+            prefix.isNotEmpty() -> { prefix = prefix.substringBeforeLast('/', ""); true }
+            else -> false
+        }
+    }
+    // 只挂一个返回处理：先收键盘/清搜索，再退一层，最后才离开压缩包。
+    // 之前挂两个处理器时，键盘没关或搜索残留都会把第一次返回「吃掉」，看起来像点了没反应。
+    BackHandler(enabled = true) {
+        focusMgr.clearFocus(force = true)
+        if (!upOneLevel()) {
+            AppState.setArchivePrefix(path, "")
+            nav.pop()
+        }
+    }
 
     LaunchedEffect(path, password, pwdTick) {
         loading = true
@@ -355,9 +370,8 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (filter.isNotBlank()) clearFilter()
-                            else if (prefix.isNotEmpty()) prefix = prefix.substringBeforeLast('/', "")
-                            else {
+                            focusMgr.clearFocus(force = true)
+                            if (!upOneLevel()) {
                                 AppState.setArchivePrefix(path, "")
                                 nav.pop()
                             }
@@ -431,12 +445,13 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 else -> {
                     // 记住滚动位置：从压缩包里点文件/嵌套压缩包看完返回，停在原来那一行
                     val scrollKey = path + "|" + prefix
-                    val memo = remember(scrollKey) { AppState.archiveScroll(scrollKey) }
+                    key(scrollKey) {
+                    val memo = AppState.archiveScroll(scrollKey)
                     val listState = rememberLazyListState(
                         initialFirstVisibleItemIndex = memo?.first ?: 0,
                         initialFirstVisibleItemScrollOffset = memo?.second ?: 0
                     )
-                    DisposableEffect(scrollKey) {
+                    DisposableEffect(Unit) {
                         onDispose {
                             try {
                                 AppState.setArchiveScroll(
@@ -452,7 +467,10 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                         item {
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .clickable { prefix = prefix.substringBeforeLast('/', "") }
+                                    .clickable {
+                                        focusMgr.clearFocus(force = true)
+                                        prefix = prefix.substringBeforeLast('/', "")
+                                    }
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -543,6 +561,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                         }
                     }
                     item { Spacer(Modifier.height(16.dp)) }
+                    }
                     }
                 }
             }
