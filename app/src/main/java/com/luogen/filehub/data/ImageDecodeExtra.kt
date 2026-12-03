@@ -30,8 +30,10 @@ object ImageDecodeExtra {
                     head[2] == 'i'.code.toByte() && head[3] == 'f'.code.toByte() -> decodeQoi(f)
                 head.size >= 4 && head[0] == 'f'.code.toByte() && head[1] == 'a'.code.toByte() &&
                     head[2] == 'r'.code.toByte() && head[3] == 'b'.code.toByte() -> decodeFarbfeld(f)
-                head.size >= 2 && (head[0].toInt() and 0xFF) == 0x50 && (head[1].toInt() and 0xFF) in 1..6 -> decodePnm(f)
-                head.size >= 3 && head[0] == 'P'.code.toByte() && head[1] == '7'.code.toByte() -> decodePam(f)
+                // P1..P6 是 ASCII 字符 '1'..'6'（0x31..0x36），不是数字 1..6；
+                // 以前写成 in 1..6 永远不成立，所有 PNM/PPM/PGM/PBM 都被判成"解不出来"
+                head.size >= 3 && (head[0].toInt() and 0xFF) == 0x50 && (head[1].toInt() and 0xFF) == 0x37 -> decodePam(f)
+                head.size >= 2 && (head[0].toInt() and 0xFF) == 0x50 && (head[1].toInt() and 0xFF) in 0x31..0x36 -> decodePnm(f)
                 head.size >= 4 && head[0] == 'D'.code.toByte() && head[1] == 'D'.code.toByte() &&
                     head[2] == 'S'.code.toByte() && head[3] == ' '.code.toByte() -> decodeDds(f)
                 head.size >= 4 && (head[0].toInt() and 0xFF) == 0x0A && (head[1].toInt() and 0xFF) in 0..3 -> decodeWbmp(f)

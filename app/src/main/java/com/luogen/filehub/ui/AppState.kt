@@ -151,6 +151,15 @@ object AppState {
     fun archiveFilter(path: String): String =
         archiveFilters[path] ?: Prefs.uiString("archive_filter_" + path)
 
+    // 压缩包列表滚到哪，按压缩包路径记住：从里面点开文件看完返回，还停在原位
+    private val archiveScrollMemo = HashMap<String, Pair<Int, Int>>()
+
+    fun archiveScroll(path: String): Pair<Int, Int>? = archiveScrollMemo[path]
+
+    fun setArchiveScroll(path: String, index: Int, offset: Int) {
+        archiveScrollMemo[path] = index to offset
+    }
+
     fun setArchiveFilter(path: String, q: String) {
         if (q.isBlank()) {
             archiveFilters.remove(path)
