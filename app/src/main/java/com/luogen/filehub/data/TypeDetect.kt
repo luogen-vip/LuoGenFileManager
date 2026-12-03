@@ -13,7 +13,8 @@ object TypeDetect {
         "psd", "psb", "xcf", "tga", "webp2", "hdr", "exr", "jxl", "jp2", "j2k", "pbm", "pgm", "ppm", "xbm", "wbmp",
         "apng", "jpe", "cur", "ani", "icns", "heics", "avifs", "dds",
         "cr3", "crw", "dc2", "dcr", "k25", "kdc", "mos", "mrw", "pef", "srw", "x3f", "rw2", "erf", "mef", "iiq", "3fr",
-        "pnm", "pcx", "sgi", "rgba", "dpx", "cin", "qoi", "hdr", "exr"
+        "pnm", "pcx", "sgi", "rgba", "dpx", "cin", "qoi", "hdr", "exr",
+        "ff", "farbfeld", "targa", "pam"
     )
 
     val VIDEO_EXT = setOf(
