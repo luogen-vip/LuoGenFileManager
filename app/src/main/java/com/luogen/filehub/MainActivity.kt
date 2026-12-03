@@ -643,6 +643,14 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             }
         }
     }
+    // 系统图库不认的老式/专业位图（QOI / TGA / PNM / farbfeld / WBMP / XBM / PCX / DDS）
+    if (com.luogen.filehub.data.ImageDecodeExtra.supports(item.name)) {
+        val cached = try { com.luogen.filehub.data.ImageDecodeExtra.decodeToCache(ctx, file) } catch (_: Throwable) { null }
+        if (cached != null) {
+            nav.push(Screen.ImageView(listOf(cached), 0, "dir"))
+            return
+        }
+    }
     // SVG / SVGZ：走专门的矢量查看器（可看源码、导出高清 PNG），
     // 不能丢给图片查看器——它渲染不了矢量，只会是一张白图
     if (com.luogen.filehub.data.SvgPreview.supports(item.name)) {
