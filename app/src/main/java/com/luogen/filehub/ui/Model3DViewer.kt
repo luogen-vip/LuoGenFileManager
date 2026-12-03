@@ -1,11 +1,17 @@
 package com.luogen.filehub.ui
 
-import android.opengl.GLES20
-import android.opengl.GLSurfaceView
-import android.opengl.Matrix
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AColor
+import android.graphics.Paint
+import android.graphics.Path
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
@@ -15,36 +21,53 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.luogen.filehub.data.Mesh3D
 import com.luogen.filehub.data.SvgPreview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.nio.FloatBuffer
-import java.nio.IntBuffer
-import javax.microedition.khronos.egl.EGLConfig
-import javax.microedition.khronos.opengles.GL10
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 3D 模型查看器：单指拖动旋转、双指捏合缩放、双击复位。
- * OBJ / STL（文本+二进制）/ PLY / GLB / glTF 都能开。
+ * 3D 模型查看器。
+ *
+ * 渲染用自己写的软件光栅：把三角形按深度排序后直接画到 Bitmap 上。
+ * 之前用 GLSurfaceView 在部分机器上整片是黑的（拿不到可用的 GL 表面），
+ * 软件渲染没有这个依赖，任何机器都能出图。
+ *
+ * 交互：单指拖动旋转、双指捏合缩放、双击复位。
+ * 标签：预览 / 源码（文本格式给原文，二进制给十六进制或包结构）。
  */
 @Composable
 fun Model3DViewerScreen(nav: NavStack, path: String) {
+    val ctx = LocalContext.current
     val f = remember(path) { File(path) }
     var mesh by remember(path) { mutableStateOf<Mesh3D.Mesh?>(null) }
-    var loading by remember(path) { mutableStateOf(true) }
+    var error by remember(path) { mutableStateOf("") }
     var note by remember(path) { mutableStateOf("") }
+    var loading by remember(path) { mutableStateOf(true) }
+    var tab by remember(path) { mutableStateOf(0) }
 
     LaunchedEffect(path) {
-        val m = try { Mesh3D.load(f) } catch (e: Throwable) { null }
-        mesh = m
-        note = m?.note ?: "这个模型解不开：可能是格式变种、文件被截断，或用了不支持的压缩/加密。"
+        try {
+            val m = Mesh3D.load(f)
+            mesh = m
+            note = m.note
+        } catch (e: Mesh3D.ModelError) {
+            error = e.message ?: "未知错误"
+        } catch (e: Throwable) {
+            error = "${e.javaClass.simpleName}: ${e.message}"
+        }
         loading = false
     }
 
@@ -52,7 +75,7 @@ fun Model3DViewerScreen(nav: NavStack, path: String) {
 
     Column(Modifier.fillMaxSize().background(Color(0xFF0F1116))) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = { nav.pop() }) {
@@ -63,290 +86,322 @@ fun Model3DViewerScreen(nav: NavStack, path: String) {
                 Text(
                     (mesh?.let { "3D 模型 · ${it.triangleCount} 面 · " } ?: "3D 模型 · ") +
                         SvgPreview.sizeText(f.length()),
-                    color = Color(0xFF8C93A8),
-                    fontSize = 11.sp
+                    color = Color(0xFF8C93A8), fontSize = 11.sp, maxLines = 1
                 )
             }
-            Text(
-                "双击复位",
-                color = Color(0xFF8C93A8),
-                fontSize = 11.sp,
-                modifier = Modifier.padding(end = 12.dp)
-            )
         }
 
-        if (loading) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Row(Modifier.padding(start = 14.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TabChip("预览", tab == 0) { tab = 0 }
+            TabChip("源码", tab == 1) { tab = 1 }
+        }
+
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text("正在解析模型…", color = Color(0xFF6D7A8C), fontSize = 13.sp)
             }
-            return@Column
-        }
-
-        val m = mesh
-        if (m == null) {
-            Column(Modifier.padding(20.dp)) {
+            tab == 1 -> SourcePane(f)
+            error.isNotBlank() -> Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState())) {
                 Text("打不开这个模型", color = Color(0xFFFF8A80), fontSize = 16.sp)
                 Spacer(Modifier.height(8.dp))
-                Text(note, color = Color(0xFFB8BECC), fontSize = 13.sp)
-                Spacer(Modifier.height(8.dp))
+                Text(error, color = Color(0xFFB8BECC), fontSize = 13.sp, lineHeight = 20.sp)
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    "支持：OBJ（文本）、STL（文本/二进制）、PLY（文本/二进制）、GLB、glTF（内嵌或同目录 .bin）。",
-                    color = Color(0xFF6D7A8C), fontSize = 12.sp
+                    "能直接出图：OBJ、STL（文本/二进制）、PLY（文本/二进制）、GLB、glTF、OFF、3MF。\n" +
+                        "如果上面写了“Draco/meshopt 压缩”“外部 .bin 找不到”，那是因为文件本身的依赖缺失，不是识别失败。",
+                    color = Color(0xFF6D7A8C), fontSize = 12.sp, lineHeight = 18.sp
                 )
+                Spacer(Modifier.height(10.dp))
+                Text("可以点上面的“源码”看文件到底长什么样，截图发我也行。", color = Color(0xFF6D7A8C), fontSize = 12.sp)
             }
-            return@Column
+            else -> {
+                val m = mesh
+                if (m == null) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("没有可显示的内容", color = Color(0xFF8C93A8), fontSize = 13.sp)
+                    }
+                } else {
+                    ModelCanvas(m, ctx)
+                }
+            }
         }
+    }
+}
 
-        Box(Modifier.fillMaxSize()) {
-            key(path) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { c -> ModelView(c, m) }
-                )
-            }
-            Text(
-                "单指旋转 · 双指缩放 · 双击复位",
-                color = Color(0x88FFFFFF),
-                fontSize = 11.sp,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 18.dp)
-                    .background(Color(0x66000000), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+@Composable
+private fun TabChip(label: String, active: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        color = if (active) Color(0xFF0F1116) else Color(0xFFB8BECC),
+        fontSize = 12.sp,
+        modifier = Modifier
+            .background(
+                if (active) Color(0xFF8FC3FF) else Color(0xFF1C2130),
+                androidx.compose.foundation.shape.RoundedCornerShape(14.dp)
             )
-            if (note.isNotBlank()) {
+            .pointerInput(Unit) { detectTapGestures { onClick() } }
+            .padding(horizontal = 14.dp, vertical = 5.dp)
+    )
+}
+
+@Composable
+private fun SourcePane(f: File) {
+    var text by remember(f.path) { mutableStateOf("正在读取…") }
+    LaunchedEffect(f.path) {
+        text = withContext(Dispatchers.IO) {
+            try { Mesh3D.sourceText(f) } catch (e: Throwable) { "读不出来：${e.message}" }
+        }
+    }
+    Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+        Text(
+            text,
+            color = Color(0xFFCBD2E0),
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            lineHeight = 16.sp
+        )
+    }
+}
+
+@Composable
+private fun ModelCanvas(mesh: Mesh3D.Mesh, ctx: android.content.Context) {
+    var rotX by remember(mesh) { mutableStateOf(-22f) }
+    var rotY by remember(mesh) { mutableStateOf(28f) }
+    var zoom by remember(mesh) { mutableStateOf(1f) }
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    var bitmap by remember(mesh) { mutableStateOf<Bitmap?>(null) }
+    var rendering by remember(mesh) { mutableStateOf(true) }
+    var rough by remember(mesh) { mutableStateOf(false) }
+
+    // 顶点归一化只做一次：居中到原点、最大半径缩到 1
+    val norm = remember(mesh) { normalize(mesh) }
+
+    LaunchedEffect(rotX, rotY, zoom, size) {
+        if (size.width <= 0 || size.height <= 0) return@LaunchedEffect
+        rendering = true
+        val bmp = withContext(Dispatchers.Default) {
+            renderMesh(norm, mesh.indices, rotX, rotY, zoom, size.width, size.height, rough)
+        }
+        bitmap = bmp
+        rendering = false
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onSizeChanged { size = it }
+            .pointerInput(mesh) {
+                detectTapGestures(onDoubleTap = {
+                    rotX = -22f; rotY = 28f; zoom = 1f
+                })
+            }
+            .pointerInput(mesh) {
+                detectTransformGestures { _, pan, gestureZoom, _ ->
+                    if (gestureZoom != 1f) zoom = (zoom * gestureZoom).coerceIn(0.3f, 8f)
+                    if (pan.x != 0f || pan.y != 0f) {
+                        rotY += pan.x * 0.25f
+                        rotX = (rotX - pan.y * 0.25f).coerceIn(-89f, 89f)
+                    }
+                }
+            }
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            androidx.compose.foundation.Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "3D 模型预览",
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        // 顶点太多时先给粗模，避免第一次打开等太久
+        if (mesh.triangleCount > 220_000 && !rough) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
-                    note,
-                    color = Color(0xFF9AA3B5),
-                    fontSize = 10.sp,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 6.dp)
+                    "这个模型有 ${mesh.triangleCount} 个面，先按粗模显示",
+                    color = Color(0xFFB8BECC), fontSize = 12.sp
                 )
             }
         }
+        Text(
+            "单指旋转 · 双指缩放 · 双击复位",
+            color = Color(0xAAFFFFFF),
+            fontSize = 11.sp,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 18.dp)
+                .background(Color(0x66000000), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp)
+        )
+        if (mesh.note.isNotBlank()) {
+            Text(
+                mesh.note,
+                color = Color(0xFF9AA3B5),
+                fontSize = 10.sp,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp)
+            )
+        }
     }
 }
 
-/** 极简 GL 表面：给定网格，绕原点转、按需缩放 */
-private class ModelView(ctx: android.content.Context, mesh: Mesh3D.Mesh) : GLSurfaceView(ctx) {
-    private val renderer: ModelRenderer
+/** 居中 + 缩放到半径 1 的顶点数组 */
+private class NormMesh(val pos: FloatArray)
 
-    init {
-        setEGLContextClientVersion(2)
-        renderer = ModelRenderer(mesh)
-        setRenderer(renderer)
-        renderMode = RENDERMODE_WHEN_DIRTY
-        setBackgroundColor(android.graphics.Color.rgb(15, 17, 22))
+private fun normalize(mesh: Mesh3D.Mesh): NormMesh {
+    val p = mesh.positions
+    var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
+    var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
+    var i = 0
+    while (i + 2 < p.size) {
+        if (p[i] < minX) minX = p[i]; if (p[i] > maxX) maxX = p[i]
+        if (p[i + 1] < minY) minY = p[i + 1]; if (p[i + 1] > maxY) maxY = p[i + 1]
+        if (p[i + 2] < minZ) minZ = p[i + 2]; if (p[i + 2] > maxZ) maxZ = p[i + 2]
+        i += 3
     }
-
-    private var lastX = 0f
-    private var lastY = 0f
-    private var lastDist = 0f
-    private var lastUpAt = 0L
-    private var downX = 0f
-    private var downY = 0f
-
-    override fun onTouchEvent(e: android.view.MotionEvent): Boolean {
-        when (e.actionMasked) {
-            android.view.MotionEvent.ACTION_DOWN -> {
-                lastX = e.x; lastY = e.y
-                downX = e.x; downY = e.y
-            }
-            android.view.MotionEvent.ACTION_MOVE -> {
-                if (e.pointerCount >= 2) {
-                    val dx = e.getX(0) - e.getX(1)
-                    val dy = e.getY(0) - e.getY(1)
-                    val d = sqrt(dx * dx + dy * dy)
-                    if (lastDist > 0f) renderer.zoom(d / lastDist)
-                    lastDist = d
-                } else {
-                    val dx = e.x - lastX
-                    val dy = e.y - lastY
-                    renderer.rotate(dx * 0.4f, dy * 0.4f)
-                    lastX = e.x; lastY = e.y
-                }
-                requestRender()
-            }
-            android.view.MotionEvent.ACTION_POINTER_UP -> lastDist = 0f
-            android.view.MotionEvent.ACTION_UP -> {
-                val moved = kotlin.math.abs(e.x - downX) + kotlin.math.abs(e.y - downY)
-                val now = android.os.SystemClock.uptimeMillis()
-                // 双击复位：两次抬起间隔 300ms 内、且基本没拖动
-                if (moved < 20 && now - lastUpAt < 300) {
-                    renderer.reset()
-                    requestRender()
-                    lastUpAt = 0
-                } else {
-                    lastUpAt = now
-                }
-            }
-        }
-        return true
+    val cx = (minX + maxX) / 2f
+    val cy = (minY + maxY) / 2f
+    val cz = (minZ + maxZ) / 2f
+    val ext = maxOf(maxX - minX, maxY - minY, maxZ - minZ)
+    val s = if (ext > 0f) 1f / (ext / 2f) else 1f
+    val out = FloatArray(p.size)
+    i = 0
+    while (i + 2 < p.size) {
+        out[i] = (p[i] - cx) * s
+        out[i + 1] = (p[i + 1] - cy) * s
+        out[i + 2] = (p[i + 2] - cz) * s
+        i += 3
     }
-
-    override fun onDetachedFromWindow() {
-        try { queueEvent { renderer.release() } } catch (_: Throwable) {}
-        super.onDetachedFromWindow()
-    }
+    return NormMesh(out)
 }
 
-private class ModelRenderer(private val mesh: Mesh3D.Mesh) : GLSurfaceView.Renderer {
-    private var program = 0
-    private var aPos = 0
-    private var aNrm = 0
-    private var uMvp = 0
-    private var uModel = 0
-    private var posBuf: FloatBuffer? = null
-    private var nrmBuf: FloatBuffer? = null
-    private var idxBuf: IntBuffer? = null
+/**
+ * 软件渲染：旋转 → 透视投影 → 按深度排序 → 逐三角形填色（带简单三光源着色）。
+ * 完全在主线程之外跑，不依赖 OpenGL。
+ */
+private fun renderMesh(
+    mesh: NormMesh,
+    indices: IntArray,
+    rotXdeg: Float,
+    rotYdeg: Float,
+    zoom: Float,
+    viewW: Int,
+    viewH: Int,
+    rough: Boolean
+): Bitmap {
+    val outW = viewW.coerceIn(240, 900)
+    val outH = (outW.toFloat() * viewH / viewW.coerceAtLeast(1)).toInt().coerceIn(240, 1400)
+    val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    // 背景：上方微亮的深色渐变
+    val bg = Paint(Paint.ANTI_ALIAS_FLAG)
+    bg.shader = android.graphics.LinearGradient(
+        0f, 0f, 0f, outH.toFloat(),
+        intArrayOf(AColor.rgb(22, 26, 36), AColor.rgb(10, 12, 16)),
+        floatArrayOf(0f, 1f), android.graphics.Shader.TileMode.CLAMP
+    )
+    canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), bg)
 
-    private val proj = FloatArray(16)
-    private val view = FloatArray(16)
-    private val model = FloatArray(16)
-    private val mvp = FloatArray(16)
-    private val tmp = FloatArray(16)
+    val cosY = cos(Math.toRadians(rotYdeg.toDouble())).toFloat()
+    val sinY = sin(Math.toRadians(rotYdeg.toDouble())).toFloat()
+    val cosX = cos(Math.toRadians(rotXdeg.toDouble())).toFloat()
+    val sinX = sin(Math.toRadians(rotXdeg.toDouble())).toFloat()
 
-    private var rotX = -25f
-    private var rotY = 30f
-    private var scale = 1f
-    private var zoomK = 1f
-    private var center = FloatArray(3)
-    private var radius = 1f
+    val p = mesh.pos
+    val n = p.size / 3
+    val xs = FloatArray(n)
+    val ys = FloatArray(n)
+    val zs = FloatArray(n)
+    var maxAbs = 0f
+    var i = 0
+    while (i + 2 < p.size) {
+        val x0 = p[i]; val y0 = p[i + 1]; val z0 = p[i + 2]
+        val x1 = x0 * cosY + z0 * sinY
+        val z1 = -x0 * sinY + z0 * cosY
+        val y1 = y0 * cosX - z1 * sinX
+        val z2 = y0 * sinX + z1 * cosX
+        val k = i / 3
+        xs[k] = x1; ys[k] = y1; zs[k] = z2
+        val a = kotlin.math.abs(x1); if (a > maxAbs) maxAbs = a
+        val b = kotlin.math.abs(y1); if (b > maxAbs) maxAbs = b
+        i += 3
+    }
 
-    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        GLES20.glClearColor(0.06f, 0.07f, 0.09f, 1f)
-        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
-        program = build()
-        aPos = GLES20.glGetAttribLocation(program, "aPos")
-        aNrm = GLES20.glGetAttribLocation(program, "aNrm")
-        uMvp = GLES20.glGetUniformLocation(program, "uMvp")
-        uModel = GLES20.glGetUniformLocation(program, "uModel")
+    val camZ = 3.4f / zoom.coerceIn(0.3f, 8f)
+    val base = minOf(outW, outH).toFloat() * 0.45f
+    val cx = outW / 2f
+    val cy = outH / 2f
 
-        val p = mesh.positions
-        // 居中 + 归一化尺寸
-        var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var minZ = Float.MAX_VALUE
-        var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE; var maxZ = -Float.MAX_VALUE
-        var i = 0
-        while (i + 2 < p.size) {
-            minX = minOf(minX, p[i]); maxX = maxOf(maxX, p[i])
-            minY = minOf(minY, p[i + 1]); maxY = maxOf(maxY, p[i + 1])
-            minZ = minOf(minZ, p[i + 2]); maxZ = maxOf(maxZ, p[i + 2])
-            i += 3
+    val sx = FloatArray(n)
+    val sy = FloatArray(n)
+    val sz = FloatArray(n)
+    for (k in 0 until n) {
+        val depth = camZ - zs[k]
+        if (depth < camZ * 0.25f) {
+            sx[k] = Float.NaN
+            continue
         }
-        center = floatArrayOf((minX + maxX) / 2f, (minY + maxY) / 2f, (minZ + maxZ) / 2f)
-        val ext = maxOf(maxX - minX, maxY - minY, maxZ - minZ)
-        radius = if (ext > 0f) ext / 2f else 1f
-        scale = 1f / radius
-
-        val norm = FloatArray(p.size)
-        i = 0
-        while (i < p.size) {
-            norm[i] = (p[i] - center[0]) * scale
-            norm[i + 1] = (p[i + 1] - center[1]) * scale
-            norm[i + 2] = (p[i + 2] - center[2]) * scale
-            i += 3
-        }
-        posBuf = ByteBuffer.allocateDirect(norm.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-            put(norm); position(0)
-        }
-        nrmBuf = ByteBuffer.allocateDirect(mesh.normals.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
-            put(mesh.normals); position(0)
-        }
-        idxBuf = ByteBuffer.allocateDirect(mesh.indices.size * 4).order(ByteOrder.nativeOrder()).asIntBuffer().apply {
-            put(mesh.indices); position(0)
-        }
+        val persp = base * (camZ / depth)
+        sx[k] = cx + xs[k] * persp
+        sy[k] = cy - ys[k] * persp
+        sz[k] = depth
     }
 
-    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        GLES20.glViewport(0, 0, width, height)
-        val ratio = width.toFloat() / height.coerceAtLeast(1)
-        Matrix.perspectiveM(proj, 0, 45f, ratio, 0.1f, 100f)
-    }
-
-    override fun onDrawFrame(gl: GL10?) {
-        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
-        Matrix.setLookAtM(view, 0, 0f, 0f, 3.2f / zoomK, 0f, 0f, 0f, 0f, 1f, 0f)
-        Matrix.setIdentityM(model, 0)
-        Matrix.rotateM(model, 0, rotX, 1f, 0f, 0f)
-        Matrix.rotateM(model, 0, rotY, 0f, 1f, 0f)
-        Matrix.multiplyMM(tmp, 0, view, 0, model, 0)
-        Matrix.multiplyMM(mvp, 0, proj, 0, tmp, 0)
-
-        GLES20.glUseProgram(program)
-        GLES20.glUniformMatrix4fv(uMvp, 1, false, mvp, 0)
-        GLES20.glUniformMatrix4fv(uModel, 1, false, model, 0)
-
-        posBuf?.position(0)
-        GLES20.glEnableVertexAttribArray(aPos)
-        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 0, posBuf)
-        nrmBuf?.position(0)
-        GLES20.glEnableVertexAttribArray(aNrm)
-        GLES20.glVertexAttribPointer(aNrm, 3, GLES20.GL_FLOAT, false, 0, nrmBuf)
-        idxBuf?.position(0)
-        GLES20.glDrawElements(GLES20.GL_TRIANGLES, mesh.indices.size, GLES20.GL_UNSIGNED_INT, idxBuf)
-        GLES20.glDisableVertexAttribArray(aPos)
-        GLES20.glDisableVertexAttribArray(aNrm)
-    }
-
-    fun rotate(dx: Float, dy: Float) {
-        rotY += dx
-        rotX += dy
-        rotX = rotX.coerceIn(-89f, 89f)
-    }
-
-    fun zoom(k: Float) {
-        zoomK = (zoomK * k).coerceIn(0.3f, 8f)
-    }
-
-    fun reset() {
-        rotX = -25f; rotY = 30f; zoomK = 1f
-    }
-
-    fun release() {
-        if (program != 0) {
-            try { GLES20.glDeleteProgram(program) } catch (_: Throwable) {}
-            program = 0
-        }
-    }
-
-    private fun build(): Int {
-        val vs = """
-            uniform mat4 uMvp;
-            uniform mat4 uModel;
-            attribute vec3 aPos;
-            attribute vec3 aNrm;
-            varying vec3 vN;
-            void main() {
-                vN = mat3(uModel) * aNrm;
-                gl_Position = uMvp * vec4(aPos, 1.0);
+    val triCount = indices.size / 3
+    val step = if (rough || triCount > 90_000) 3 else 1
+    data class Tri(val a: Int, val b: Int, val c: Int, val depth: Float)
+    val list = ArrayList<Tri>(if (step == 1) triCount else triCount / step + 8)
+    var t = 0
+    while (t + 2 < indices.size) {
+        val a = indices[t]; val b = indices[t + 1]; val c = indices[t + 2]
+        if (a < n && b < n && c < n) {
+            if (!sx[a].isNaN() && !sx[b].isNaN() && !sx[c].isNaN()) {
+                list.add(Tri(a, b, c, (sz[a] + sz[b] + sz[c]) / 3f))
             }
-        """.trimIndent()
-        val fs = """
-            precision mediump float;
-            varying vec3 vN;
-            void main() {
-                vec3 n = normalize(vN);
-                vec3 l1 = normalize(vec3(0.6, 0.8, 1.0));
-                vec3 l2 = normalize(vec3(-0.7, -0.3, 0.5));
-                float d = max(dot(n, l1), 0.0) * 0.85 + max(dot(n, l2), 0.0) * 0.35 + 0.18;
-                vec3 base = vec3(0.62, 0.74, 0.92);
-                gl_FragColor = vec4(base * d, 1.0);
-            }
-        """.trimIndent()
-        val v = compile(GLES20.GL_VERTEX_SHADER, vs)
-        val f = compile(GLES20.GL_FRAGMENT_SHADER, fs)
-        val p = GLES20.glCreateProgram()
-        GLES20.glAttachShader(p, v)
-        GLES20.glAttachShader(p, f)
-        GLES20.glLinkProgram(p)
-        return p
+        }
+        t += 3 * step
     }
+    list.sortByDescending { it.depth }
 
-    private fun compile(type: Int, src: String): Int {
-        val s = GLES20.glCreateShader(type)
-        GLES20.glShaderSource(s, src)
-        GLES20.glCompileShader(s)
-        return s
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    fill.style = Paint.Style.FILL
+    val edge = Paint(Paint.ANTI_ALIAS_FLAG)
+    edge.style = Paint.Style.STROKE
+    edge.strokeWidth = 0.7f
+    edge.color = AColor.argb(70, 10, 14, 20)
+    val drawEdges = list.size < 6000
+    val path = Path()
+
+    // 光源（视图空间，指向光源）
+    val l1x = 0.45f; val l1y = 0.72f; val l1z = 0.52f
+    val l2x = -0.70f; val l2y = -0.28f; val l2z = 0.36f
+
+    for (tri in list) {
+        path.reset()
+        path.moveTo(sx[tri.a], sy[tri.a])
+        path.lineTo(sx[tri.b], sy[tri.b])
+        path.lineTo(sx[tri.c], sy[tri.c])
+        path.close()
+
+        val ax = xs[tri.a]; val ay = ys[tri.a]; val az = zs[tri.a]
+        val ux = xs[tri.b] - ax; val uy = ys[tri.b] - ay; val uz = zs[tri.b] - az
+        val vx = xs[tri.c] - ax; val vy = ys[tri.c] - ay; val vz = zs[tri.c] - az
+        var nx = uy * vz - uz * vy
+        var ny = uz * vx - ux * vz
+        var nz = ux * vy - uy * vx
+        val len = sqrt(nx * nx + ny * ny + nz * nz)
+        var shade = 0.35f
+        if (len > 1e-6f) {
+            nx /= len; ny /= len; nz /= len
+            if (nz < 0) { nx = -nx; ny = -ny; nz = -nz }
+            val d1 = kotlin.math.max(0f, nx * l1x + ny * l1y + nz * l1z)
+            val d2 = kotlin.math.max(0f, nx * l2x + ny * l2y + nz * l2z)
+            shade = (0.30f + 0.62f * d1 + 0.26f * d2).coerceIn(0f, 1.15f)
+        }
+        val r = (0.58f * 255 * shade).toInt().coerceIn(0, 255)
+        val g = (0.70f * 255 * shade).toInt().coerceIn(0, 255)
+        val b = (0.94f * 255 * shade).toInt().coerceIn(0, 255)
+        fill.color = AColor.rgb(r, g, b)
+        canvas.drawPath(path, fill)
+        if (drawEdges) canvas.drawPath(path, edge)
     }
+    return bmp
 }

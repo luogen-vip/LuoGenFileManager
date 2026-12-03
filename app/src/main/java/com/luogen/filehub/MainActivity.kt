@@ -517,6 +517,8 @@ sealed class Screen {
     /** 字体文件：用系统字体引擎直接渲染样张 */
     data class FontView(val path: String) : Screen()
     data class Model3D(val path: String) : Screen()
+    /** 乐谱：MIDI 钢琴卷帘（可播放）/ MuseScore / MusicXML */
+    data class Score(val path: String) : Screen()
     /** 代码：语法高亮 + 行号 */
     data class CodeView(val path: String) : Screen()
     /** SVG / SVGZ：预览 · 源码 · 十六进制 · 导出 PNG */
@@ -547,7 +549,8 @@ private fun Screen.route(): String = when (this) {
     is Screen.PdfView -> "pdf|" + enc(path)
     is Screen.ArchiveView -> "archive|" + enc(path)
     is Screen.FontView -> "font|" + enc(path)
-    is Screen.Model3D -> "model3d|" + enc(path)
+    is Screen.Model3D -> "model3d|"
+    is Screen.Score -> "score|" + enc(path)
     is Screen.CodeView -> "code|" + enc(path)
     is Screen.SvgView -> "svg|" + enc(path)
     is Screen.GlobalSearch -> "search|" + enc(query)
@@ -596,6 +599,7 @@ private fun routeToScreen(route: String): Screen? {
         "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
         "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
         "model3d" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Model3D(it.absolutePath) }
+        "score" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Score(it.absolutePath) }
         "code" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.CodeView(it.absolutePath) }
         "svg" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.SvgView(it.absolutePath) }
         "pdf" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.PdfView(it.absolutePath) }
@@ -718,6 +722,62 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             return
         }
     }
+    // 乐谱：MIDI 画钢琴卷帘（可播放），MuseScore / MusicXML 按小节列出
+    if (com.luogen.filehub.data.ScoreView.supports(item.name)) {
+        nav.push(Screen.Score(item.path))
+        return
+    }
+    // 电子书正文：mobi / azw / azw3 / pdb / fb2
+    if (com.luogen.filehub.data.MobiText.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.MobiText.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // 音频：aiff/aifc/au/wav 画真实波形，opus/ogg/flac 给标签+封面
+    if (com.luogen.filehub.data.AudioView.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.AudioView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // 相机 RAW：挖内嵌 JPEG 预览图
+    if (com.luogen.filehub.data.RawView.supports(item.name)) {
+        android.widget.Toast.makeText(ctx, "正在从 RAW 里取预览图…", android.widget.Toast.LENGTH_SHORT).show()
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread {
+            val pics = try { com.luogen.filehub.data.RawView.extract(ctx.applicationContext, file) } catch (_: Throwable) { emptyList() }
+            handler.post {
+                if (pics.isNotEmpty()) nav.push(Screen.ImageView(pics, 0, "dir"))
+                else android.widget.Toast.makeText(ctx, "这个 RAW 里没找到可用的内嵌预览图（少数机型不写预览）", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }.start()
+        return
+    }
+    // GIMP 工程：画布尺寸 + 图层清单
+    if (com.luogen.filehub.data.XcfView.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.XcfView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // DjVu 扫描书
+    if (com.luogen.filehub.data.DjvuView.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.DjvuView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page))
+            return
+        }
+    }
+    // 日历 .ics / 通讯录 .vcf
+    val cardPage = try { com.luogen.filehub.data.TextExtra.cardPage(ctx, file) } catch (_: Throwable) { null }
+    if (cardPage != null) {
+        nav.push(Screen.WebView(cardPage))
+        return
+    }
     // MIDI / Tracker 模块 / FON 点阵字体：给一页结构说明，能看懂里面有什么
     if (com.luogen.filehub.data.BinaryInfo.supports(item.name)) {
         val page = try { com.luogen.filehub.data.BinaryInfo.page(ctx, file) } catch (_: Throwable) { null }
@@ -810,6 +870,11 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 return
             }
             // 代码文件：语法高亮预览（Kotlin / Java / Python / JS / TS / C / C++ / Go / Rust …）
+            // 还有一大批“其实都是文本”的格式（toml/ini/sql/proto/gitignore/log/dockerfile…）
+            if (com.luogen.filehub.data.TextExtra.isCodeText(item.name) && file.length() <= 4L * 1024 * 1024) {
+                nav.push(Screen.CodeView(item.path))
+                return
+            }
             if (com.luogen.filehub.data.CodeLang.of(ext) != null && file.length() <= 4L * 1024 * 1024) {
                 nav.push(Screen.CodeView(item.path))
                 return

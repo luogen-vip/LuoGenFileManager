@@ -193,6 +193,43 @@ object BinaryInfo {
         return out.absolutePath
     }
 
+    /** 十六进制预览，给二进制模型之类没有文字可看的东西兜底 */
+    fun hexPreview(f: File, limit: Int): String {
+        val bytes = try {
+            java.io.FileInputStream(f).use { ins ->
+                val buf = ByteArray(limit)
+                var n = 0
+                while (n < limit) {
+                    val r = ins.read(buf, n, limit - n)
+                    if (r <= 0) break
+                    n += r
+                }
+                buf.copyOf(n)
+            }
+        } catch (e: Throwable) {
+            return "读不出来：${e.message}"
+        }
+        val sb = StringBuilder()
+        sb.append("二进制文件，前 ${bytes.size} 字节：\n\n")
+        var off = 0
+        while (off < bytes.size) {
+            sb.append(String.format("%08X  ", off))
+            val lineEnd = minOf(off + 16, bytes.size)
+            for (i in off until off + 16) {
+                if (i < lineEnd) sb.append(String.format("%02X ", bytes[i].toInt() and 0xFF)) else sb.append("   ")
+                if (i == off + 7) sb.append(' ')
+            }
+            sb.append("  ")
+            for (i in off until lineEnd) {
+                val v = bytes[i].toInt() and 0xFF
+                sb.append(if (v in 32..126) v.toChar() else '.')
+            }
+            sb.append('\n')
+            off += 16
+        }
+        return sb.toString()
+    }
+
     private fun ascii(b: ByteArray, off: Int, len: Int): String {
         if (off + len > b.size) return ""
         val sb = StringBuilder()
