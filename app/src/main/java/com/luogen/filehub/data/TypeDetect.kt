@@ -1323,6 +1323,11 @@ object TypeDetect {
                 "gradle", "properties", "toml", "svg", "sql", "css", "lua", "go", "rs", "php"
             )
             "mp4" -> e in setOf("mp4", "m4v")
+            "class" -> e in setOf("class")
+            "dex" -> e in setOf("dex")
+            "elf" -> e in setOf("elf", "so", "o", "ko")
+            "ar" -> e in setOf("a", "lib")
+            "tar" -> e in setOf("tar", "cbt")
             else -> false
         }
     }

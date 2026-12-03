@@ -35,11 +35,14 @@ object FileIntro {
         sb.append("<p><b>识别到的真实类型：</b>")
             .append(DocHtml.esc(magicLabel(magic) ?: "认不出来（文件头不属于常见格式）")).append("</p>")
         val ext = f.name.substringAfterLast('.', "").lowercase()
-        val same = magic != null && TypeDetect.sameFormat(magic, ext)
+        // 这些后缀本身就是「随便装东西」的通用壳子，内容是什么都不算改过后缀
+        val vague = ext in setOf("bin", "dat", "tmp", "bak", "dump", "img", "raw", "blob", "cache", "apk_", "x")
+        val same = magic != null && (TypeDetect.sameFormat(magic, ext) || vague)
         sb.append("<p><b>为什么打不开：</b>")
             .append(
                 when {
                     magic == null -> "这个后缀不在内置预览范围里，内容也不是文本；可能是小众格式，或者后缀被改过。"
+                    same && vague -> ".$ext 是通用容器后缀，内容其实是「$magic」。这个类型目前只能看文件头和开头文字，看完想深挖就点顶部「其它应用」。"
                     same -> "后缀和内容是一致的（就是 .$ext 这个格式），只是 App 里没有内置它的查看器，所以这里给你文件头和开头文字。要看内容可以点顶部「其它应用」交给系统里的对应工具。"
                     else -> "内容其实是「$magic」，和 .$ext 后缀不一致，多半是改过后缀。"
                 }

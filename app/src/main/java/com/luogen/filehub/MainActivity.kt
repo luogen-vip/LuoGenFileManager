@@ -517,6 +517,8 @@ sealed class Screen {
     /** 字体文件：用系统字体引擎直接渲染样张 */
     data class FontView(val path: String) : Screen()
     data class Model3D(val path: String) : Screen()
+    /** 字节码 / 可执行文件：dex、class、elf(.so/.o/.ko)、.a、vdex、oat */
+    data class Bytecode(val path: String) : Screen()
     /** 乐谱：MIDI 钢琴卷帘（可播放）/ MuseScore / MusicXML */
     data class Score(val path: String) : Screen()
     /** 格式自检：内置样本逐条验证 */
@@ -551,7 +553,8 @@ private fun Screen.route(): String = when (this) {
     is Screen.PdfView -> "pdf|" + enc(path)
     is Screen.ArchiveView -> "archive|" + enc(path)
     is Screen.FontView -> "font|" + enc(path)
-    is Screen.Model3D -> "model3d|"
+    is Screen.Model3D -> "model3d|" + enc(path)
+    is Screen.Bytecode -> "bytecode|" + enc(path)
     is Screen.Score -> "score|" + enc(path)
     is Screen.SelfTest -> "selftest"
     is Screen.CodeView -> "code|" + enc(path)
@@ -602,6 +605,7 @@ private fun routeToScreen(route: String): Screen? {
         "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
         "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
         "model3d" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Model3D(it.absolutePath) }
+        "bytecode" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Bytecode(it.absolutePath) }
         "score" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Score(it.absolutePath) }
         "selftest" -> Screen.SelfTest
         "code" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.CodeView(it.absolutePath) }
@@ -891,6 +895,14 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             // 还有一大批“其实都是文本”的格式（toml/ini/sql/proto/gitignore/log/dockerfile…）
             if (com.luogen.filehub.data.TextExtra.isCodeText(item.name) && file.length() <= 4L * 1024 * 1024) {
                 nav.push(Screen.CodeView(item.path))
+                return
+            }
+            // dex / class / so / elf / a / vdex / oat：按结构打开，能看类名、方法名、架构
+            val magicNow = try { com.luogen.filehub.data.TypeDetect.detectByMagic(file) } catch (_: Throwable) { null }
+            if (com.luogen.filehub.data.BytecodeInfo.supports(ext) ||
+                magicNow == "dex" || magicNow == "class" || magicNow == "elf"
+            ) {
+                nav.push(Screen.Bytecode(item.path))
                 return
             }
             if (com.luogen.filehub.data.CodeLang.of(ext) != null && file.length() <= 4L * 1024 * 1024) {
