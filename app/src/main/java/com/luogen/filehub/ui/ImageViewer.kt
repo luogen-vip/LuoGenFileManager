@@ -152,17 +152,21 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                             android.widget.ImageView(c).apply {
                                 setBackgroundColor(android.graphics.Color.BLACK)
                                 scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
-                                try {
-                                    val src = android.graphics.ImageDecoder.createSource(File(p))
-                                    val d = android.graphics.ImageDecoder.decodeDrawable(src)
-                                    if (d is android.graphics.drawable.AnimatedImageDrawable) {
-                                        d.repeatCount = android.graphics.drawable.AnimatedImageDrawable.REPEAT_INFINITE
-                                        setImageDrawable(d)
-                                        d.start()
-                                    } else {
-                                        setImageDrawable(d)
+                                if (android.os.Build.VERSION.SDK_INT >= 28) {
+                                    try {
+                                        val src = android.graphics.ImageDecoder.createSource(File(p))
+                                        val d = android.graphics.ImageDecoder.decodeDrawable(src)
+                                        if (d is android.graphics.drawable.AnimatedImageDrawable) {
+                                            d.repeatCount = android.graphics.drawable.AnimatedImageDrawable.REPEAT_INFINITE
+                                            setImageDrawable(d)
+                                            d.start()
+                                        } else {
+                                            setImageDrawable(d)
+                                        }
+                                    } catch (_: Throwable) {
                                     }
-                                } catch (_: Throwable) {
+                                } else {
+                                    setImageDrawable(MovieDrawable(File(p)))
                                 }
                             }
                         }
@@ -179,6 +183,8 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             }
         }
 
+        val animated = remember(cur) { com.luogen.filehub.data.ImageAnim.isAnimated(cur) }
+
         if (chrome) {
             Row(
                 Modifier
@@ -191,10 +197,24 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 IconButton(onClick = { nav.pop() }) { Icon(Icons.Filled.ArrowBack, null, tint = Color.White) }
                 Column(Modifier.weight(1f)) {
                     Text(File(cur).name, color = Color.White, fontSize = 14.sp, maxLines = 1)
-                    Text("${pagerState.currentPage + 1} / ${pages.size}", color = Color(0xCCFFFFFF), fontSize = 11.sp)
+                    Text(
+                        "${pagerState.currentPage + 1} / ${pages.size}" + if (animated) " · 动图" else "",
+                        color = if (animated) Color(0xFF7FB2FF) else Color(0xCCFFFFFF),
+                        fontSize = 11.sp
+                    )
                 }
-                if (canAnimate(cur)) {
-                    IconButton(onClick = { playFor = cur }) { Icon(Icons.Filled.PlayArrow, null, tint = Color.White) }
+                if (animated) {
+                    Text(
+                        "▶ 动图",
+                        color = Color(0xFF0D1117),
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .background(Color(0xFF7FB2FF), androidx.compose.foundation.shape.RoundedCornerShape(20.dp))
+                            .clickable { playFor = cur }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
                 }
                 IconButton(onClick = { infoFor = cur }) { Icon(Icons.Filled.Info, null, tint = Color.White) }
                 IconButton(onClick = { FileOps.share(ctx, listOf(itemOf(cur))) }) {
@@ -213,6 +233,9 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (animated) {
+                    MiniAction("播动图", Icons.Filled.PlayCircle) { playFor = cur }
+                }
                 MiniAction("分享", Icons.Filled.Share) { FileOps.share(ctx, listOf(itemOf(cur))) }
                 MiniAction(
                     if (Prefs.isFav(cur)) "已收藏" else "收藏",
@@ -282,7 +305,9 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 "大小" to f.length().toSizeText(),
                 "修改时间" to f.lastModified().toFullTime(),
                 "格式" to com.luogen.filehub.model.extOf(f.name).uppercase(),
-                "文件类型" to TypeDetect.labelOf(f.name)
+                "文件类型" to TypeDetect.labelOf(f.name),
+                "动图" to if (com.luogen.filehub.data.ImageAnim.isAnimated(path)) "是（可循环播放）" else "否",
+                "应用版本" to appVersion(ctx)
             ) + exifRows + listOf("完整路径" to path),
             onCopy = { clipboard.setText(AnnotatedString(it)); toast = "路径已复制" },
             onDismiss = { infoFor = null }
@@ -1010,22 +1035,49 @@ private fun restoreImageGroup(ctx: android.content.Context, only: String, scope:
     return list to idx
 }
 
-private fun canAnimate(path: String): Boolean {
-    if (android.os.Build.VERSION.SDK_INT < 28) return false
-    val e = path.substringAfterLast('.', "").lowercase()
-    if (e in setOf("gif", "apng", "webp", "gifv", "awebp")) return true
-    if (e == "png") {
-        // APNG 后缀也是 .png，只有带 acTL 块才是动图
-        return try {
-            java.io.FileInputStream(File(path)).use { ins ->
-                val b = ByteArray(64 * 1024)
-                val n = ins.read(b)
-                val t = String(b, 0, maxOf(n, 0), Charsets.ISO_8859_1)
-                t.contains("acTL")
-            }
-        } catch (_: Throwable) {
-            false
+private fun appVersion(ctx: android.content.Context): String = try {
+    val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+    "v" + (pi.versionName ?: "?") + " (" + pi.longVersionCode + ")"
+} catch (_: Throwable) {
+    "未知"
+}
+
+/** Android 9 以下没有 AnimatedImageDrawable，用 Movie 逐帧画 GIF */
+private class MovieDrawable(private val file: File) : android.graphics.drawable.Drawable() {
+    private val movie = android.graphics.Movie.decodeFile(file.absolutePath)
+    private val started = android.os.SystemClock.uptimeMillis()
+    private val ticker = object : Runnable {
+        override fun run() {
+            invalidateSelf()
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(this, 40)
         }
     }
-    return false
+
+    init {
+        if (movie != null) android.os.Handler(android.os.Looper.getMainLooper()).post(ticker)
+    }
+
+    override fun draw(canvas: android.graphics.Canvas) {
+        val m = movie ?: return
+        val w = bounds.width().toFloat()
+        val h = bounds.height().toFloat()
+        if (w <= 0 || h <= 0) return
+        val scale = minOf(w / m.width(), h / m.height())
+        val dw = m.width() * scale
+        val dh = m.height() * scale
+        val left = bounds.left + ((w - dw) / 2).toInt()
+        val top = bounds.top + ((h - dh) / 2).toInt()
+        val t = ((android.os.SystemClock.uptimeMillis() - started) % (m.duration().coerceAtLeast(1) * 1L)).toInt()
+        canvas.save()
+        canvas.translate(left.toFloat(), top.toFloat())
+        canvas.scale(scale, scale)
+        m.setTime(t)
+        m.draw(canvas, 0f, 0f)
+        canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(colorFilter: android.graphics.ColorFilter?) {}
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = android.graphics.PixelFormat.TRANSLUCENT
 }
