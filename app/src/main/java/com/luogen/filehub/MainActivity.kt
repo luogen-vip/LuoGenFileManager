@@ -518,6 +518,8 @@ sealed class Screen {
     data class FontView(val path: String) : Screen()
     /** 代码：语法高亮 + 行号 */
     data class CodeView(val path: String) : Screen()
+    /** SVG / SVGZ：预览 · 源码 · 十六进制 · 导出 PNG */
+    data class SvgView(val path: String) : Screen()
     data class GlobalSearch(val query: String) : Screen()
     data class CleanCat(val cat: com.luogen.filehub.model.Cat) : Screen()
     object Vault : Screen()
@@ -545,6 +547,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.ArchiveView -> "archive|" + enc(path)
     is Screen.FontView -> "font|" + enc(path)
     is Screen.CodeView -> "code|" + enc(path)
+    is Screen.SvgView -> "svg|" + enc(path)
     is Screen.GlobalSearch -> "search|" + enc(query)
     is Screen.CleanCat -> "clean|" + cat.name
     is Screen.Vault -> "vault"
@@ -591,6 +594,7 @@ private fun routeToScreen(route: String): Screen? {
         "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
         "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
         "code" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.CodeView(it.absolutePath) }
+        "svg" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.SvgView(it.absolutePath) }
         "pdf" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.PdfView(it.absolutePath) }
         "archive" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.ArchiveView(it.absolutePath) }
         "search" -> path(1)?.let { Screen.GlobalSearch(it) }
@@ -622,6 +626,12 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     // 搜索结果里可能混着文件夹：点文件夹必须进目录，不能当文件丢给系统
     if (file.isDirectory) {
         nav.push(Screen.Browse(file.absolutePath))
+        return
+    }
+    // SVG / SVGZ：走专门的矢量查看器（可看源码、导出高清 PNG），
+    // 不能丢给图片查看器——它渲染不了矢量，只会是一张白图
+    if (com.luogen.filehub.data.SvgPreview.supports(item.name)) {
+        nav.push(Screen.SvgView(item.path))
         return
     }
     val cat = com.luogen.filehub.data.TypeDetect.catOfFile(file, item.mime)
