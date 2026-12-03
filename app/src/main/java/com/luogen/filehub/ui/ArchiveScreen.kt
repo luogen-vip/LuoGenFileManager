@@ -50,6 +50,8 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     var prog by remember { mutableStateOf<Prog?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var filter by remember(path) { mutableStateOf(AppState.archiveFilter(path)) }
+    // 压缩包内部当前所在的“文件夹”（以 / 结尾的前缀，空 = 根）
+    var prefix by remember(path) { mutableStateOf("") }
     var pendingEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var nestedEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var doneDir by remember { mutableStateOf<String?>(null) }
@@ -86,6 +88,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
         AppState.setArchiveFilter(path, "")
     }
     BackHandler(enabled = filter.isNotBlank()) { clearFilter() }
+    BackHandler(enabled = prefix.isNotEmpty()) { prefix = prefix.substringBeforeLast('/', "") }
 
     LaunchedEffect(path, password, pwdTick) {
         loading = true
@@ -138,8 +141,25 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     }
 
     val root = android.os.Environment.getExternalStorageDirectory().absolutePath
-    val shown = remember(entries, filter) {
-        if (filter.isBlank()) entries else entries.filter { it.name.contains(filter, true) }
+    // 压缩包里其实是扁平路径；这里按当前前缀折叠成“一层”：子目录只出现一行，可以点进去
+    class Row(val entry: ArchiveEntry?, val name: String, val isDir: Boolean)
+
+    val shown = remember(entries, filter, prefix) {
+        val out = ArrayList<Row>()
+        val seenDir = HashSet<String>()
+        for (e in entries) {
+            if (prefix.isNotEmpty() && !e.name.startsWith(prefix)) continue
+            val rest = if (prefix.isEmpty()) e.name else e.name.removePrefix(prefix)
+            if (rest.isEmpty()) continue
+            val slash = rest.indexOf('/')
+            if (slash >= 0) {
+                val d = rest.substring(0, slash + 1)
+                if (d != "/" && seenDir.add(d)) out.add(Row(null, d, true))
+            } else {
+                out.add(Row(e, rest, e.isDir))
+            }
+        }
+        if (filter.isBlank()) out else out.filter { it.name.contains(filter, true) }
     }
 
     fun extractAll(dest: String) {
@@ -287,7 +307,11 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 TopAppBar(
                     title = {
                         Column {
-                            Text(file.name, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, color = TextMain)
+                            Text(
+                                if (prefix.isEmpty()) file.name else file.name + " / " + prefix.trimEnd('/'),
+                                fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis, color = TextMain
+                            )
                             Text(
                                 "${ArchiveUtil.formatName(file)} · ${entries.size} 个条目 · ${file.length().toSizeText()}" +
                                     (if (entries.any { it.encrypted }) " · 含加密内容" else ""),
@@ -297,7 +321,9 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (filter.isNotBlank()) clearFilter() else nav.pop()
+                            if (filter.isNotBlank()) clearFilter()
+                            else if (prefix.isNotEmpty()) prefix = prefix.substringBeforeLast('/', "")
+                            else nav.pop()
                         }) { Icon(Icons.Filled.ArrowBack, null, tint = TextMain) }
                     },
                     actions = {
@@ -367,16 +393,17 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 }
                 else -> {
                     // 记住滚动位置：从压缩包里点文件/嵌套压缩包看完返回，停在原来那一行
-                    val memo = remember(path) { AppState.archiveScroll(path) }
+                    val scrollKey = path + "|" + prefix
+                    val memo = remember(scrollKey) { AppState.archiveScroll(scrollKey) }
                     val listState = rememberLazyListState(
                         initialFirstVisibleItemIndex = memo?.first ?: 0,
                         initialFirstVisibleItemScrollOffset = memo?.second ?: 0
                     )
-                    DisposableEffect(path) {
+                    DisposableEffect(scrollKey) {
                         onDispose {
                             try {
                                 AppState.setArchiveScroll(
-                                    path,
+                                    scrollKey,
                                     listState.firstVisibleItemIndex,
                                     listState.firstVisibleItemScrollOffset
                                 )
@@ -384,6 +411,20 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                         }
                     }
                     LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                    if (prefix.isNotEmpty()) {
+                        item {
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .clickable { prefix = prefix.substringBeforeLast('/', "") }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Filled.KeyboardArrowUp, null, tint = BrandBlue, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("上一级", fontSize = 13.sp, color = BrandBlue)
+                            }
+                        }
+                    }
                     item {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -396,12 +437,15 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                         }
                     }
                     items(count = shown.size) { idx ->
-                        val e = shown[idx]
+                        val row = shown[idx]
+                        val e = row.entry
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    if (!e.isDir) {
+                                    if (row.isDir) {
+                                        prefix = prefix + row.name
+                                    } else if (e != null) {
                                         if (isArchiveFile(FileItem(path = e.name, name = e.name.substringAfterLast('/'), mime = "")))
                                             nestedEntry = e
                                         else pendingEntry = e
@@ -414,26 +458,26 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                                 Modifier
                                     .size(36.dp)
                                     .clip(RoundedCornerShape(10))
-                                    .background(catColor(if (e.isDir) Cat.FILE else catOfName(e.name)).copy(alpha = 0.12f)),
+                                    .background(catColor(if (row.isDir) Cat.FILE else catOfName(row.name)).copy(alpha = 0.12f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    if (e.isDir) Icons.Filled.FolderOpen else itemIconFor(e.name),
+                                    if (row.isDir) Icons.Filled.FolderOpen else itemIconFor(row.name),
                                     null,
-                                    tint = catColor(if (e.isDir) Cat.FILE else catOfName(e.name)),
+                                    tint = catColor(if (row.isDir) Cat.FILE else catOfName(row.name)),
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(e.name, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = TextMain)
-                                if (!e.isDir) Text(e.size.toSizeText(), fontSize = 11.sp, color = TextDim)
+                                Text(row.name, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = TextMain)
+                                if (!row.isDir && e != null) Text(e.size.toSizeText(), fontSize = 11.sp, color = TextDim)
                             }
-                            if (e.encrypted) {
+                            if (e?.encrypted == true) {
                                 Icon(Icons.Filled.Lock, null, tint = WarnAmber, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(6.dp))
                             }
-                            if (!e.isDir) Icon(Icons.Filled.Unarchive, null, tint = TextDim, modifier = Modifier.size(16.dp))
+                            if (!row.isDir) Icon(Icons.Filled.Unarchive, null, tint = TextDim, modifier = Modifier.size(16.dp))
                         }
                     }
                     item { Spacer(Modifier.height(16.dp)) }
