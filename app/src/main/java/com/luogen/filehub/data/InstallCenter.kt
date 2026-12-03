@@ -675,6 +675,12 @@ object InstallCenter {
         fail(reason, cancelled = true, force = true)
     }
 
+    /** 安装包本身解析失败（包损坏 / 不是有效的安装包）：记原因，直接换下一个 */
+    fun noteParseError() {
+        if (!running || closing) return
+        fail("安装包解析失败（系统提示「解析包时出现问题」）：这个包坏了或不是有效的安装包，换下一个", force = true)
+    }
+
     /** 无障碍服务遇到纯净模式 / 安全模式这类根本不让装的页面 */
     fun noteBlocked(reason: String) {
         if (!running || closing) return
