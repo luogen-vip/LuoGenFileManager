@@ -283,14 +283,31 @@ object InstallCenter {
                 // 刚拉起 2~8 秒内安装页就没了、包又没装上：说明系统把安装页收回去了（不是我们按返回）
                 if (job != null && lastLaunchAt > 0 && !quicklyGoneLogged) {
                     val d = now - lastLaunchAt
-                    if (d in 2000..8000) {
+                    if (d in 1200..8000) {
                         val vis = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
                         val ctx2 = appCtx
                         val pkg2 = if (ctx2 != null) try { pkgOf(ctx2, job.path) } catch (_: Throwable) { null } else null
-                        val ins2 = ctx2 != null && pkg2 != null && isInstalled(ctx2, pkg2)
+                        val ins2 = ctx2 != null && pkg2 != null &&
+                            isInstalled(ctx2, pkg2) && (!beforeInstalled || updateTimeOf(ctx2, pkg2) > beforeUpdate)
                         if (!vis && !ins2) {
                             quicklyGoneLogged = true
-                            log("「${job.label}」的安装页刚拉起 ${(d / 1000)} 秒就消失了，包还没装上（系统把安装页收回去了）")
+                            if (!job.retried) {
+                                // 安装页闪一下就退回我们 APP（最后一个包最常这样）：同一个包最多重拉一次
+                                job.retried = true
+                                log("「${job.label}」的安装页刚拉起 ${(d / 1000)} 秒就退回我们 APP 了，重新拉起一次")
+                                cur = null
+                                queue.add(0, job)
+                                uiSeen = false
+                                seenAnyUi = false
+                                installingAt = 0L
+                                lastLaunchAt = 0L
+                                stage = "安装页被系统收回了，正在重新拉起…"
+                                message = "重新拉起 ${job.label} 的安装界面"
+                                nextAt = now + 900
+                            } else {
+                                log("「${job.label}」的安装页又被收回了（已经重拉过一次），不再重试")
+                                fail("安装页两次都在 2 秒内退回我们 APP：系统没让它起来（多半被备案/安全校验拦下），换下一个", cancelled = true, force = true)
+                            }
                         }
                     }
                 }
@@ -451,6 +468,7 @@ object InstallCenter {
             return
         }
         launchedAt = System.currentTimeMillis()
+        quicklyGoneLogged = false
         lastUiAt = 0L
         uiSeen = false
         seenAnyUi = false
