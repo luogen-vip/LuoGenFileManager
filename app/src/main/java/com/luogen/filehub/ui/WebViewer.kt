@@ -157,7 +157,14 @@ fun WebViewerScreen(nav: NavStack, path: String) {
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = { nav.push(Screen.TextView(path)) }) {
+                    IconButton(onClick = {
+                        // 源码用语法高亮看，比纯文本舒服
+                        if (com.luogen.filehub.data.CodeLang.of(com.luogen.filehub.model.extOf(path)) != null) {
+                            nav.push(Screen.CodeView(path))
+                        } else {
+                            nav.push(Screen.TextView(path))
+                        }
+                    }) {
                         Icon(Icons.Filled.Code, "源码", tint = BrandBlue)
                     }
                     IconButton(onClick = { webRef?.reload() }) {
