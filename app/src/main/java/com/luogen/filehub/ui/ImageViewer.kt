@@ -434,11 +434,11 @@ private fun ImagePage(
         if (scale <= 1.01f) return
         var vx = v.x
         var vy = v.y
-        if (kotlin.math.abs(vx) < 120f && kotlin.math.abs(vy) < 120f) return
+        if (kotlin.math.abs(vx) < 80f && kotlin.math.abs(vy) < 80f) return
         flingJob?.cancel()
         flingJob = pagerScope.launch {
             var last = 0L
-            while (kotlin.math.abs(vx) > 25f || kotlin.math.abs(vy) > 25f) {
+            while (kotlin.math.abs(vx) > 12f || kotlin.math.abs(vy) > 12f) {
                 val dt = withFrameNanos { now ->
                     val d = if (last == 0L) 0.016f else ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.04f)
                     last = now
@@ -446,7 +446,7 @@ private fun ImagePage(
                 }
                 offset = clamped(Offset(offset.x + vx * dt, offset.y + vy * dt), scale)
                 // 摩擦：越滑越慢，松手后还会顺着惯性再走一段
-                val f = kotlin.math.exp(-3.6f * dt)
+                val f = kotlin.math.exp(-2.2f * dt)
                 vx *= f
                 vy *= f
             }
@@ -456,19 +456,6 @@ private fun ImagePage(
         Modifier
             .fillMaxSize()
             .onSizeChanged { size = it }
-            // 轻点=显示/隐藏按钮；按住 2.5 秒不动=进入多选（一滑动就被翻页手势取消，不会误触）
-            .pointerInput(path) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onPress = {
-                        val released = withTimeoutOrNull(2000L) { tryAwaitRelease() }
-                        if (released == null) {
-                            onLongPress()
-                            try { tryAwaitRelease() } catch (_: Throwable) {}
-                        }
-                    }
-                )
-            }
             .pointerInput(path, size) {
                 // 只有双指、或者已经放大时才接管手势；没放大时单指左右滑必须交给翻页
                 awaitEachGesture {
@@ -477,9 +464,29 @@ private fun ImagePage(
                     var active = true
                     val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
                     var releaseV = Offset.Zero
+                    // 轻点=显示/隐藏按钮，长按=多选；这两件事放在同一个手势循环里，放大后也一样有效
+                    var downMs = 0L
+                    var startPos = Offset.Zero
+                    var moved = 0f
+                    var lastMs = 0L
+                    var longFired = false
                     while (active) {
                         val event = awaitPointerEvent()
-                        event.changes.firstOrNull()?.let { tracker.addPosition(it.uptimeMillis, it.position) }
+                        val firstCh = event.changes.firstOrNull()
+                        if (firstCh != null) {
+                            if (downMs == 0L) {
+                                downMs = firstCh.uptimeMillis
+                                startPos = firstCh.position
+                            } else {
+                                moved = maxOf(moved, (firstCh.position - startPos).getDistance())
+                            }
+                            lastMs = firstCh.uptimeMillis
+                            tracker.addPosition(firstCh.uptimeMillis, firstCh.position)
+                            if (!longFired && lastMs - downMs > 2000L && moved < 24f && !multi) {
+                                longFired = true
+                                onLongPress()
+                            }
+                        }
                         val pressed = event.changes.count { it.pressed }
                         if (pressed >= 2) multi = true
                         if (multi || scale > 1.01f) {
@@ -520,7 +527,11 @@ private fun ImagePage(
                     }
                     val flipped = paged
                     paged = false
-                    if (!flipped) startFling(releaseV)
+                    // 没挪动、没长按、时间也短：当成一次轻点
+                    if (!flipped) {
+                        if (!longFired && moved < 24f && lastMs - downMs < 600L) onTap()
+                        else startFling(releaseV)
+                    }
                 }
             },
         contentAlignment = Alignment.Center
