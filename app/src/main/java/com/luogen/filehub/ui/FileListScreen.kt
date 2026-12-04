@@ -355,8 +355,19 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     }
     // 位置以「列表状态对象」为准：这个对象全程只有一份，进出多少次都记得自己停在哪，
     // 绝不在进来时按锚点另建一个（以前就是另建时拿错序号，才总跳到同一个文件）
-    val listState: LazyListState = remember(listKey) { AppState.listStateOf(listKey) }
-    val gridState: LazyGridState = remember(listKey) { AppState.gridStateOf(listKey) }
+    val listState: LazyListState = remember(listKey) {
+        val a = AppState.anchorOf(listKey)
+        val idx = indexOfAnchor(a, false)
+        // 只在“这条文件确实在列表里”时才以它为起点建列表，第一帧就在原位，不会有跳一下的感觉
+        if (a != null && idx >= 0) androidx.compose.foundation.lazy.LazyListState(idx, a.offset)
+        else AppState.listStateOf(listKey)
+    }
+    val gridState: LazyGridState = remember(listKey) {
+        val a = AppState.anchorOf(listKey)
+        val idx = indexOfAnchor(a, true)
+        if (a != null && idx >= 0) androidx.compose.foundation.lazy.grid.LazyGridState(idx, a.offset)
+        else AppState.gridStateOf(listKey)
+    }
     // 建列表时缓存还没到位（极少数分类）时，才补一次安静跳转；正常情况下这里永远不会触发
     // 实时性：媒体库变化（改名/下载/删除）与安装/卸载应用都触发静默刷新
     DisposableEffect(cacheKey) {
@@ -428,7 +439,6 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             b
         } else curDisplay
     }
-    fun flatNowList(): List<FileItem?> = flatNow()
     var restored by remember(listKey) { mutableStateOf(false) }
     fun saveAnchor() {
         // 位置还没摆回原位之前，列表可能暂时停在顶部；这时候记下来的位置是假的，
@@ -441,33 +451,25 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             AppState.keepAnchor(listKey, AppState.ListAnchor(cur.key, off, gridMode, idx, cur.path))
         } catch (_: Throwable) {}
     }
-    LaunchedEffect(listKey, gridMode) {
-        if (gridMode) {
-            snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
-                .collect { saveAnchor() }
-        } else {
-            snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-                .collect { saveAnchor() }
-        }
-    }
-    DisposableEffect(listKey) { onDispose { saveAnchor() } }
-    // 进来后只要列表有数据，就按记住的位置对齐一次（key 找不到就按序号），
-    // 这样「点进压缩包再返回」一定还在原来那一条，不会回到顶部
-    LaunchedEffect(listKey, display.size, grouped.size, gridMode) {
-        if (restored || display.isEmpty()) return@LaunchedEffect
+    // 进来后头两次数据变化都校准一下位置。
+    // 为什么需要两次：媒体库索引常常慢半拍，第一次拿到的列表可能少了几条最新的文件，
+    // 这时按旧序号停着，等完整列表回来就会“停在图片.zip 上、上面明明还有文件”。
+    // 所以每次数据变化都核对“第一眼那条是不是锚点那条”，不是就挪回去。
+    var settle by remember(listKey) { mutableStateOf(0) }
+    LaunchedEffect(listKey, display, gridMode) {
+        if (display.isEmpty()) return@LaunchedEffect
+        if (settle >= 2) { restored = true; return@LaunchedEffect }
         val a = AppState.anchorOf(listKey)
-        if (a == null || a.grid != gridMode) { restored = true; return@LaunchedEffect }
-        // 先看当前停的那一项是不是就是锚点；已经是了就别动，避免多余的一下抖动
-        val flat = flatNowList()
-        val curIdx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
-        val curPath = flat.getOrNull(curIdx)?.path
-        if (curPath != null && a.path.isNotEmpty() && curPath == a.path) { restored = true; return@LaunchedEffect }
+        if (a == null || a.grid != gridMode) { settle = 2; restored = true; return@LaunchedEffect }
         val idx = indexOfAnchor(a, gridMode)
-        try {
-            if (idx >= 0) {
+        val curIdx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+        val curPath = flatNow().getOrNull(curIdx)?.path
+        if (idx >= 0 && curPath != a.path) {
+            try {
                 if (gridMode) gridState.scrollToItem(idx, a.offset) else listState.scrollToItem(idx, a.offset)
-            }
-        } catch (_: Throwable) {}
+            } catch (_: Throwable) {}
+        }
+        settle++
         restored = true
     }
 
@@ -774,7 +776,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                         selected = selected.contains(it0.key),
                                         selectionMode = selected.isNotEmpty(),
-                                        onOpen = { openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
+                                        onOpen = { saveAnchor(); openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
                                         onToggle = { toggleSel(selected, it0.key) { selected = it } },
                                         onLongPress = { toggleSel(selected, it0.key) { selected = it } }
                                     )
@@ -789,7 +791,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                     selected = selected.contains(it0.key),
                                     selectionMode = selected.isNotEmpty(),
-                                    onOpen = { openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
+                                    onOpen = { saveAnchor(); openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
                                     onToggle = { toggleSel(selected, it0.key) { selected = it } },
                                     onLongPress = { toggleSel(selected, it0.key) { selected = it } }
                                 )
@@ -817,7 +819,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         onMsg = { toast = it },
                                         onExtract = { extractApks(listOf(it0)) },
                                         onRefresh = { AppState.markDataChanged(); AppState.countsDirty = true; force++ },
-                                        onPickInstall = { batchInstall = listOf(it) }
+                                        onPickInstall = { batchInstall = listOf(it) },
+                                        onBeforeOpen = { saveAnchor() }
                                     )
                                 }
                             }
@@ -837,7 +840,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     onMsg = { toast = it },
                                     onExtract = { extractApks(listOf(it0)) },
                                     onRefresh = { AppState.markDataChanged(); force++ },
-                                    onPickInstall = { batchInstall = listOf(it) }
+                                    onPickInstall = { batchInstall = listOf(it) },
+                                    onBeforeOpen = { saveAnchor() }
                                 )
                             }
                         }
@@ -1394,7 +1398,8 @@ private fun ListCell(
     onMsg: (String) -> Unit,
     onExtract: () -> Unit,
     onRefresh: () -> Unit,
-    onPickInstall: ((FileItem) -> Unit)? = null
+    onPickInstall: ((FileItem) -> Unit)? = null,
+    onBeforeOpen: () -> Unit = {}
 ) {
     var menu by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -1409,7 +1414,11 @@ private fun ListCell(
         audioState = audioState,
         onClick = {
             if (selectionMode) onToggle()
-            else openByCat(ctx, nav, item, siblings, cat, appTab, onMsg)
+            else {
+                // 点下去的这一刻就把“我从哪一点进去的”记准，之后列表再怎么刷新都不会挪错
+                onBeforeOpen()
+                openByCat(ctx, nav, item, siblings, cat, appTab, onMsg)
+            }
         },
         onLongClick = { if (!selectionMode) onLongPress() },
         trailing = {

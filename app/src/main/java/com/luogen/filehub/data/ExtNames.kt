@@ -346,6 +346,100 @@ object ExtNames {
         "fig" to "Figma 设计稿", "xd" to "Adobe XD 设计稿", "ase" to "Aseprite 精灵", "aseprite" to "Aseprite 工程"
     )
 
+    // ---------- 第三批：冷门但真实的后缀（约 200 条） ----------
+    private val MAP3: Map<String, String> = mapOf(
+        // 图像（更多编解码 / 位图 / 矢量）
+        "jxl" to "JPEG XL 图片", "j2k" to "JPEG 2000 图片", "j2c" to "JPEG 2000 图片", "jp2" to "JPEG 2000 图片",
+        "jpx" to "JPEG 2000 图片", "jpf" to "JPEG 2000 图片", "mj2" to "Motion JPEG 2000", "ico" to "Windows 图标",
+        "icns" to "macOS 图标", "cur" to "鼠标指针", "ani" to "动态鼠标指针", "tga" to "Targa 图片",
+        "pcx" to "PCX 位图", "ppm" to "PPM 位图", "pgm" to "PGM 灰度图", "pbm" to "PBM 位图",
+        "pnm" to "PNM 位图", "xpm" to "XPM 位图", "xbm" to "XBM 位图", "sgi" to "SGI 图片",
+        "ras" to "Sun 光栅图", "pict" to "PICT 图片", "pct" to "PICT 图片", "emf" to "EMF 矢量图",
+        "wmf" to "WMF 矢量图", "svg" to "SVG 矢量图", "svgz" to "压缩 SVG", "cgm" to "CGM 矢量图",
+        "thm" to "缩略图", "aae" to "照片编辑记录", "xmp" to "XMP 元数据", "dop" to "DxO 编辑记录",
+        "pp3" to "RawTherapee 参数", "lrp" to "Lightroom 预览",
+        // 音频补充
+        "aifc" to "AIFF-C 音频", "mpc" to "Musepack 音频", "mpp" to "Musepack 音频", "ofr" to "OptimFROG 音频",
+        "shn" to "Shorten 音频", "tak" to "TAK 无损音频", "vqf" to "TwinVQ 音频", "aa" to "Audible 有声书",
+        "aax" to "Audible 有声书", "m4b2" to "有声书", "spx2" to "Speex 音频",
+        // 视频补充
+        "m2v" to "MPEG-2 视频", "mpv" to "MPEG 视频", "m1v" to "MPEG-1 视频", "m4s" to "分段视频",
+        "dav" to "DVR 录像", "hdmov" to "HD QuickTime 视频", "roq" to "ROQ 视频", "yuv" to "YUV 原始视频",
+        // 压缩补充
+        "tzst" to "TAR.ZSTD 压缩包", "tl4" to "TAR.LZ4 压缩包", "sfx" to "自解压压缩包", "z01" to "ZIP 分卷",
+        "r00" to "RAR 分卷", "001" to "分卷压缩包", "002" to "分卷压缩包", "rev" to "恢复卷",
+        // 文档补充
+        "wpd" to "WordPerfect 文档", "abw" to "AbiWord 文档", "sxw" to "OpenOffice 文本文档",
+        "stw" to "OpenOffice 文本模板", "sxc" to "OpenOffice 表格", "sxi" to "OpenOffice 演示",
+        "sdw" to "StarWriter 文档", "sdc" to "StarCalc 表格", "sdd" to "StarImpress 演示",
+        "hwp" to "韩文 HWP 文档", "hwpx" to "韩文 HWPX 文档", "dotm" to "Word 宏模板",
+        "xltm" to "Excel 宏模板", "potm" to "幻灯片宏模板", "ppam" to "PowerPoint 加载项",
+        // 代码补充
+        "ino" to "Arduino 工程", "pde" to "Processing 工程", "f90" to "Fortran 源码",
+        "f95" to "Fortran 源码", "for" to "Fortran 源码", "f77" to "Fortran 源码",
+        "pas" to "Pascal 源码", "pp" to "Pascal 源码", "bas" to "BASIC 源码", "cls" to "VB 类模块",
+        "frm" to "VB 窗体", "ctl" to "VB 控件", "rc" to "Windows 资源脚本", "def" to "模块定义文件",
+        "map" to "链接映射文件", "pdb" to "调试符号", "ilk" to "增量链接文件", "exp" to "导出库",
+        "lib" to "静态库", "a" to "静态库", "o" to "目标文件", "class" to "Java 字节码",
+        "dex" to "Dalvik 字节码", "smali" to "Smali 反汇编", "ninja" to "Ninja 构建文件",
+        "mk" to "Makefile 片段", "cmake" to "CMake 脚本", "am" to "Automake 脚本", "m4" to "M4 宏",
+        "patch" to "补丁文件", "diff" to "差异文件", "rej" to "补丁冲突文件",
+        // 配置补充
+        "editorconfig" to "EditorConfig 配置", "gitignore" to "Git 忽略规则", "gitattributes" to "Git 属性规则",
+        "npmrc" to "npm 配置", "yarnrc" to "Yarn 配置", "babelrc" to "Babel 配置", "eslintrc" to "ESLint 配置",
+        "prettierrc" to "Prettier 配置", "stylelintrc" to "Stylelint 配置", "dockerignore" to "Docker 忽略规则",
+        "htaccess" to "Apache 配置", "htpasswd" to "Apache 密码文件", "crontab" to "定时任务表",
+        "service" to "systemd 服务", "socket" to "systemd 套接字", "timer" to "systemd 定时器",
+        // 数据补充
+        "jsonl" to "JSON Lines 数据", "ndjson" to "NDJSON 数据", "msgpack" to "MessagePack 数据",
+        "bson" to "BSON 数据", "cbor" to "CBOR 数据", "ubjson" to "UBJSON 数据", "smile" to "Smile 数据",
+        "psv" to "竖线分隔表格", "tab" to "制表符分隔表格",
+        // 科研 / 分子 / 天文
+        "cif" to "晶体结构文件", "mol" to "分子结构文件", "mol2" to "分子结构文件", "sdf" to "结构数据文件",
+        "smi" to "SMILES 分子式", "xyz" to "XYZ 坐标文件", "gjf" to "Gaussian 输入", "cube" to "Gaussian 立方体数据",
+        "wfn" to "波函数文件", "fchk" to "Gaussian 格式化检查点", "molden" to "Molden 分子轨道",
+        "xsf" to "XCrySDen 结构", "poscar" to "VASP 结构", "band" to "能带数据", "eig" to "本征值数据",
+        "hgt" to "SRTM 高程瓦片", "las" to "LiDAR 点云", "laz" to "压缩 LiDAR 点云", "e57" to "E57 点云",
+        "tfw" to "TIFF 世界坐标", "jgw" to "JPEG 世界坐标", "pgw" to "PNG 世界坐标", "wld" to "世界坐标文件",
+        "aux" to "辅助坐标文件", "vat" to "VAT 索引", "lyr" to "图层文件", "qgs" to "QGIS 工程",
+        "qgz" to "QGIS 压缩工程", "mxd" to "ArcMap 文档", "aprx" to "ArcGIS Pro 工程",
+        "qpj" to "投影文件", "sbn" to "空间索引", "sbx" to "空间索引", "atx" to "属性索引",
+        // 游戏 / 引擎资源
+        "bsp" to "游戏地图（BSP）", "mdl" to "游戏模型", "vpk" to "Valve 资源包", "vdf" to "Valve 数据文件",
+        "smd" to "Studiomdl 模型", "qc" to "模型编译脚本", "iwd" to "id Tech 资源包",
+        "upk" to "虚幻包", "udk" to "虚幻包", "ucas" to "虚幻资源容器", "utoc" to "虚幻资源索引",
+        "usmap" to "虚幻映射", "locres" to "本地化资源", "uexp" to "虚幻导出数据", "ubulk" to "虚幻批量数据",
+        "pk3" to "id Tech 3 资源包", "pk4" to "id Tech 4 资源包",
+        // 证书 / 密钥补充
+        "p7b" to "PKCS#7 证书链", "p7c" to "PKCS#7 证书", "p7m" to "签名邮件", "p7s" to "签名文件",
+        "spc" to "软件发布证书", "pvk" to "私钥文件", "snk" to "强名称密钥", "bks" to "BKS 密钥库",
+        "jceks" to "JCEKS 密钥库", "age" to "age 加密文件", "enc" to "加密文件",
+        // 虚拟机补充
+        "vmx" to "VMware 配置", "vmsd" to "VMware 快照描述", "vmsn" to "VMware 快照状态",
+        "nvram" to "虚拟机 NVRAM", "vmem" to "虚拟机内存转储", "pvm" to "Parallels 虚拟机",
+        "hds" to "Parallels 磁盘", "qed" to "QEMU 增强磁盘",
+        // 备份 / 镜像
+        "bkf" to "Windows 备份", "bkp" to "备份文件", "gho" to "Ghost 镜像", "tib" to "Acronis 备份",
+        "v2i" to "DriveSnapshot 镜像", "mrimg" to "Macrium 镜像", "pbd" to "Paragon 备份",
+        // 机器学习 / 数据集
+        "bag" to "ROS 数据包", "tfrecord" to "TFRecord 数据", "recordio" to "RecordIO 数据",
+        "lmdb" to "LMDB 数据库", "onnx" to "ONNX 模型", "pt" to "PyTorch 模型", "pth" to "PyTorch 权重",
+        "ckpt" to "模型检查点", "safetensors" to "Safetensors 权重", "tflite" to "TensorFlow Lite 模型",
+        "pb" to "TensorFlow 模型", "mlmodel" to "Core ML 模型", "h5model" to "Keras 模型",
+        // 桌面 / 快捷方式 / 其它
+        "webloc" to "macOS 网址快捷方式", "website" to "网站快捷方式", "inetloc" to "Internet 位置",
+        "m3u" to "M3U 播放列表", "m3u8" to "HLS 播放列表", "pls" to "PLS 播放列表", "wpl" to "WPL 播放列表",
+        "asx" to "ASX 播放列表", "xspf" to "XSPF 播放列表", "po" to "gettext 翻译", "mo" to "gettext 编译翻译",
+        "xliff" to "XLIFF 翻译", "xlf" to "XLIFF 翻译", "resx" to "资源文件", "strings" to "字符串资源",
+        "storyboard" to "iOS 界面故事板", "xib" to "iOS 界面文件", "car" to "编译资源包",
+        "metal" to "Metal 着色器", "metallib" to "Metal 着色器库", "glsl" to "GLSL 着色器",
+        "hlsl" to "HLSL 着色器", "wgsl" to "WGSL 着色器", "spv" to "SPIR-V 着色器", "fx" to "着色器效果",
+        "vert" to "顶点着色器", "frag" to "片元着色器", "shader" to "着色器源码",
+        "gcode" to "3D 打印 G 代码", "nc" to "数控 G 代码", "tap" to "数控代码", "lbrn" to "LightBurn 工程",
+        "eot2" to "网页字体"
+    )
+
+
     private val LONGER: List<Pair<String, String>> by lazy {
         MAP.entries.filter { it.key.contains('.') }.map { it.key to it.value }
     }
@@ -356,10 +450,11 @@ object ExtNames {
         if (e.isEmpty()) return null
         MAP[e]?.let { return it }
         MAP2[e]?.let { return it }
+        MAP3[e]?.let { return it }
         // 复合后缀（cue/bin 之类）：先看整段，再看最后一段
         LONGER.firstOrNull { e.endsWith("." + it.first) || e == it.first }?.let { return it.second }
         return null
     }
 
-    val count: Int get() = MAP.size + MAP2.size
+    val count: Int get() = MAP.size + MAP2.size + MAP3.size
 }
