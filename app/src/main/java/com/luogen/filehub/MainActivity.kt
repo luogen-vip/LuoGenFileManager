@@ -155,6 +155,8 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {}
         // 在别的 App 下载/删除/移动后回到本 App：立刻清缓存重读
         try { AppState.markDataChanged() } catch (_: Throwable) {}
+        // 回到前台时顺手探一下目录索引的浅层，别的 App 刚建的文件夹马上能搜到
+        try { com.luogen.filehub.data.DirIndex.probeAsync(this) } catch (_: Throwable) {}
         // FTP 开关状态变了，长按菜单里的那条快捷方式要跟着变
         try { com.luogen.filehub.data.QuickShortcuts.refresh(this) } catch (_: Throwable) {}
         // 每次回前台都重读一次无障碍状态：从设置里刚开/刚关都能立刻反映
