@@ -621,11 +621,13 @@ object CodeLang {
         m
     }
 
-    val EXT: Set<String> get() = BY_EXT.keys
+    val EXT: Set<String> get() = BY_EXT.keys + CodeLangMore.EXT
 
-    fun of(ext: String): Lang? = BY_EXT[ext.lowercase()]
+    /** 主表里没有的，去扩充表（安卓/Windows/Linux/苹果那一批）里再找一次 */
+    fun of(ext: String): Lang? = BY_EXT[ext.lowercase()] ?: CodeLangMore.of(ext)
 
-    fun ofName(name: String): Lang? = of(name.substringAfterLast('.', ""))
+    fun ofName(name: String): Lang? =
+        of(name.substringAfterLast('.', "")) ?: CodeLangMore.ofName(name)
 
     fun labelOf(ext: String): String? = of(ext)?.let { "代码 · ${it.name}" }
 }

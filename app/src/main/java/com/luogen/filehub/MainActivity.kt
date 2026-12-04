@@ -954,7 +954,10 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             }
             // 代码文件：语法高亮预览（Kotlin / Java / Python / JS / TS / C / C++ / Go / Rust …）
             // 还有一大批“其实都是文本”的格式（toml/ini/sql/proto/gitignore/log/dockerfile…）
-            if (com.luogen.filehub.data.TextExtra.isCodeText(item.name) && file.length() <= 4L * 1024 * 1024) {
+            if ((com.luogen.filehub.data.TextExtra.isCodeText(item.name) ||
+                    com.luogen.filehub.data.CodeLangMore.isSourceName(item.name)) &&
+                file.length() <= 4L * 1024 * 1024
+            ) {
                 nav.push(Screen.CodeView(item.path))
                 return
             }
