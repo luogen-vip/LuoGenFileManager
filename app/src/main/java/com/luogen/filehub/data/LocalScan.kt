@@ -49,7 +49,7 @@ object LocalScan {
                 if (dirs > 1200 || seen > 400) return
                 if (f.isDirectory) {
                     val n = f.name
-                    if (depth < 3 && n !in skipDirs && !n.equals("Android", true)) walk(f, depth + 1)
+                    if (depth < 4 && n !in skipDirs && !n.equals("Android", true)) walk(f, depth + 1)
                     continue
                 }
                 val name = f.name
@@ -86,7 +86,7 @@ object LocalScan {
         val skipDirs = setOf("Android", "LOST.DIR", "System Volume Information", ".trash", ".thumbnails", ".cache")
         var dirs = 0
         fun walk(d: File, depth: Int) {
-            if (out.size >= limit || dirs > 900) return
+            if (out.size >= limit || dirs > 1600) return
             val list = try { d.listFiles() } catch (_: Throwable) { null } ?: return
             dirs++
             for (f in list) {

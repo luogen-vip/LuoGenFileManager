@@ -192,11 +192,18 @@ class FileRepo(private val ctx: Context) {
         val local = try { LocalScan.docs() } catch (_: Throwable) { emptyList() }
         val localByPath = local.associateBy { it.path }
         val seen = HashSet<String>(media.size + local.size)
-        return withExtless(
+        val merged = withExtless(
             (media + local).filter { seen.add(it.path) }
                 .map { it2 -> localByPath[it2.path] ?: it2 },
             Cat.DOC
         )
+        // 媒体库偶尔把 DATE_MODIFIED 记成 0，按时间排序时会沉底、被误认为最旧：用磁盘真实时间补上
+        return merged.map { it2 ->
+            if (it2.modified > 0) it2 else {
+                val t = try { File(it2.path).lastModified() } catch (_: Throwable) { 0L }
+                if (t > 0) it2.copy(modified = t) else it2
+            }
+        }
     }
 
     fun archives(): List<FileItem> = withExtless(allMediaFiles().filter(archiveFilter), Cat.ARCHIVE)
@@ -472,14 +479,44 @@ class FileRepo(private val ctx: Context) {
 }
 
 object Sorter {
+    /**
+     * 排序规则（这次重写，保证「最新的一定在最上面」）：
+     *  - 时间：拿不到修改时间（0）的永远沉底，升序降序都一样，不会冒到最前面骗人
+     *  - 时间/名称/大小比完还相同的，一律按名称升序收尾，顺序稳定、不会因为刷新跳来跳去
+     *  - 文件夹优先只在「我的文件」这种混排里用，且文件夹内部也按同一套规则排
+     */
     fun sort(items: List<FileItem>, mode: SortMode, asc: Boolean, dirsFirst: Boolean = false): List<FileItem> {
-        val base = items.sortedWith(
-            when (mode) {
-                SortMode.TIME -> compareBy<FileItem> { it.modified }.thenBy { it.label.ifEmpty { it.name }.lowercase() }
-                SortMode.SIZE -> compareBy { it.size }
-                SortMode.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.label.ifEmpty { it.name } }
+        val byName = Comparator<FileItem> { a, b ->
+            String.CASE_INSENSITIVE_ORDER.compare(a.label.ifEmpty { a.name }, b.label.ifEmpty { b.name })
+        }
+        val cmp: Comparator<FileItem> = when (mode) {
+            SortMode.TIME -> {
+                if (asc) Comparator { a, b ->
+                    val ta = if (a.modified > 0) a.modified else Long.MAX_VALUE
+                    val tb = if (b.modified > 0) b.modified else Long.MAX_VALUE
+                    val c = ta.compareTo(tb)
+                    if (c != 0) c else byName.compare(a, b)
+                } else Comparator { a, b ->
+                    val ta = if (a.modified > 0) a.modified else Long.MIN_VALUE
+                    val tb = if (b.modified > 0) b.modified else Long.MIN_VALUE
+                    val c = tb.compareTo(ta)
+                    if (c != 0) c else byName.compare(a, b)
+                }
             }
-        ).let { if (asc) it else it.reversed() }
-        return if (dirsFirst) base.sortedByDescending { it.isDir } else base
+            SortMode.SIZE -> {
+                if (asc) Comparator { a, b ->
+                    val c = a.size.compareTo(b.size)
+                    if (c != 0) c else byName.compare(a, b)
+                } else Comparator { a, b ->
+                    val c = b.size.compareTo(a.size)
+                    if (c != 0) c else byName.compare(a, b)
+                }
+            }
+            SortMode.NAME -> if (asc) byName else Comparator { a, b -> byName.compare(b, a) }
+        }
+        val sorted = items.sortedWith(cmp)
+        return if (dirsFirst) sorted.sortedWith(Comparator { a, b ->
+            if (a.isDir == b.isDir) 0 else if (a.isDir) -1 else 1
+        }) else sorted
     }
 }
