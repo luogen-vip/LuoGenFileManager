@@ -237,6 +237,10 @@ object AudioHub {
             // 同一个队列里切歌：直接 seek，不再清空重建，点列表立刻响应
             index = idx
             p.seekTo(idx, 0)
+            // 播放器被系统回收过会回到 IDLE，这时只 play() 是不会出声的，必须先 prepare
+            if (p.playbackState == Player.STATE_IDLE) {
+                try { p.prepare() } catch (_: Throwable) {}
+            }
             p.play()
             saveState(); pushState(); startForegroundService(); refreshNotification()
             return
@@ -261,6 +265,7 @@ object AudioHub {
         try {
             p.pause()
             p.seekTo(0L)
+            if (p.playbackState == Player.STATE_IDLE) p.prepare()
             p.play()
         } catch (_: Throwable) {}
         position = 0
@@ -307,6 +312,9 @@ object AudioHub {
                 playlist.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
                 p.seekTo(index.coerceIn(0, playlist.size - 1), 0)
                 p.prepare()
+            } else if (p.playbackState == Player.STATE_IDLE) {
+                // 被系统回收/stop 过的播放器停在这里，直接 play() 不会出声
+                try { p.prepare() } catch (_: Throwable) {}
             } else if (p.playbackState == Player.STATE_ENDED) {
                 p.seekTo(p.currentMediaItemIndex.coerceAtLeast(0), 0)
                 p.prepare()
@@ -317,6 +325,24 @@ object AudioHub {
         }
         saveState()
         pushState()
+        refreshNotification()
+    }
+
+    /**
+     * 从列表点进播放页时用：同一首歌如果只是被暂停了，就接着放；
+     * 播放器进过 IDLE（后台被清理）也先 prepare，保证“点一下就出声”。
+     */
+    fun ensurePlaying(ctx: Context) {
+        val p = ensure(ctx)
+        try {
+            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+            p.playWhenReady = true
+            p.play()
+            pausedAt = null
+        } catch (_: Throwable) {}
+        saveState()
+        pushState()
+        startForegroundService()
         refreshNotification()
     }
 

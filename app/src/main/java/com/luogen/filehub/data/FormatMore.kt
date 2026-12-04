@@ -17,19 +17,20 @@ object FormatMore {
         "exe", "dll", "sys", "ocx", "cpl", "drv", "scr", "mui", "efi",
         "lnk", "rpm", "srpm", "torrent", "sketch", "pages", "numbers", "keynote",
         "ofd", "wasm", "db"
-    ) + FormatMore2.EXT + FormatMore3.EXT + FormatMore4.EXT
+    ) + FormatMore2.EXT + FormatMore3.EXT + FormatMore4.EXT + FormatMore5.EXT
 
     /** 这些放进「文档」分类：本身是可读内容的容器，不是纯二进制程序 */
     val DOC_EXT = setOf(
         "plist", "bplist", "mobileprovision", "provisionprofile", "entitlements",
         "lnk", "torrent", "sketch", "pages", "numbers", "keynote", "ofd", "wasm"
-    ) + FormatMore2.EXT + FormatMore3.DOC_EXT + FormatMore4.DOC_EXT
+    ) + FormatMore2.EXT + FormatMore3.DOC_EXT + FormatMore4.DOC_EXT + FormatMore5.DOC_EXT
 
     fun supports(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase() in EXT
 
     fun page(ctx: Context, f: File): File? =
-        FormatMore2.page(ctx, f) ?: FormatMore3.page(ctx, f) ?: FormatMore4.page(ctx, f) ?: try {
+        FormatMore2.page(ctx, f) ?: FormatMore3.page(ctx, f) ?: FormatMore4.page(ctx, f)
+            ?: FormatMore5.page(ctx, f) ?: try {
         when (f.name.substringAfterLast('.', "").lowercase()) {
             "plist", "bplist", "entitlements" -> plistPage(ctx, f)
             "mobileprovision", "provisionprofile" -> provisionPage(ctx, f)
@@ -1004,5 +1005,5 @@ object FormatMore {
 
     fun labelOf(ext: String): String? =
         LABELS[ext.lowercase()] ?: FormatMore2.labelOf(ext) ?: FormatMore3.labelOf(ext)
-            ?: FormatMore4.labelOf(ext)
+            ?: FormatMore4.labelOf(ext) ?: FormatMore5.labelOf(ext)
 }
