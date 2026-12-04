@@ -201,6 +201,151 @@ object ExtNames {
         "old" to "旧版本文件", "orig" to "原始备份", "swp" to "Vim 交换文件", "lock" to "锁文件"
     )
 
+
+    // ---------- 第二批：更细的后缀（约 260 条） ----------
+    private val MAP2: Map<String, String> = mapOf(
+        // 光盘 / 磁盘映像
+        "iso" to "光盘映像", "img" to "磁盘映像", "imz" to "软盘映像", "vhd" to "虚拟硬盘", "vhdx" to "虚拟硬盘",
+        "vdi" to "VirtualBox 磁盘", "vmdk" to "VMware 磁盘", "qcow" to "QEMU 磁盘", "qcow2" to "QEMU 磁盘",
+        "ova" to "虚拟机归档", "ovf" to "虚拟机描述", "hdd" to "虚拟机磁盘", "dsk" to "磁盘映像",
+        "adf" to "Amiga 磁盘映像", "ccd" to "CloneCD 索引", "cue" to "CUE 轨道表", "mds" to "Alcohol 索引",
+        "mdf" to "Alcohol 映像", "nrg" to "Nero 映像", "b5t" to "BlindWrite 映像", "b6t" to "BlindWrite 映像",
+        "bwt" to "BlindWrite 映像", "toast" to "Toast 映像", "sparseimage" to "稀疏磁盘映像", "sif" to "Singularity 镜像",
+        "efi" to "EFI 启动镜像", "rom" to "ROM 镜像", "rom2" to "BIOS 镜像",
+        // 压缩 / 打包
+        "7z" to "7-Zip 压缩包", "rar" to "RAR 压缩包", "zipx" to "ZIP 压缩包", "tar" to "TAR 打包文件",
+        "tgz" to "TAR.GZ 压缩包", "tbz" to "TAR.BZ2 压缩包", "tbz2" to "TAR.BZ2 压缩包", "txz" to "TAR.XZ 压缩包",
+        "tlz" to "TAR.LZMA 压缩包", "gz" to "GZip 压缩文件", "bz2" to "BZip2 压缩文件", "xz" to "XZ 压缩文件",
+        "lz" to "Lzip 压缩文件", "lz4" to "LZ4 压缩文件", "lzma" to "LZMA 压缩文件", "zst" to "Zstandard 压缩文件",
+        "br" to "Brotli 压缩文件", "cab" to "CAB 压缩包", "arj" to "ARJ 压缩包", "lha" to "LHA 压缩包",
+        "lzh" to "LZH 压缩包", "ace" to "ACE 压缩包", "zoo" to "Zoo 压缩包", "arc" to "ARC 压缩包",
+        "sit" to "StuffIt 压缩包", "sitx" to "StuffIt 压缩包", "cpt" to "Compact Pro 压缩包", "dar" to "DAR 归档",
+        "wim" to "WIM 系统映像", "swm" to "WIM 分卷", "esd" to "ESD 系统映像", "squashfs" to "SquashFS 镜像",
+        "cpio" to "CPIO 归档", "rpm" to "RPM 安装包", "deb" to "Debian 安装包", "jar" to "Java 归档",
+        "war" to "Java Web 归档", "ear" to "Java 企业归档", "xpi" to "Firefox 扩展包", "crx" to "Chrome 扩展包",
+        "nupkg" to "NuGet 包", "vsix" to "VS Code 扩展", "whl" to "Python Wheel 包", "gem" to "Ruby Gem 包",
+        "pkg" to "安装包", "msu" to "Windows 更新包", "cab2" to "更新包",
+        // 音频
+        "m4a" to "M4A 音频", "m4b" to "M4B 有声书", "aac" to "AAC 音频", "flac" to "FLAC 无损音频",
+        "ape" to "APE 无损音频", "wav" to "WAV 音频", "ogg" to "OGG 音频", "oga" to "OGG 音频",
+        "opus" to "Opus 音频", "wma" to "WMA 音频", "aiff" to "AIFF 音频", "aif" to "AIFF 音频",
+        "au" to "AU 音频", "snd" to "SND 音频", "mid" to "MIDI 音乐", "midi" to "MIDI 音乐",
+        "kar" to "MIDI 卡拉OK", "amr" to "AMR 录音", "awb" to "AWB 录音", "ac3" to "AC-3 音频",
+        "dts" to "DTS 音频", "mka" to "Matroska 音频", "ra" to "RealAudio 音频", "spx" to "Speex 音频",
+        "caf" to "Core Audio 音频", "tta" to "TTA 无损音频", "wv" to "WavPack 无损音频", "mod" to "MOD 音乐模块",
+        "xm" to "XM 音乐模块", "it" to "Impulse Tracker 模块", "s3m" to "ScreamTracker 模块", "mtm" to "MTM 音乐模块",
+        "voc" to "VOC 音频", "gsm" to "GSM 音频", "m4p" to "受保护音频", "m4r" to "iPhone 铃声",
+        // 视频
+        "m4v" to "M4V 视频", "mkv" to "Matroska 视频", "avi" to "AVI 视频", "mov" to "QuickTime 视频",
+        "wmv" to "WMV 视频", "flv" to "Flash 视频", "f4v" to "Flash 视频", "webm" to "WebM 视频",
+        "mpg" to "MPEG 视频", "mpeg" to "MPEG 视频", "m2ts" to "蓝光视频", "mts" to "AVCHD 视频",
+        "ts" to "MPEG-TS 流", "vob" to "DVD 视频", "ogv" to "OGG 视频", "ogm" to "OGG 视频",
+        "3gp" to "3GP 视频", "3g2" to "3G2 视频", "asf" to "ASF 视频", "divx" to "DivX 视频",
+        "rmvb" to "RealMedia 视频", "mxf" to "MXF 专业视频", "dv" to "DV 视频", "wtv" to "Windows 录制的电视",
+        "ivf" to "IVF 视频", "y4m" to "YUV4MPEG 视频", "h264" to "H.264 裸流", "h265" to "H.265 裸流",
+        "hevc" to "HEVC 裸流", "264" to "H.264 裸流", "265" to "H.265 裸流",
+        // 字幕
+        "srt" to "SRT 字幕", "ass" to "ASS 字幕", "ssa" to "SSA 字幕", "vtt" to "WebVTT 字幕",
+        "sub" to "MicroDVD 字幕", "idx" to "VobSub 索引", "sup" to "PGS 字幕", "smi" to "SAMI 字幕",
+        "sami" to "SAMI 字幕", "ttml" to "TTML 字幕", "dfxp" to "DFXP 字幕", "sbv" to "YouTube 字幕",
+        "stl" to "Spruce 字幕", "usf" to "USF 字幕", "rt" to "RealText 字幕",
+        // 源代码
+        "kt" to "Kotlin 源码", "kts" to "Kotlin 脚本", "java" to "Java 源码", "c" to "C 源码",
+        "h" to "C 头文件", "hpp" to "C++ 头文件", "cpp" to "C++ 源码", "cc" to "C++ 源码",
+        "cxx" to "C++ 源码", "m" to "Objective-C 源码", "mm" to "Objective-C++ 源码", "swift" to "Swift 源码",
+        "go" to "Go 源码", "rs" to "Rust 源码", "rb" to "Ruby 源码", "php" to "PHP 源码",
+        "js" to "JavaScript 脚本", "mjs" to "ES 模块脚本", "cjs" to "CommonJS 脚本", "jsx" to "React JSX",
+        "ts" to "TypeScript 源码", "tsx" to "React TSX", "py" to "Python 源码", "pyw" to "Python 窗口脚本",
+        "pyc" to "Python 字节码", "pyo" to "Python 优化字节码", "pl" to "Perl 脚本", "pm" to "Perl 模块",
+        "lua" to "Lua 脚本", "r" to "R 语言脚本", "jl" to "Julia 源码", "scala" to "Scala 源码",
+        "clj" to "Clojure 源码", "cljs" to "ClojureScript 源码", "cs" to "C# 源码", "vb" to "Visual Basic 源码",
+        "fs" to "F# 源码", "fsx" to "F# 脚本", "dart" to "Dart 源码", "sh" to "Shell 脚本",
+        "bash" to "Bash 脚本", "zsh" to "Zsh 脚本", "fish" to "Fish 脚本", "ksh" to "Korn 脚本",
+        "csh" to "Csh 脚本", "bat" to "Windows 批处理", "cmd" to "Windows 批处理", "ps1" to "PowerShell 脚本",
+        "psm1" to "PowerShell 模块", "psd1" to "PowerShell 数据", "vbs" to "VBScript 脚本", "awk" to "AWK 脚本",
+        "sed" to "sed 脚本", "tcl" to "Tcl 脚本", "ahk" to "AutoHotkey 脚本", "asm" to "汇编源码",
+        "s" to "汇编源码", "nasm" to "NASM 汇编", "nim" to "Nim 源码", "zig" to "Zig 源码",
+        "v" to "V 语言源码", "groovy" to "Groovy 源码", "ex" to "Elixir 源码", "exs" to "Elixir 脚本",
+        "erl" to "Erlang 源码", "hrl" to "Erlang 头文件", "hs" to "Haskell 源码", "ml" to "OCaml 源码",
+        "tex2" to "TeX 源码", "sol" to "Solidity 合约", "vue" to "Vue 组件", "svelte" to "Svelte 组件",
+        // 配置 / 标记
+        "json" to "JSON 数据", "json5" to "JSON5 数据", "jsonc" to "带注释 JSON", "yaml" to "YAML 配置",
+        "yml" to "YAML 配置", "toml" to "TOML 配置", "ini" to "INI 配置", "cfg" to "配置文件",
+        "conf" to "配置文件", "properties" to "属性配置", "env" to "环境变量文件", "xml" to "XML 文档",
+        "xsl" to "XSL 样式表", "xslt" to "XSLT 转换", "xsd" to "XML 架构", "dtd" to "DTD 定义",
+        "html" to "HTML 网页", "htm" to "HTML 网页", "xhtml" to "XHTML 网页", "shtml" to "SHTML 网页",
+        "css" to "CSS 样式表", "scss" to "SCSS 样式表", "sass" to "Sass 样式表", "less" to "Less 样式表",
+        "styl" to "Stylus 样式表", "hbs" to "Handlebars 模板", "mustache" to "Mustache 模板", "ejs" to "EJS 模板",
+        "erb" to "ERB 模板", "twig" to "Twig 模板", "jinja" to "Jinja 模板", "jinja2" to "Jinja2 模板",
+        "liquid" to "Liquid 模板", "pug" to "Pug 模板", "jade" to "Jade 模板", "haml" to "Haml 模板",
+        "slim" to "Slim 模板", "graphql" to "GraphQL 查询", "gql" to "GraphQL 查询", "proto" to "Protobuf 定义",
+        "thrift" to "Thrift 定义", "avsc" to "Avro 模式", "capnp" to "Cap'n Proto 模式",
+        // 数据库 / 数据集
+        "sqlite" to "SQLite 数据库", "sqlite3" to "SQLite 数据库", "db" to "数据库文件", "db3" to "SQLite 数据库",
+        "mdb" to "Access 数据库", "accdb" to "Access 数据库", "dbf" to "dBase 数据表", "realm" to "Realm 数据库",
+        "parquet" to "Parquet 数据", "avro" to "Avro 数据", "orc" to "ORC 数据", "arrow" to "Arrow 数据",
+        "feather" to "Feather 数据", "pickle" to "Python 序列化数据", "pkl" to "Python 序列化数据",
+        "npy" to "NumPy 数组", "npz" to "NumPy 压缩数组", "h5" to "HDF5 数据", "hdf" to "HDF 数据",
+        "cdf" to "CDF 数据", "rdata" to "R 数据", "rds" to "R 数据", "sav" to "SPSS 数据",
+        "dta" to "Stata 数据", "sas7bdat" to "SAS 数据", "xpt" to "SAS 传输数据", "ldb" to "LevelDB 数据",
+        // 3D / CAD / 建模
+        "obj" to "Wavefront 3D 模型", "mtl" to "材质定义文件", "fbx" to "Autodesk FBX 模型", "dae" to "COLLADA 模型",
+        "3ds" to "3ds Max 模型", "max" to "3ds Max 工程", "blend" to "Blender 工程", "c4d" to "Cinema 4D 工程",
+        "ma" to "Maya 工程", "mb" to "Maya 二进制工程", "lwo" to "LightWave 模型", "lws" to "LightWave 场景",
+        "ply" to "PLY 点云/模型", "stl" to "STL 3D 模型", "step" to "STEP 模型", "stp" to "STEP 模型",
+        "iges" to "IGES 模型", "igs" to "IGES 模型", "dwg" to "AutoCAD 图纸", "dxf" to "DXF 图纸",
+        "dgn" to "MicroStation 图纸", "skp" to "SketchUp 模型", "3dm" to "Rhino 模型", "3mf" to "3MF 模型",
+        "amf" to "AMF 3D 模型", "gltf" to "glTF 模型", "glb" to "glTF 二进制模型", "usd" to "USD 场景",
+        "usda" to "USD 文本场景", "usdc" to "USD 二进制场景", "usdz" to "USDZ 增强现实模型", "abc" to "Alembic 缓存",
+        "vtk" to "VTK 可视化数据", "vtp" to "VTK 多边形数据", "off" to "OFF 网格模型", "x3d" to "X3D 场景",
+        "wrl" to "VRML 场景", "vrml" to "VRML 场景", "ifc" to "IFC 建筑模型", "rvt" to "Revit 工程",
+        "rfa" to "Revit 族文件", "f3d" to "Fusion 360 设计", "scad" to "OpenSCAD 模型",
+        // GIS / 地图
+        "shp" to "Shapefile 矢量数据", "shx" to "Shapefile 索引", "prj" to "坐标投影文件", "cpg" to "字符编码说明",
+        "geojson" to "GeoJSON 地理数据", "topojson" to "TopoJSON 地理数据", "kml" to "KML 地标文件",
+        "kmz" to "KMZ 地标压缩包", "gpx" to "GPX 轨迹", "tcx" to "TCX 轨迹", "fit" to "FIT 运动记录",
+        "osm" to "OpenStreetMap 数据", "pbf" to "PBF 瓦片/数据", "mbtiles" to "MBTiles 离线地图",
+        "gpkg" to "GeoPackage 数据", "sid" to "MrSID 影像", "ecw" to "ECW 影像", "dem" to "DEM 高程数据",
+        // 字体
+        "ttf" to "TrueType 字体", "otf" to "OpenType 字体", "ttc" to "字体集合", "otc" to "OpenType 集合",
+        "woff" to "WOFF 网页字体", "woff2" to "WOFF2 网页字体", "eot" to "EOT 网页字体", "pfb" to "PostScript 字体",
+        "pfm" to "PostScript 字体度量", "afm" to "字体度量文件", "fon" to "位图字体", "fnt" to "位图字体",
+        "bdf" to "BDF 位图字体", "pcf" to "PCF 位图字体", "dfont" to "Mac 字体", "suit" to "Mac 字体套件",
+        // 电子书 / 漫画
+        "cbz" to "漫画压缩包（ZIP）", "cbr" to "漫画压缩包（RAR）", "cb7" to "漫画压缩包（7Z）",
+        "cbt" to "漫画压缩包（TAR）", "cba" to "漫画压缩包（ACE）", "ibooks" to "iBooks 电子书",
+        // 虚拟化 / 容器
+        "vbox" to "VirtualBox 配置", "vagrantfile" to "Vagrant 配置", "dockerfile" to "Docker 构建文件",
+        "sif2" to "容器镜像",
+        // 邮件 / 日历 / 名片
+        "oft" to "Outlook 模板", "mbx" to "邮箱归档", "dbx" to "Outlook Express 邮件库", "nsf" to "Lotus Notes 数据库",
+        "ical" to "iCalendar 日历", "ifb" to "空闲时间信息",
+        // 游戏 / ROM
+        "nes" to "NES 游戏 ROM", "sfc" to "SFC 游戏 ROM", "smc" to "SNES 游戏 ROM", "gba" to "GBA 游戏 ROM",
+        "gb" to "Game Boy ROM", "gbc" to "GBC 游戏 ROM", "nds" to "NDS 游戏 ROM", "3ds" to "3DS 游戏 ROM",
+        "cia" to "3DS 安装包", "n64" to "N64 游戏 ROM", "z64" to "N64 游戏 ROM", "v64" to "N64 游戏 ROM",
+        "cso" to "压缩 ISO", "chd" to "压缩光盘映像", "gcm" to "GameCube 映像", "wbfs" to "Wii 备份",
+        "wad" to "WAD 游戏数据", "unitypackage" to "Unity 资源包", "uasset" to "虚幻资源", "umap" to "虚幻关卡",
+        "bnk" to "音频库", "wem" to "Wwise 音频", "usm" to "USM 视频", "pak2" to "游戏数据包",
+        // 可执行 / 库 / 固件
+        "exe" to "Windows 程序", "dll" to "Windows 动态库", "so" to "Linux 动态库", "dylib" to "macOS 动态库",
+        "sys" to "系统驱动", "ocx" to "ActiveX 控件", "cpl" to "控制面板项", "scr" to "屏幕保护程序",
+        "msi" to "Windows 安装包", "msix" to "MSIX 安装包", "appx" to "AppX 安装包", "appxbundle" to "AppX 打包",
+        "msixbundle" to "MSIX 打包", "elf" to "ELF 可执行文件", "hex" to "Intel HEX 固件", "srec" to "SREC 固件",
+        "uf2" to "UF2 固件", "bin" to "二进制数据", "dat" to "数据文件", "raw" to "原始数据",
+        // 网络 / 抓包
+        "pcapng" to "网络抓包（pcapng）", "snoop" to "Solaris 抓包", "net" to "网络抓包", "cap2" to "抓包文件",
+        // 其它专业
+        "dcm" to "DICOM 医学影像", "nii" to "NIfTI 医学影像", "nrrd" to "NRRD 医学影像", "mrc" to "MRC 冷冻电镜",
+        "fits" to "FITS 天文数据", "dsf" to "DSD 音频", "dff" to "DSD 音频", "pkm" to "PKM 纹理",
+        "astc" to "ASTC 纹理", "ktx" to "KTX 纹理", "ktx2" to "KTX2 纹理", "dds" to "DDS 纹理",
+        "basis" to "Basis 纹理", "exr" to "OpenEXR 图像", "hdr" to "HDR 图像", "xcf" to "GIMP 工程",
+        "psd" to "Photoshop 工程", "psb" to "Photoshop 大文档", "kra" to "Krita 工程", "clip" to "Clip Studio 工程",
+        "sai" to "SAI 工程", "procreate" to "Procreate 画稿", "afdesign" to "Affinity Designer 工程",
+        "afphoto" to "Affinity Photo 工程", "afpub" to "Affinity Publisher 工程", "sketch" to "Sketch 设计稿",
+        "fig" to "Figma 设计稿", "xd" to "Adobe XD 设计稿", "ase" to "Aseprite 精灵", "aseprite" to "Aseprite 工程"
+    )
+
     private val LONGER: List<Pair<String, String>> by lazy {
         MAP.entries.filter { it.key.contains('.') }.map { it.key to it.value }
     }
@@ -210,10 +355,11 @@ object ExtNames {
         val e = ext.lowercase()
         if (e.isEmpty()) return null
         MAP[e]?.let { return it }
+        MAP2[e]?.let { return it }
         // 复合后缀（cue/bin 之类）：先看整段，再看最后一段
         LONGER.firstOrNull { e.endsWith("." + it.first) || e == it.first }?.let { return it.second }
         return null
     }
 
-    val count: Int get() = MAP.size
+    val count: Int get() = MAP.size + MAP2.size
 }
