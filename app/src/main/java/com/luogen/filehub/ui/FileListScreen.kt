@@ -1000,10 +1000,12 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             onDismiss = { showNewDoc = false },
             onCreate = { fullName, targetDir ->
                 val (f, why) = FileOps.createFileEx(targetDir, fullName)
-                showNewDoc = false
                 if (f == null) {
-                    toast = "创建失败：${why ?: "未知原因"}"
-                } else {
+                    // 不关弹窗：把系统的真实原因留在弹窗里，用户改个名字就能接着建
+                    return@NewDocDialog why ?: "未知原因"
+                }
+                showNewDoc = false
+                run {
                     // 通知系统媒体库，别的分类/搜索也能立刻看到这个新文件
                     try {
                         android.media.MediaScannerConnection.scanFile(
@@ -1040,6 +1042,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                         newDocTip = Triple(f.name, f.absolutePath, false)
                     }
                 }
+                null
             }
         )
     }

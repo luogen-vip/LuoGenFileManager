@@ -42,7 +42,8 @@ private val DOC_PRESETS = listOf(
 fun NewDocDialog(
     initialDir: File,
     onDismiss: () -> Unit,
-    onCreate: (String, File) -> Unit
+    /** 真正去建；成功返回 null，失败返回要显示给用户的原因（弹窗不关，直接红字告诉他） */
+    onCreate: (String, File) -> String?
 ) {
     var dir by remember { mutableStateOf(initialDir) }
     var picking by remember { mutableStateOf(false) }
@@ -118,12 +119,18 @@ fun NewDocDialog(
             TextButton(onClick = {
                 val typed = name.trim()
                 val n = if (typed.isEmpty()) "新建文档.$ext" else fullName()
+                // 硬性不合法的名字先拦
                 val problem = FileOps.nameProblem(dir, n, false)
                 if (problem != null) {
                     err = problem
                 } else {
-                    keyboard?.hide()
-                    onCreate(n, dir)
+                    // 真去写：写不进去就把系统的原话显示出来，不再“点了没反应”
+                    val why = onCreate(n, dir)
+                    if (why != null) {
+                        err = "创建失败：$why"
+                    } else {
+                        keyboard?.hide()
+                    }
                 }
             }) { Text("创建") }
         },
