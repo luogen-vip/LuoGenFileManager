@@ -262,28 +262,6 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
             Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(16.dp))
         }
 
-        Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(16))
-                .background(SurfaceDark)
-                .border(1.dp, BorderSoft, RoundedCornerShape(16))
-                .clickable { nav.push(Screen.SelfTest) }
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(10)).background(GoodGreen.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) { Icon(Icons.Filled.CheckCircle, null, tint = GoodGreen, modifier = Modifier.size(22.dp)) }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("格式自检", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextMain)
-                Text("自己造样本跑一遍所有预览，哪条不通一眼看到", fontSize = 11.sp, color = TextDim, maxLines = 1)
-            }
-            Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(16.dp))
-        }
-
         Spacer(Modifier.height(12.dp))
 
         val tiles = homeCats.map { cat ->
@@ -317,7 +295,7 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
 
         Spacer(Modifier.height(12.dp))
         Text(
-            "v2.9.3 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
+            "v2.9.4 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
             color = TextDim,
             fontSize = 11.sp
         )

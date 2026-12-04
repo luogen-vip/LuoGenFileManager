@@ -277,5 +277,20 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/file_paths" />
         </provider>
+        <!-- 下载保活：有下载在跑就常驻，切后台/锁屏继续下 -->
+        <service
+            android:name=".service.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".service.DownloadActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.luogen.filehub.DL_CANCEL" />
+                <action android:name="com.luogen.filehub.DL_INSTALL" />
+            </intent-filter>
+        </receiver>
+
     </application>
 </manifest>
