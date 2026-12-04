@@ -262,9 +262,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         containerColor = BgDeep,
         topBar = {
             Column(Modifier.background(SurfaceDark)) {
-                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 38.dp) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 0.dp),
+                    Modifier.fillMaxWidth().height(38.dp)
+                        .padding(horizontal = 2.dp, vertical = 0.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { nav.pop() }) {
@@ -354,7 +354,6 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     }) {
                         Icon(Icons.Filled.Share, "分享", tint = TextMain)
                     }
-                }
                 }
                 Row(
                     Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 2.dp),
