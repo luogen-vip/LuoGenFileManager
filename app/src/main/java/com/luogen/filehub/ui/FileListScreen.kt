@@ -158,12 +158,24 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         }
     }
 
+    /** 索引慢一步时，刚建/刚改的文件不能被一次刷新冲掉：新数据里没它、但磁盘上确实在的，补回来 */
+    fun carryOver(fresh: List<FileItem>): List<FileItem> {
+        if (cat == Cat.APP || cat == Cat.TRASH || cat == Cat.FAV || cat == Cat.VAULT || cat == Cat.CLEAN) return fresh
+        val have = fresh.mapTo(HashSet()) { it.path }
+        val keep = items.filter { it.path.isNotBlank() && it.path !in have && !it.isDir }
+            .filter { p -> try { File(p.path).isFile } catch (_: Throwable) { false } }
+            .filter { p -> cat == Cat.DOWNLOAD || itemCat(p) == cat }
+        return if (keep.isEmpty()) fresh else (fresh + keep).distinctBy { it.path }
+    }
+
     LaunchedEffect(cacheKey, force, AppState.dataVersion) {
         // 收藏 / 回收站永远读真实数据，不吃缓存：收藏完、彻底删除完进来必须立刻是真实内容
         val alwaysFresh = cat == Cat.FAV || cat == Cat.TRASH || cat == Cat.DOWNLOAD || cat == Cat.APP
         if (alwaysFresh) AppState.drop(cacheKey)
         if (AppState.cached(cacheKey) == null) loading = true
-        val pair = AppState.load(cacheKey, force = force > 0 || alwaysFresh, ttlMs = 15 * 60 * 1000L) {
+        // 文档/压缩包这类目录索引最容易落后：缓存只留 60 秒，进页面就顺手刷一遍真实磁盘
+        val ttl = if (cat == Cat.DOC || cat == Cat.ARCHIVE) 60 * 1000L else 15 * 60 * 1000L
+        val pair = AppState.load(cacheKey, force = force > 0 || alwaysFresh, ttlMs = ttl) {
             when (cat) {
                 Cat.TRASH -> TrashStore.list(ctx).map { it.toItem(ctx) }
                 Cat.APP -> if (appTab == 0) repo.installedApps()
@@ -172,14 +184,17 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             }
         }
         // 媒体库偶尔把新文件记成 0 字节：列表里遇到就按磁盘真实大小补上
-        items = withContext(Dispatchers.IO) {
+        items = carryOver(withContext(Dispatchers.IO) {
             pair.first.map { it2 ->
-                if (!it2.isDir && it2.size <= 0L) {
+                if (!it2.isDir && (it2.size <= 0L || it2.modified <= 0L)) {
                     val f = File(it2.path)
-                    if (f.isFile) it2.copy(size = f.length(), modified = f.lastModified()) else it2
+                    if (f.isFile) it2.copy(
+                        size = if (it2.size <= 0L) f.length() else it2.size,
+                        modified = if (it2.modified <= 0L) f.lastModified() else it2.modified
+                    ) else it2
                 } else it2
             }
-        }
+        })
         loading = false
     }
 
