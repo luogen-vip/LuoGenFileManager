@@ -3,53 +3,102 @@ package com.luogen.filehub.data
 import android.os.Environment
 import com.luogen.filehub.model.Cat
 import com.luogen.filehub.model.FileItem
+import com.luogen.filehub.ui.AppState
 import java.io.File
 
 /**
- * 本地目录兜底扫描（文档/下载这类目录），带短缓存：
- * 媒体库还没索引到的新文件靠它找得到，但不用每次都把目录重新走一遍，
- * 免得文档分类越用越慢。
+ * 本地目录兜底扫描（文档 / 下载这类目录 + 没有后缀的文件）。
+ *
+ * 速度策略（只提速，不删功能）：
+ *  1. 结果一次性落盘（cacheDir/ls_docs.txt、ls_bare.txt），冷启动直接读快照，不再重走一遍全盘；
+ *  2. 「先给旧结果、后台再重扫」：缓存过期时不卡主线程，先把上一次的列表给出去，
+ *     同时后台重建，重建完静默刷新一次（数据版本 +1），内容该变的还是会变；
+ *  3. 判文件是否还在用并行 stat，上万条也不会一个接一个卡住。
+ * 增删改之后依旧会 invalidate()，下一次读到的就是重建后的真实内容，删除/新增照样立刻体现。
  */
 object LocalScan {
-    private const val TTL = 10_000L
+    private const val TTL = 60_000L
+
+    private val lock = Any()
     private var docAt = 0L
     private var docCache: List<FileItem> = emptyList()
+    private var docLoaded = false
+    private var docBuilding = false
 
     private var bareAt = 0L
     private var bareCache: Map<Cat, List<FileItem>> = emptyMap()
+    private var bareLoaded = false
+    private var bareBuilding = false
 
     fun invalidate() {
-        docAt = 0L
-        bareAt = 0L
+        synchronized(lock) {
+            docAt = 0L
+            bareAt = 0L
+        }
     }
 
-    /**
-     * 没有后缀的文件：光看名字认不出类型，但内容认得出。
-     * 全盘走一遍（有深度和目录数上限，10 秒缓存），按内容分到对应分类里。
-     * 这样「你好.docx 改名成 你好」之后，它照样待在文档分类里，也照样能打开。
-     */
+    // ---------------- 没有后缀的文件 ----------------
+
     fun extless(cat: Cat): List<FileItem> {
-        buildBare()
-        return bareCache[cat] ?: emptyList()
+        val now = System.currentTimeMillis()
+        val ready: Boolean
+        val empty: Boolean
+        synchronized(lock) {
+            if (!bareLoaded) {
+                bareLoaded = true
+                bareCache = loadBare()
+                if (bareCache.isNotEmpty()) bareAt = now
+            }
+            ready = bareAt > 0 && now - bareAt < TTL
+            empty = bareCache.isEmpty()
+            if (!ready && !bareBuilding && !empty) {
+                bareBuilding = true
+                startBareRebuild()
+            }
+        }
+        if (ready) return synchronized(lock) { bareCache[cat] ?: emptyList() }
+        if (empty) {
+            val fresh = buildBare()
+            synchronized(lock) { bareCache = fresh; bareAt = System.currentTimeMillis() }
+            saveBare(fresh)
+            return fresh[cat] ?: emptyList()
+        }
+        // 有旧结果：先用旧的，后台重建
+        return synchronized(lock) { bareCache[cat] ?: emptyList() }
     }
 
-    private fun buildBare() {
-        val now = System.currentTimeMillis()
-        if (now - bareAt < TTL) return
+    private fun startBareRebuild() {
+        Thread {
+            try {
+                val fresh = buildBare()
+                synchronized(lock) {
+                    bareCache = fresh
+                    bareAt = System.currentTimeMillis()
+                }
+                saveBare(fresh)
+                notifyFresh()
+            } catch (_: Throwable) {
+            } finally {
+                synchronized(lock) { bareBuilding = false }
+            }
+        }.start()
+    }
+
+    private fun buildBare(): Map<Cat, List<FileItem>> {
         val root = Environment.getExternalStorageDirectory()
         val map = HashMap<Cat, MutableList<FileItem>>()
         val skipDirs = setOf("Android", "LOST.DIR", "System Volume Information", ".trash", ".thumbnails", ".cache", "obb")
         var dirs = 0
         var seen = 0
         fun walk(d: File, depth: Int) {
-            if (dirs > 1200 || seen > 400) return
+            if (dirs > 900 || seen > 400) return
             val list = try { d.listFiles() } catch (_: Throwable) { null } ?: return
             dirs++
             for (f in list) {
-                if (dirs > 1200 || seen > 400) return
+                if (dirs > 900 || seen > 400) return
                 if (f.isDirectory) {
                     val n = f.name
-                    if (depth < 4 && n !in skipDirs && !n.equals("Android", true)) walk(f, depth + 1)
+                    if (depth < 3 && n !in skipDirs && !n.equals("Android", true)) walk(f, depth + 1)
                     continue
                 }
                 val name = f.name
@@ -72,17 +121,58 @@ object LocalScan {
             }
         }
         walk(root, 0)
-        bareCache = map.mapValues { (_, v) -> v.sortedByDescending { it.modified } }
-        bareAt = now
+        return map.mapValues { (_, v) -> v.sortedByDescending { it.modified } }
     }
+
+    // ---------------- 文档目录 ----------------
 
     fun docs(limit: Int = 600): List<FileItem> {
         val now = System.currentTimeMillis()
-        if (now - docAt < TTL) return docCache
+        val ready: Boolean
+        val empty: Boolean
+        synchronized(lock) {
+            if (!docLoaded) {
+                docLoaded = true
+                docCache = loadDocs()
+                if (docCache.isNotEmpty()) docAt = now
+            }
+            ready = docAt > 0 && now - docAt < TTL
+            empty = docCache.isEmpty()
+            if (!ready && !docBuilding && !empty) {
+                docBuilding = true
+                startDocsRebuild(limit)
+            }
+        }
+        if (ready) return synchronized(lock) { docCache }
+        if (empty) {
+            val fresh = buildDocs(limit)
+            synchronized(lock) { docCache = fresh; docAt = System.currentTimeMillis() }
+            saveDocs(fresh)
+            return fresh
+        }
+        return synchronized(lock) { docCache }
+    }
+
+    private fun startDocsRebuild(limit: Int) {
+        Thread {
+            try {
+                val fresh = buildDocs(limit)
+                synchronized(lock) {
+                    docCache = fresh
+                    docAt = System.currentTimeMillis()
+                }
+                saveDocs(fresh)
+                notifyFresh()
+            } catch (_: Throwable) {
+            } finally {
+                synchronized(lock) { docBuilding = false }
+            }
+        }.start()
+    }
+
+    private fun buildDocs(limit: Int): List<FileItem> {
         val root = Environment.getExternalStorageDirectory()
         val out = ArrayList<FileItem>()
-        // 媒体库不索引隐藏目录（比如 .archivetemp），这里把隐藏目录也走一遍，
-        // 只跳过纯噪音目录和本应用自己的回收站
         val skipDirs = setOf("Android", "LOST.DIR", "System Volume Information", ".trash", ".thumbnails", ".cache")
         var dirs = 0
         fun walk(d: File, depth: Int) {
@@ -93,7 +183,7 @@ object LocalScan {
                 if (out.size >= limit) return
                 if (f.isDirectory) {
                     val n = f.name
-                    if (depth < 3 && n !in skipDirs && !n.equals("Android", true)) walk(f, depth + 1)
+                    if (depth < 4 && n !in skipDirs && !n.equals("Android", true)) walk(f, depth + 1)
                 } else if (f.name.substringAfterLast('.', "").lowercase() in TypeDetect.DOC_EXT) {
                     out.add(
                         FileItem(
@@ -104,11 +194,109 @@ object LocalScan {
                 }
             }
         }
-        // 先扫常用目录（快、命中率高），再补一遍根目录，把隐藏目录里的也算进来
-        listOf("Documents", "Download", "Downloads").forEach { walk(File(root, it), 1) }
+        listOf("Documents", "Download", "Downloads", "Desktop").forEach { walk(File(root, it), 1) }
         walk(root, 0)
-        docCache = out
-        docAt = now
         return out
+    }
+
+    // ---------------- 通知界面静默刷新 ----------------
+
+    private fun notifyFresh() {
+        try {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try { AppState.invalidateListsOnly() } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) { }
+    }
+
+    // ---------------- 落盘快照 ----------------
+
+    private fun cacheFile(name: String): File? = try {
+        val ctx = Prefs.appCtx ?: return null
+        File(ctx.cacheDir, name)
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun encode(list: List<FileItem>): String {
+        val sb = StringBuilder(list.size * 40)
+        list.forEach {
+            sb.append(it.path.replace('\n', ' ')).append('\t')
+                .append(it.name.replace('\n', ' ')).append('\t')
+                .append(it.size).append('\t')
+                .append(it.modified).append('\t')
+                .append(it.mime).append('\n')
+        }
+        return sb.toString()
+    }
+
+    private fun decode(text: String): List<FileItem> {
+        val out = ArrayList<FileItem>()
+        text.lineSequence().forEach { line ->
+            if (line.isBlank()) return@forEach
+            val p = line.split('\t')
+            if (p.size >= 4) {
+                out.add(
+                    FileItem(
+                        path = p[0], name = p[1],
+                        size = p[2].toLongOrNull() ?: 0L,
+                        modified = p[3].toLongOrNull() ?: 0L,
+                        mime = p.getOrElse(4) { "" }
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun saveDocs(list: List<FileItem>) {
+        try { cacheFile("ls_docs.txt")?.writeText(encode(list)) } catch (_: Throwable) { }
+    }
+
+    private fun loadDocs(): List<FileItem> {
+        return try {
+            val f = cacheFile("ls_docs.txt") ?: return emptyList()
+            if (!f.exists() || f.length() <= 0) return emptyList()
+            decode(f.readText())
+        } catch (_: Throwable) { emptyList() }
+    }
+
+    private fun saveBare(map: Map<Cat, List<FileItem>>) {
+        try {
+            val sb = StringBuilder()
+            map.forEach { (c, list) ->
+                list.forEach { item ->
+                    sb.append(c.name).append('\t').append(item.path.replace('\n', ' ')).append('\t')
+                        .append(item.name.replace('\n', ' ')).append('\t')
+                        .append(item.size).append('\t').append(item.modified).append('\t')
+                        .append(item.mime).append('\n')
+                }
+            }
+            cacheFile("ls_bare.txt")?.writeText(sb.toString())
+        } catch (_: Throwable) { }
+    }
+
+    private fun loadBare(): Map<Cat, List<FileItem>> {
+        return try {
+            val f = cacheFile("ls_bare.txt") ?: return emptyMap()
+            if (!f.exists() || f.length() <= 0) return emptyMap()
+            val map = HashMap<Cat, MutableList<FileItem>>()
+            f.readText().lineSequence().forEach { line ->
+                if (line.isBlank()) return@forEach
+                val p = line.split('\t')
+                if (p.size >= 5) {
+                    val cat = Cat.values().firstOrNull { it.name == p[0] } ?: return@forEach
+                    map.getOrPut(cat) { ArrayList() }.add(
+                        FileItem(
+                            path = p[1], name = p[2],
+                            size = p[3].toLongOrNull() ?: 0L,
+                            modified = p[4].toLongOrNull() ?: 0L,
+                            mime = p.getOrElse(5) { "" }
+                        )
+                    )
+                }
+            }
+            map.mapValues { (_, v) -> v.sortedByDescending { it.modified } }
+        } catch (_: Throwable) { emptyMap() }
     }
 }

@@ -280,6 +280,16 @@ object AppState {
         } catch (_: Throwable) {}
     }
 
+    /**
+     * 后台扫描出了新结果：只让列表重新读一次数据，不触发 LocalScan 重扫。
+     * 特意不做 invalidate()，否则「重建完成 → 刷新 → 又标记失效 → 再重建」会转成死循环。
+     */
+    fun invalidateListsOnly() {
+        staleKeys.addAll(lists.keys)
+        countsDirty = true
+        dataVersion++
+    }
+
     /** 有缓存先返回缓存（秒开），过期则在后台刷新 */
     suspend fun load(
         key: String,
