@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import com.luogen.filehub.data.BrowseHistory
 import com.luogen.filehub.data.DownloadHub
 import com.luogen.filehub.data.SearchIntent
+import com.luogen.filehub.data.WebUa
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.model.FileItem
 import java.io.File
@@ -157,6 +159,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var fileCb by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var showDownloads by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
+    var showUa by remember { mutableStateOf(false) }
     // 网页渲染进程崩过一次就 +1，用 key() 整块重建，不让整个 APP 跟着一起死
     var renderTick by remember { mutableIntStateOf(0) }
     // 顶部的地址/搜索框：不用退回文件列表也能接着搜、接着开新网址
@@ -213,6 +216,16 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     }
     if (engineDlg) EngineSettingsDialog { engineDlg = false }
     if (showDownloads) DownloadPanelDialog { showDownloads = false }
+    if (showUa) UaSettingsDialog(
+        onDismiss = { showUa = false },
+        onChanged = { ua ->
+            try {
+                webRef?.settings?.userAgentString = ua
+                webRef?.reload()
+                addrErr = null
+            } catch (_: Throwable) {}
+        }
+    )
     if (showHistory) HistoryPanelDialog(
         onDismiss = { showHistory = false },
         onOpen = { u ->
@@ -250,6 +263,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    IconButton(onClick = { showUa = true }) {
+                        Icon(Icons.Filled.PhoneAndroid, "浏览器标识", tint = TextMain)
+                    }
                     IconButton(onClick = { showDownloads = true }) {
                         Icon(Icons.Filled.Download, "下载记录", tint = TextMain)
                     }
@@ -283,12 +299,24 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                         Icon(Icons.Filled.Refresh, "刷新", tint = TextMain)
                     }
                     IconButton(onClick = {
-                        val ok = try {
-                            val uri = android.provider.MediaStore.Files.getContentUri("external")
-                            // 外部浏览器打开：走 FileProvider，交给用户选浏览器
-                            FileOps.openWithOther(ctx, path, "text/html")
-                        } catch (_: Throwable) { false }
-                        toast = if (ok) null else "没有找到能打开网页的应用"
+                        val url = webRef?.url ?: startUrl
+                        if (isUrl || (url != null && url.startsWith("http"))) {
+                            // 网址页：把链接交给系统浏览器（自己不处理 http，所以一定列得出来）
+                            try {
+                                val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                val chooser = Intent.createChooser(view, "用其他应用打开")
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                ctx.startActivity(chooser)
+                            } catch (t: Throwable) {
+                                toast = "没能唤起浏览器：${t.message ?: "系统没有可用的浏览器"}"
+                            }
+                        } else {
+                            val ok = try {
+                                FileOps.openWithOther(ctx, path, "text/html")
+                            } catch (_: Throwable) { false }
+                            toast = if (ok) null else "没有找到能打开这个文件的应用"
+                        }
                     }) {
                         Icon(Icons.Filled.OpenInBrowser, "浏览器", tint = TextMain)
                     }
@@ -409,7 +437,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 displayZoomControls = false
                                 cacheMode = WebSettings.LOAD_DEFAULT
                                 // 别用 WebView 默认 UA（里面带 "; wv"），不少网站看到 wv 就直接拒绝/踢成错误页
-                                userAgentString = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
+                                userAgentString = WebUa.current()
                                 defaultTextEncodingName = "UTF-8"
                                 // 让网页里的视频/音乐能自己播，不要等用户再点一下（很多播放站点了没反应就是这个）
                                 mediaPlaybackRequiresUserGesture = false
@@ -441,6 +469,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 override fun onPageStarted(v: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(v, url, favicon)
                                     if (!addrEditing && !url.isNullOrBlank()) addr = url
+                                    // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
+                                    addrErr = null
                                     if (!url.isNullOrBlank()) {
                                         try { BrowseHistory.record(ctx, url) } catch (_: Throwable) {}
                                     }
