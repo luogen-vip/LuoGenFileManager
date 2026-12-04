@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -20,6 +21,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,6 +36,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.luogen.filehub.data.DlItem
 import com.luogen.filehub.data.DownloadHub
+import com.luogen.filehub.data.DownloadMirror
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.data.TypeDetect
 import com.luogen.filehub.model.Cat
@@ -50,6 +53,7 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
     var renaming by remember { mutableStateOf<DlItem?>(null) }
     var renameText by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<DlItem?>(null) }
+    var settings by remember { mutableStateOf(false) }
 
     val tabs = listOf("全部", "应用", "图片", "视频", "音频", "文档", "压缩包", "其他")
     val shown = remember(items.toList(), tab) {
@@ -73,6 +77,9 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     Text("下载记录", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = TextMain)
                     Spacer(Modifier.weight(1f))
+                    IconButton(onClick = { settings = true }) {
+                        Icon(Icons.Filled.Settings, "下载设置", tint = TextDim, modifier = Modifier.size(19.dp))
+                    }
                     if (items.any { it.finished }) {
                         TextButton(onClick = { DownloadHub.clearFinished(ctx) }) {
                             Text("清空已完成", fontSize = 12.sp, color = TextDim)
@@ -123,6 +130,13 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
                             DlRow(
                                 d = d,
                                 onRetry = { DownloadHub.retry(ctx, d.id) },
+                                onInstall = {
+                                    val p = d.path ?: return@DlRow
+                                    if (!FileOps.installApk(ctx, p)) {
+                                        Toast.makeText(ctx, "没能拉起安装器，去系统设置里给本应用「安装未知应用」权限", Toast.LENGTH_LONG).show()
+                                    }
+                                },
+                                onCancel = { DownloadHub.cancel(ctx, d.id) },
                                 onOpen = {
                                     val p = d.path ?: return@DlRow
                                     FileOps.openWith(ctx, p, d.mime)
@@ -154,6 +168,8 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
             }
         }
     }
+
+    if (settings) DownloadSettingsDialog { settings = false }
 
     renaming?.let { d ->
         AlertDialog(
@@ -226,6 +242,8 @@ private fun sizeText(n: Long): String = when {
 private fun DlRow(
     d: DlItem,
     onRetry: () -> Unit,
+    onInstall: () -> Unit,
+    onCancel: () -> Unit,
     onOpen: () -> Unit,
     onCopy: () -> Unit,
     onShare: () -> Unit,
@@ -253,7 +271,11 @@ private fun DlRow(
                 Spacer(Modifier.height(5.dp))
             }
             Text(
-                state,
+                buildString {
+                    append(state)
+                    if (d.threads > 1 && d.status != DlItem.FAIL) append(" · ${d.threads} 线程")
+                    if (!d.viaMirror.isNullOrBlank()) append(" · 镜像加速")
+                },
                 fontSize = 11.5.sp,
                 color = when (d.status) {
                     DlItem.DONE -> GoodGreen
@@ -264,8 +286,11 @@ private fun DlRow(
             )
             Spacer(Modifier.height(2.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
+                val isApk = d.name.endsWith(".apk", true) || d.mime.contains("android.package-archive")
+                if (d.status == DlItem.DONE && isApk) OpText("立即安装", BrandBlue) { onInstall() }
                 if (d.status == DlItem.DONE) OpText("打开") { onOpen() }
-                if (d.status == DlItem.FAIL) OpText("重试", GoodGreen) { onRetry() }
+                if (d.status == DlItem.FAIL && d.err != "已取消下载") OpText("重试", GoodGreen) { onRetry() }
+                if (d.status == DlItem.RUN || d.status == DlItem.WAIT) OpText("取消", DangerRed) { onCancel() }
                 if (d.status == DlItem.DONE) OpText("分享") { onShare() }
                 if (d.url.startsWith("http")) OpText("复制链接") { onCopy() }
                 OpText("重命名") { onRename() }
@@ -281,5 +306,119 @@ private fun OpText(label: String, color: androidx.compose.ui.graphics.Color = Te
         label, fontSize = 12.sp, color = color,
         modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { onClick() }
             .padding(horizontal = 8.dp, vertical = 6.dp)
+    )
+}
+
+
+/** 下载设置：线程数 + GitHub 加速镜像（预置已实测可用） */
+@Composable
+fun DownloadSettingsDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var threads by remember { mutableStateOf(DownloadMirror.threads()) }
+    var customs by remember { mutableStateOf(DownloadMirror.custom()) }
+    var input by remember { mutableStateOf("") }
+    var tip by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("下载设置", fontSize = 16.sp, color = TextMain) },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                Text("同时下载的线程数", fontSize = 12.5.sp, color = TextDim)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DownloadMirror.threadPresets().forEach { n ->
+                        val on = n == threads
+                        Surface(
+                            color = if (on) BrandBlue else SurfaceDark2,
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .clickable {
+                                    threads = n
+                                    DownloadMirror.setThreads(n)
+                                }
+                        ) {
+                            Text(
+                                if (n == 1) "单线程" else "$n",
+                                fontSize = 12.sp,
+                                color = if (on) androidx.compose.ui.graphics.Color.White else TextDim,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "服务器支持分段才会分段下（GitHub、大部分下载站都支持），小文件或不支持分段的会自动单线程，按正常速度下。",
+                    fontSize = 11.sp, color = TextDim
+                )
+
+                Spacer(Modifier.height(14.dp))
+                Text("GitHub 加速镜像", fontSize = 12.5.sp, color = TextMain)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "只对 github.com / raw.githubusercontent.com 这类链接生效，其它网站直连。会按顺序试，哪个通用哪个。",
+                    fontSize = 11.sp, color = TextDim
+                )
+                Spacer(Modifier.height(6.dp))
+                DownloadMirror.PRESETS.forEach { m ->
+                    Text("· $m", fontSize = 11.5.sp, color = TextDim, modifier = Modifier.padding(vertical = 2.dp))
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Text("我自己加的（优先用）", fontSize = 12.sp, color = TextDim)
+                customs.forEachIndexed { i, m ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            m, fontSize = 11.5.sp, color = TextMain,
+                            modifier = Modifier.weight(1f), maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        IconButton(onClick = {
+                            customs = customs.toMutableList().also { it.removeAt(i) }
+                            DownloadMirror.saveCustom(customs)
+                            tip = "已删除"
+                        }) {
+                            Icon(Icons.Filled.Delete, "删", tint = DangerRed, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+                BasicTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(fontSize = 12.5.sp, color = TextMain),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(SurfaceDark2, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                )
+                if (input.isEmpty()) {
+                    Text("粘贴镜像前缀，例如 https://ghfast.top/", fontSize = 11.sp, color = TextDim)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = {
+                        var u = input.trim()
+                        if (u.isEmpty()) {
+                            tip = "先把镜像地址粘进来"
+                            return@TextButton
+                        }
+                        if (!u.startsWith("http", true)) u = "https://$u"
+                        if (!u.endsWith("/")) u += "/"
+                        if (customs.contains(u)) {
+                            tip = "这个已经有了"
+                        } else {
+                            customs = customs + u
+                            DownloadMirror.saveCustom(customs)
+                            input = ""
+                            tip = "已添加，下次下载 GitHub 文件会先试它"
+                        }
+                    }) { Text("添加镜像", fontSize = 12.5.sp, color = BrandBlue) }
+                }
+                tip?.let { Text(it, fontSize = 11.5.sp, color = BrandBlue) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("好了", color = BrandBlue) } }
     )
 }
