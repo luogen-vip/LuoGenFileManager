@@ -73,6 +73,7 @@ private fun ScreenBody(ctx: Context, nav: NavStack, repo: FileRepo, s: Screen) {
         is Screen.ExternalVideo -> ExternalVideoScreen(nav, s.uri, s.name)
         is Screen.TextView -> TextViewerScreen(nav, s.path)
         is Screen.WebView -> WebViewerScreen(nav, s.path)
+        is Screen.WebUrl -> WebViewerScreen(nav, "", startUrl = s.url)
         is Screen.DocView -> DocViewerScreen(nav, s.path)
         is Screen.PdfView -> PdfViewerScreen(nav, s.path)
         is Screen.ArchiveView -> ArchiveViewerScreen(ctx, nav, s.path)

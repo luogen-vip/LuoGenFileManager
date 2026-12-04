@@ -384,6 +384,15 @@ fun BrowseScreen(
                 }
                 if (query.isNotBlank()) PathJumpBar(nav, query, Cat.FILE)
                 if (query.isNotBlank() && pathNote.isNotEmpty()) PathHintBar(pathNote)
+                if (query.isNotBlank()) {
+                    SearchIntentBar(raw = query, localCount = display.size) { hit ->
+                        val url = when (hit) {
+                            is com.luogen.filehub.data.SearchIntent.Result.Url -> hit.url
+                            is com.luogen.filehub.data.SearchIntent.Result.Search -> hit.url
+                        }
+                        nav.push(Screen.WebUrl(url))
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
             }
         },

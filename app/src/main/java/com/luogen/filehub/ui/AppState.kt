@@ -155,12 +155,22 @@ object AppState {
     private val archiveScrollMemo = HashMap<String, Pair<Int, Int>>()
 
     // 压缩包当前进到哪一层（前缀）：从里面点文件看完返回，还在原来那一层，而不是弹回压缩包根目录
-    private val archivePrefixMemo = HashMap<String, String>()
+    // 用 Compose 的 MutableState 存：页面被重建过时旧的回调也能改到同一个状态，
+    // 不会出现「第一次返回改的是已经销毁的那个页面的变量，看着像没反应」
+    private val archivePrefixStates = HashMap<String, androidx.compose.runtime.MutableState<String>>()
 
-    fun archivePrefix(path: String): String = archivePrefixMemo[path] ?: ""
+    fun archivePrefixState(path: String): androidx.compose.runtime.MutableState<String> =
+        synchronized(archivePrefixStates) {
+            archivePrefixStates.getOrPut(path) {
+                androidx.compose.runtime.mutableStateOf(archivePrefix(path))
+            }
+        }
+
+    fun archivePrefix(path: String): String = archivePrefixStates[path]?.value ?: ""
 
     fun setArchivePrefix(path: String, prefix: String) {
-        if (prefix.isEmpty()) archivePrefixMemo.remove(path) else archivePrefixMemo[path] = prefix
+        val st = archivePrefixStates[path]
+        if (st != null) st.value = prefix else archivePrefixStates[path] = androidx.compose.runtime.mutableStateOf(prefix)
     }
 
     fun archiveScroll(path: String): Pair<Int, Int>? = archiveScrollMemo[path]
