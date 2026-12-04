@@ -27,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
@@ -375,8 +376,14 @@ private fun ImagePage(
     val config = LocalConfiguration.current
     val req = maxOf(config.screenWidthDp, 1080)
     var bmp by remember(path) { mutableStateOf(Thumbs.peek("$req|$path")) }
-    LaunchedEffect(path) {
-        if (bmp == null) bmp = Thumbs.load(ctx, path, false, req = req)
+    var attempt by remember(path) { mutableStateOf(0) }
+    var done by remember(path) { mutableStateOf(false) }
+    LaunchedEffect(path, attempt) {
+        if (bmp == null) {
+            if (attempt > 0) Thumbs.forget("$req|$path")
+            bmp = Thumbs.load(ctx, path, false, req = req)
+        }
+        done = true
     }
     // 双指缩放：手指离开后保持当前比例；放大后可自由拖动，拖到左右边缘再拖才翻页
     var scale by remember(path) { mutableStateOf(1f) }
@@ -442,6 +449,23 @@ private fun ImagePage(
             },
         contentAlignment = Alignment.Center
     ) {
+        // 极淡的棋盘格底：透明 PNG（图标、白色描边）在黑底上会整片看不见，这样至少能看出内容
+        Box(Modifier.fillMaxSize().drawBehind {
+            val cell = 14f * density
+            var y = 0f
+            var row = 0
+            while (y < size.height) {
+                var x = 0f
+                var col = row
+                while (x < size.width) {
+                    if (col % 2 == 0) drawRect(Color(0xFF161616), Offset(x, y), androidx.compose.ui.geometry.Size(cell, cell))
+                    x += cell
+                    col++
+                }
+                y += cell
+                row++
+            }
+        })
         val b = bmp
         if (b != null) {
             Image(
@@ -457,8 +481,40 @@ private fun ImagePage(
                     },
                 contentScale = ContentScale.Fit
             )
-        } else {
+        } else if (!done) {
             Icon(Icons.Filled.Photo, null, tint = Color(0x33FFFFFF), modifier = Modifier.size(64.dp))
+        } else {
+            // 解不出来别只留一块黑屏：给个明确的说法，并让用户用系统看图打开
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(Icons.Filled.BrokenImage, null, tint = Color(0x66FFFFFF), modifier = Modifier.size(56.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("这张图没能解码出来", color = Color(0xCCFFFFFF), fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(File(path).name, color = Color(0x77FFFFFF), fontSize = 11.sp, maxLines = 1)
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "重新解码",
+                        color = Color(0xFF7FB2FF),
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0x22FFFFFF))
+                            .clickable { attempt++ }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
+                    Text(
+                        "用系统看图打开",
+                        color = Color(0xFF7FB2FF),
+                        fontSize = 13.sp,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0x22FFFFFF))
+                            .clickable { FileOps.openWithOther(ctx, path, "image/*") }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                    )
+                }
+            }
         }
     }
 }

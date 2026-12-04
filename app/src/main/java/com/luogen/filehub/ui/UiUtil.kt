@@ -238,6 +238,11 @@ object Thumbs {
 
     fun peek(key: String): ImageBitmap? = cache.get(key)
 
+    /** 让某个 key 的“失败”记录失效，下次还能再试一次 */
+    fun forget(key: String) {
+        try { failed.remove(key) } catch (_: Throwable) {}
+    }
+
     /** 内存紧的时候把缩略图全丢掉，比被系统直接杀掉好 */
     fun dropAll() {
         try { cache.evictAll() } catch (_: Throwable) {}
@@ -288,31 +293,70 @@ object Thumbs {
     }
 
     private fun imageThumb(ctx: Context, path: String, req: Int): Bitmap? {
+        decodeAny(path, req)?.let { return it }
+        return null
+    }
+
+    /**
+     * 统一解码入口。
+     *
+     * 有些 PNG 带 16 位/广色域（Display P3、iCCP 描述文件），ImageDecoder 会原样
+     * 解成 RGBA_F16 位图；这种位图在部分 GPU + Compose 下画出来是全黑或者花屏，
+     * 系统图库因为是自己直接喂给 ImageView 才正常。
+     * 所以这里统一强制解成 sRGB + ARGB_8888，解不出来再退回 BitmapFactory。
+     */
+    fun decodeAny(path: String, req: Int): Bitmap? {
+        val f = File(path)
+        if (!f.exists() || f.length() == 0L) return null
+        var bmp: Bitmap? = null
         if (Build.VERSION.SDK_INT >= 28) {
             try {
-                val src = ImageDecoder.createSource(File(path))
-                val bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                val src = ImageDecoder.createSource(f)
+                bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
                     val w = info.size.width
                     val h = info.size.height
                     val scale = maxOf(1, minOf(w, h) / req)
                     decoder.setTargetSampleSize(scale)
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    try {
+                        decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB))
+                    } catch (_: Throwable) {
+                    }
                 }
-                return bmp
             } catch (_: Throwable) {
+                bmp = null
             }
         }
+        if (bmp == null) {
+            bmp = try {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(path, opts)
+                var sample = 1
+                while (opts.outWidth / sample > req * 2 && opts.outHeight / sample > req * 2) sample *= 2
+                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                })
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        return normalize(bmp)
+    }
+
+    /** 16 位/广色域位图转成普通 ARGB_8888，避免画成黑屏 */
+    private fun normalize(src: Bitmap?): Bitmap? {
+        if (src == null) return null
+        val bad = src.config == Bitmap.Config.RGBA_F16
+        if (!bad) return src
         return try {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, opts)
-            var sample = 1
-            while (opts.outWidth / sample > req * 2 && opts.outHeight / sample > req * 2) sample *= 2
-            BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
-            })
+            val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(out).apply {
+                drawBitmap(src, 0f, 0f, android.graphics.Paint().apply { isFilterBitmap = true })
+            }
+            out
         } catch (_: Throwable) {
-            null
+            src
         }
     }
 }
