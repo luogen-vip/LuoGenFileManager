@@ -143,11 +143,12 @@ class FileRepo(private val ctx: Context) {
             File(root, "Android/media"), File(root, "Telegram"), File(root, "tencent")
         )
         val out = ArrayList<FileItem>()
+        val deadline = System.currentTimeMillis() + 700   // 兜底扫描最多花 0.7 秒，不为搜索把整个存储翻一遍
         fun walk(dir: File, depth: Int) {
-            if (out.size >= limit) return
+            if (out.size >= limit || System.currentTimeMillis() > deadline) return
             val list = try { dir.listFiles() } catch (_: Throwable) { null } ?: return
             for (f in list) {
-                if (out.size >= limit) return
+                if (out.size >= limit || System.currentTimeMillis() > deadline) return
                 if (f.name.contains(key, true)) out.add(FileItem(path = f.absolutePath, name = f.name, size = f.length(), modified = f.lastModified(), isDir = f.isDirectory))
                 if (f.isDirectory && depth < 4 && !f.name.startsWith(".")) walk(f, depth + 1)
             }
