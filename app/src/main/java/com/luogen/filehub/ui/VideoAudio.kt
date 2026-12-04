@@ -408,9 +408,14 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int) {
     val currentPath = queuePaths.getOrNull(index) ?: paths[start.coerceIn(0, queuePaths.size - 1)]
     // 首次进入：如果已经在播同一首就接着看，否则从当前这首开始播
     LaunchedEffect(Unit) {
+        val target = paths[start.coerceIn(0, paths.size - 1)]
         val cur = hub.currentPath()
-        if (cur == null || cur != paths[start.coerceIn(0, paths.size - 1)]) {
+        if (cur == null || cur != target) {
             hub.play(paths, start.coerceIn(0, paths.size - 1), ctx)
+        } else if (!hub.playing) {
+            // 同一首歌：之前只是暂停了（或后台被清理后停在 IDLE），点进来就该接着播，
+            // 不能让用户再点一次播放键
+            hub.ensurePlaying(ctx)
         }
     }
     LaunchedEffect(Unit) {
