@@ -17,18 +17,18 @@ object FormatMore {
         "exe", "dll", "sys", "ocx", "cpl", "drv", "scr", "mui", "efi",
         "lnk", "rpm", "srpm", "torrent", "sketch", "pages", "numbers", "keynote",
         "ofd", "wasm", "db"
-    ) + FormatMore2.EXT
+    ) + FormatMore2.EXT + FormatMore3.EXT
 
     /** 这些放进「文档」分类：本身是可读内容的容器，不是纯二进制程序 */
     val DOC_EXT = setOf(
         "plist", "bplist", "mobileprovision", "provisionprofile", "entitlements",
         "lnk", "torrent", "sketch", "pages", "numbers", "keynote", "ofd", "wasm"
-    ) + FormatMore2.EXT
+    ) + FormatMore2.EXT + FormatMore3.DOC_EXT
 
     fun supports(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase() in EXT
 
-    fun page(ctx: Context, f: File): File? = FormatMore2.page(ctx, f) ?: try {
+    fun page(ctx: Context, f: File): File? = FormatMore2.page(ctx, f) ?: FormatMore3.page(ctx, f) ?: try {
         when (f.name.substringAfterLast('.', "").lowercase()) {
             "plist", "bplist", "entitlements" -> plistPage(ctx, f)
             "mobileprovision", "provisionprofile" -> provisionPage(ctx, f)
@@ -383,10 +383,12 @@ object FormatMore {
             if (importDir.first != 0L && importDir.second > 0) {
                 val offs = rvaToOff(importDir.first, secData, sections, optSize, magic)
                 if (offs > 0) {
-                    raf.seek(offs)
                     val list = ArrayList<String>()
                     var i = 0
                     while (i < 128) {
+                        // 每个描述符都必须按表位置读：读完名字后文件指针已经跑到字符串区了，
+                        // 以前直接接着 read 会把名字区当成下一条描述符，读出一堆乱码
+                        raf.seek(offs + i * 20L)
                         val ent = ByteArray(20)
                         if (raf.read(ent) < 20) break
                         val nameRva = le(ent, 12, 4)
@@ -401,7 +403,7 @@ object FormatMore {
                                 if (buf[k].toInt() == 0) break
                                 s += (buf[k].toInt() and 0xFF).toChar()
                             }
-                            if (s.isNotBlank()) list.add(s)
+                            dllNameOf(s)?.let { name -> if (!list.contains(name)) list.add(name) }
                         }
                         i++
                     }
@@ -427,8 +429,9 @@ object FormatMore {
                         val idx = u.indexOf(k)
                         if (idx >= 0) {
                             val tail = u.substring(idx + k.length)
-                            val v = tail.trimStart('\u0000', ' ', '\t').takeWhile { it.code in 32..0x2FFF && it != '\u0000' }
-                            if (v.isNotBlank() && v.length <= 120) found.add(k to v.trim())
+                            val raw = tail.trimStart('\u0000', ' ', '\t').takeWhile { it != '\u0000' }.take(160)
+                            val v = cleanAscii(raw)
+                            if (v.length in 1..120 && v.any { it.isLetterOrDigit() }) found.add(k to v)
                         }
                     }
                     if (found.isNotEmpty()) sb.append("<h4>版本信息</h4>").append(kv(found))
@@ -490,11 +493,14 @@ object FormatMore {
                 val base = cstr(baseOff)
                 val vol = if (volOff > 0 && volOff + 16 < liSize) cstr(volOff + 16) else ""
                 val suf = if (sufOff > 0) cstr(sufOff) else ""
-                if (base.isNotBlank()) rows.add("目标程序" to (base + suf))
-                if (vol.isNotBlank()) rows.add("所在磁盘" to vol)
+                val baseClean = cleanAscii(base)
+                val sufClean = cleanAscii(suf)
+                if (baseClean.isNotBlank()) rows.add("目标程序" to (baseClean + sufClean))
+                val volClean = cleanAscii(vol)
+                if (volClean.isNotBlank()) rows.add("所在磁盘" to volClean)
             }
             if (netOff > 0 && netOff + 20 < liSize) {
-                val dev = cstr(netOff + 20)
+                val dev = cleanAscii(cstr(netOff + 20))
                 if (dev.isNotBlank()) rows.add("网络路径" to dev)
             }
             pos += liSize
@@ -507,7 +513,8 @@ object FormatMore {
                 if (c == 0) break
                 s.append(c.toChar())
             }
-            if (s.isNotBlank()) rows.add("说明" to s.toString())
+            val note = cleanAscii(s.toString())
+            if (note.isNotBlank()) rows.add("说明" to note)
         }
         val body = StringBuilder("<h3>").append(esc(f.name)).append("</h3>").append(kv(rows))
         body.append("<p class=\"ph\">快捷方式只记录“指向哪里”，本身不含程序内容。</p>")
@@ -948,6 +955,27 @@ object FormatMore {
         return v
     }
 
+    /** 可读 ASCII 清洗：干掉不可打印字节，明显是二进制噪声就直接返回空 */
+    internal fun cleanAscii(raw: String): String {
+        if (raw.isEmpty()) return ""
+        val good = raw.count { it.code in 32..126 }
+        if (raw.length > 3 && good.toDouble() / raw.length < 0.75) return ""
+        val sb = StringBuilder()
+        raw.forEach { c -> if (c.code in 32..126) sb.append(c) else sb.append(' ') }
+        return sb.toString().replace(Regex("\\s+"), " ").trim()
+    }
+
+    /** DLL / 驱动名只认 ASCII 合法名字，其它一律丢掉，避免把数据区读成乱码 */
+    internal fun dllNameOf(raw: String): String? {
+        val s = cleanAscii(raw)
+        if (s.length !in 3..120) return null
+        if (s.contains("  ")) return null
+        val ok = Regex("^[A-Za-z0-9_.$@#\\- ]+$")
+        if (!ok.matches(s)) return null
+        val e = s.substringAfterLast('.', "").lowercase()
+        return if (e in setOf("dll", "drv", "ocx", "sys", "exe", "cpl", "mui")) s else null
+    }
+
     fun sizeText(n: Long): String {
         val kb = 1024.0
         return when {
@@ -973,5 +1001,6 @@ object FormatMore {
         "ofd" to "版式文档 · OFD", "wasm" to "WebAssembly 模块"
     )
 
-    fun labelOf(ext: String): String? = LABELS[ext.lowercase()] ?: FormatMore2.labelOf(ext)
+    fun labelOf(ext: String): String? =
+        LABELS[ext.lowercase()] ?: FormatMore2.labelOf(ext) ?: FormatMore3.labelOf(ext)
 }
