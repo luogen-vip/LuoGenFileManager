@@ -344,6 +344,8 @@ fun AppRoot() {
                 android.os.Environment.DIRECTORY_DOCUMENTS
             ).forEach { common.add("$ext/$it") }
             com.luogen.filehub.ui.DirCache.prewarm(common)
+            // 目录索引：读上次落盘的那份，并顺手在后台刷新，搜索时就不必现扫
+            try { com.luogen.filehub.data.DirIndex.init(ctx) } catch (_: Throwable) {}
         }
     }
 

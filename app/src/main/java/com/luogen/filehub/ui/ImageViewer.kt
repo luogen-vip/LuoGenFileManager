@@ -550,11 +550,14 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             val media = try { repo.searchAll(q, 200) } catch (_: Throwable) { emptyList() }
             // 刚生成/刚下载/刚改名的文件，媒体库还没索引（或索引成 0 字节）：
             // 这时再扫一遍常用目录 + 查自己记过的加密文件索引，保证搜得到、大小也对
-            val needScan = media.isEmpty() || media.size < 3 || q.contains(".") || media.any { it.size <= 0L }
+            val dirHit = try { com.luogen.filehub.data.DirIndex.find(null, q, 50) } catch (_: Throwable) { emptyList() }
+            // 已经按名字命中过目录，就不用再全盘兜底扫了（那是搜索慢的主要来源）
+            val needScan = dirHit.isEmpty() &&
+                (media.isEmpty() || media.size < 3 || q.contains(".") || media.any { it.size <= 0L })
             val extraScan = if (needScan) try { repo.scanFallback(q, 200) } catch (_: Throwable) { emptyList() } else emptyList()
             val mine = try { com.luogen.filehub.data.CryptIndex.find(q) } catch (_: Throwable) { emptyList() }
             // 文件夹不在 MediaStore 里，单独从目录索引里捞
-            val dirs = try { com.luogen.filehub.data.DirIndex.find(q) } catch (_: Throwable) { emptyList() }
+            val dirs = try { com.luogen.filehub.data.DirIndex.find(null, q) } catch (_: Throwable) { emptyList() }
             (media + extraScan + mine + dirs).distinctBy { it.path }.map { it2 ->
                 val f = java.io.File(it2.path)
                 if (f.exists()) it2.copy(size = f.length(), modified = f.lastModified()) else it2
