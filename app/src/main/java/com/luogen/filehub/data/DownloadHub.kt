@@ -159,6 +159,10 @@ object DownloadHub {
         }
     }
 
+    /** 同一个地址已经在下载/已完成：别再重复排一次 */
+    fun findSame(url: String): DlItem? =
+        list.firstOrNull { it.url == url && it.status != DlItem.FAIL }
+
     fun enqueue(
         ctx: Context,
         url: String,

@@ -25,6 +25,9 @@ import javax.crypto.SecretKey
 object AppState {
     val nav = NavStack()
 
+    /** 每个网页入口最后打开过的地址：返回再进来还原到那个页面，不会又去撞最初的直链 */
+    val webLastUrl = HashMap<String, String>()
+
     /** 点通知栏/首页迷你播放器时要打开的播放页 */
     var audioOpenRequested by mutableStateOf(false)
     var dataVersion by mutableStateOf(0)
