@@ -238,6 +238,7 @@ private fun sizeText(n: Long): String = when {
     else -> String.format("%.2f GB", n / 1024.0 / 1024.0 / 1024.0)
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun DlRow(
     d: DlItem,
@@ -285,7 +286,11 @@ private fun DlRow(
                 maxLines = 2, overflow = TextOverflow.Ellipsis
             )
             Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // 按钮多，用会自动换行的 FlowRow：以前挤在一行里，「删除」被挤出屏幕看不见
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
+            ) {
                 val isApk = d.name.endsWith(".apk", true) || d.mime.contains("android.package-archive")
                 if (d.status == DlItem.DONE && isApk) OpText("立即安装", BrandBlue) { onInstall() }
                 if (d.status == DlItem.DONE) OpText("打开") { onOpen() }
