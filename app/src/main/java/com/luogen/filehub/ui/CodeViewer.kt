@@ -2,7 +2,9 @@ package com.luogen.filehub.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,7 +17,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +48,7 @@ private const val MAX_LINES = 8000
  * 代码预览：语法高亮 + 精确行号（一个编号严格对应一行），默认自动换行。
  * 关掉换行时是「整块内容横向滑动」，不再是每行各自滑。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CodeViewerScreen(nav: NavStack, path: String) {
     val f = remember(path) { File(path) }
@@ -54,6 +59,7 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
     var wrap by remember(path) { mutableStateOf(true) }
     var rawText by remember(path) { mutableStateOf("") }
     var toast by remember(path) { mutableStateOf<String?>(null) }
+    var pressLine by remember(path) { mutableStateOf(-1) }
     val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(path) {
@@ -162,7 +168,7 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
 
         // 行数一多，Compose 的「长按 → 全选」要traverse上千个 Text，直接卡死主线程（用户遇到的死机就是这个）。
         // 所以大文件关掉长按选择，改成右上角一键复制；小文件照旧可以拖动选中。
-        val allowSelect = lines.size <= 500
+        val allowSelect = lines.size <= 60
         if (allowSelect) {
             SelectionContainer {
                 val base = Modifier
@@ -175,17 +181,55 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
             }
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(bottom = 24.dp)) {
-                items(count = lines.size) { idx -> CodeRow(idx, lines[idx], wrap = wrap) }
+                items(count = lines.size) { idx ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .combinedClickable(
+                                onClick = { pressLine = idx },
+                                onLongClick = { pressLine = idx }
+                            )
+                    ) {
+                        CodeRow(idx, lines[idx], wrap = wrap)
+                    }
+                }
                 item {
                     Text(
-                        "这个文件 ${lines.size} 行，长按选择已关闭（大文件全选会把界面卡死）。要整份内容点右上角「复制」按钮。",
+                        "这个文件 ${lines.size} 行。长按任意一行 → 「全选并复制」可以一次拿走整份内容；" +
+                            "行数太多时长按拖选会被系统拖慢，所以这里用复制代替拖选。",
                         color = Color(0xFF8C93A8),
                         fontSize = 11.5.sp,
+                        lineHeight = 17.sp,
                         modifier = Modifier.padding(16.dp)
                     )
                 }
             }
         }
+    }
+
+    if (pressLine >= 0) {
+        CopySheet(
+            lineCount = lines.size,
+            lineIndex = pressLine,
+            lineText = lines.getOrNull(pressLine)?.text ?: "",
+            onSelectAll = {
+                val all = rawText
+                pressLine = -1
+                if (all.isEmpty()) {
+                    toast = "没有可复制的内容"
+                } else {
+                    clipboard.setText(AnnotatedString(all))
+                    toast = "已全选并复制：${lines.size} 行 / ${all.length} 字符"
+                }
+            },
+            onCopyLine = {
+                val one = lines.getOrNull(pressLine)?.text ?: ""
+                pressLine = -1
+                clipboard.setText(AnnotatedString(one))
+                toast = "已复制这一行（${one.length} 字符）"
+            },
+            onDismiss = { pressLine = -1 }
+        )
     }
 }
 
@@ -214,6 +258,37 @@ private fun CodeRow(index: Int, line: AnnotatedString, wrap: Boolean) {
                 .padding(end = 16.dp, top = 2.dp, bottom = 2.dp)
         )
     }
+}
+
+@Composable
+private fun CopySheet(
+    lineCount: Int,
+    lineIndex: Int,
+    lineText: String,
+    onSelectAll: () -> Unit,
+    onCopyLine: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (lineIndex >= 0) "第 ${lineIndex + 1} 行" else "复制", fontSize = 15.sp) },
+        text = {
+            Text(
+                "整份共 $lineCount 行。选「全选并复制」会把全部内容放进剪贴板，不会卡界面；" +
+                    "选「复制这一行」只拿当前这一行。",
+                fontSize = 13.sp, lineHeight = 19.sp
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = onSelectAll) { Text("全选并复制", fontSize = 13.sp) }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onCopyLine) { Text("复制这一行", fontSize = 13.sp) }
+                TextButton(onClick = onDismiss) { Text("取消", fontSize = 13.sp) }
+            }
+        }
+    )
 }
 
 private fun sizeText(n: Long): String = when {

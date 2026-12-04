@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,7 +51,9 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     var showDest by remember { mutableStateOf(false) }
     var prog by remember { mutableStateOf<Prog?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
-    var filter by remember(path) { mutableStateOf(AppState.archiveFilter(path)) }
+    // 搜索词只在本次进入有效，不跨页面恢复：以前恢复旧搜索词时，
+    // 第一次返回只会清搜索，看起来就是「点了没反应，要按两次」
+    var filter by remember(path) { mutableStateOf("") }
     // 压缩包内部当前所在的“文件夹”（以 / 结尾的前缀，空 = 根）
     var prefix by remember(path) {
         val saved = AppState.archivePrefix(path)
@@ -88,11 +92,16 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
         return if (m.length > 60) m.take(60) + "…" else m
     }
 
+    val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
     fun clearFilter() {
         filter = ""
         AppState.setArchiveFilter(path, "")
     }
-    val focusMgr = androidx.compose.ui.platform.LocalFocusManager.current
+    // 离开这个压缩包时把遗留搜索词清掉，下次进来是干净的一层
+    DisposableEffect(path) {
+        onDispose { try { AppState.setArchiveFilter(path, "") } catch (_: Throwable) {} }
+    }
+    LaunchedEffect(path) { focusMgr.clearFocus(force = true) }
     fun upOneLevel(): Boolean {
         return when {
             filter.isNotBlank() -> { clearFilter(); true }
@@ -399,14 +408,55 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                     Box(Modifier.weight(1f)) {
                         BasicTextField(
                             value = filter,
-                            onValueChange = {
-                                filter = it
-                                AppState.setArchiveFilter(path, it)
-                            },
+                            onValueChange = { filter = it },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextMain, fontSize = 13.sp)
                         )
                         if (filter.isEmpty()) Text("在压缩包里搜索条目…", color = TextDim, fontSize = 13.sp)
+                    }
+                }
+                // 面包屑：现在在第几层一眼看到，任意一层点一下就跳回去
+                if (prefix.isNotEmpty()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            file.name,
+                            fontSize = 11.5.sp, color = BrandBlue,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    focusMgr.clearFocus(force = true)
+                                    prefix = ""
+                                }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
+                        var acc = ""
+                        prefix.trimEnd('/').split('/').forEach { seg ->
+                            if (seg.isNotEmpty()) {
+                                acc = if (acc.isEmpty()) "$seg/" else "$acc$seg/"
+                                val target = acc
+                                Text("/", fontSize = 11.sp, color = TextDim)
+                                Text(
+                                    seg,
+                                    fontSize = 11.5.sp,
+                                    color = if (target == prefix) TextMain else BrandBlue,
+                                    maxLines = 1,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            focusMgr.clearFocus(force = true)
+                                            prefix = target
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -498,7 +548,11 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                             Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    // 先把焦点和键盘收掉：键盘开着时系统会先把返回事件用于关键盘，
+                                    // 就会出现「第一次返回没反应、要按第二次」
+                                    focusMgr.clearFocus(force = true)
                                     if (row.isDir) {
+                                        filter = ""
                                         prefix = row.fullPath
                                     } else if (e != null) {
                                         // 记的是这个文件真实的父目录，返回时不会对不上
