@@ -909,23 +909,32 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 showDelete = false
                 val list = selItems
                 runOp(if (isTrash) "正在彻底删除" else "正在移入回收站") {
-                    withContext(Dispatchers.IO) {
+                    val (msg, gone) = withContext(Dispatchers.IO) {
                         if (isTrash) {
                             val entries = TrashStore.list(ctx)
                             var ok = 0
+                            val done = ArrayList<String>()
                             list.forEach { s ->
-                                entries.firstOrNull { it.id == s.id }?.let { if (TrashStore.deletePermanent(ctx, it)) ok++ }
+                                entries.firstOrNull { it.id == s.id }?.let {
+                                    if (TrashStore.deletePermanent(ctx, it)) { ok++; done.add(s.path) }
+                                }
                             }
-                            "已彻底删除 $ok 项"
+                            "已彻底删除 $ok 项" to done
                         } else {
                             val ok = FileOps.deleteToTrash(ctx, list)
-                            when {
+                            // 只有真正移走的才从列表里摘掉：按磁盘判，失败的留在原地不骗人
+                            val done = list.filter { p -> try { !File(p.path).exists() } catch (_: Throwable) { false } }.map { it.path }
+                            val m = when {
                                 ok == list.size -> "已移入回收站：$ok 项"
                                 ok == 0 -> "移入失败：" + (FileOps.lastTrashError ?: "没有成功")
                                 else -> "已移入 $ok 项，${list.size - ok} 项失败：" + (FileOps.lastTrashError ?: "权限不足")
                             }
+                            m to done
                         }
                     }
+                    // 立刻从当前列表里消失，不等扫描、不等缓存过期
+                    if (gone.isNotEmpty()) patchLocal(remove = gone.toSet())
+                    msg
                 }
             }
         )
@@ -940,18 +949,21 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 showRestoreConfirm = false
                 val list = selItems
                 runOp("正在还原") {
-                    withContext(Dispatchers.IO) {
+                    val (msg, gone) = withContext(Dispatchers.IO) {
                         val entries = TrashStore.list(ctx)
                         var ok = 0
                         var failMsg = ""
+                        val done = ArrayList<String>()
                         list.forEach { s ->
                             entries.firstOrNull { it.id == s.id }?.let { e ->
                                 val err = TrashStore.restore(ctx, e)
-                                if (err == null) ok++ else failMsg = err
+                                if (err == null) { ok++; done.add(s.path) } else failMsg = err
                             }
                         }
-                        if (ok > 0) "已还原 $ok 项" else failMsg.ifEmpty { "还原失败" }
+                        (if (ok > 0) "已还原 $ok 项" else failMsg.ifEmpty { "还原失败" }) to done
                     }
+                    if (gone.isNotEmpty()) patchLocal(remove = gone.toSet())
+                    msg
                 }
             }
         )

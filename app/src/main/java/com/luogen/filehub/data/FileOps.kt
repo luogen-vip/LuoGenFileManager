@@ -137,6 +137,14 @@ object FileOps {
             }
         }
         lastTrashError = err
+        // 删完立刻让系统媒体库重新核对这几条：不通知的话索引里还挂着旧记录，
+        // 列表会继续显示已经不存在的文件（再点删除就报“文件不存在”）
+        if (ok > 0) {
+            try {
+                val paths = items.map { it.path }.toTypedArray()
+                android.media.MediaScannerConnection.scanFile(ctx, paths, null, null)
+            } catch (_: Throwable) { }
+        }
         return ok
     }
 
