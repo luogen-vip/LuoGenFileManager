@@ -248,19 +248,19 @@ object DownloadHub {
             try {
                 update(item.id) { it.copy(status = DlItem.RUN, err = null) }
 
-                // 镜像优先、直连兜底：哪个先探通就用哪个
-                var base: String? = null
+                // 把所有候选地址都探一遍：能用的留成一个列表，下的时候哪个 5xx/断了就换下一个
+                val bases = ArrayList<String>()
                 var total = -1L
                 var ranges = false
                 for (cand in DownloadMirror.candidates(item.url)) {
                     if (!isActive) return@launch
                     val p = probe(cand, cookie, ua) ?: continue
-                    base = p.third
-                    total = p.first
-                    ranges = p.second
-                    break
+                    bases.add(cand)
+                    if (total <= 0) total = p.first
+                    if (p.second) ranges = true
+                    if (bases.size >= 4) break
                 }
-                if (base == null) {
+                if (bases.isEmpty()) {
                     update(item.id) {
                         it.copy(
                             status = DlItem.FAIL,
@@ -278,15 +278,15 @@ object DownloadHub {
                 update(item.id) {
                     it.copy(
                         total = total,
-                        threads = if (threads > 1) threads else 1,
-                        viaMirror = if (base != item.url) base else null
+                        threads = threads,
+                        viaMirror = if (bases[0] != item.url) bases[0] else null
                     )
                 }
 
                 if (threads > 1) {
-                    downloadSegmented(appCtx, item, base, total, threads, partsDir, dir, safeName, cookie, ua)
+                    downloadSegmented(appCtx, item, bases, total, threads, partsDir, dir, safeName, cookie, ua)
                 } else {
-                    downloadSingle(appCtx, item, base, part, dir, safeName, cookie, ua)
+                    downloadSingle(appCtx, item, bases, part, dir, safeName, cookie, ua)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // 用户取消：状态由 cancel() 写
@@ -306,7 +306,7 @@ object DownloadHub {
     private suspend fun downloadSegmented(
         ctx: Context,
         item: DlItem,
-        base: String,
+        bases: List<String>,
         total: Long,
         n: Int,
         partsDir: File,
@@ -342,41 +342,46 @@ object DownloadHub {
                         return@launch
                     }
                     if (f.exists()) f.delete()
-                    var attempt = 0
-                    while (attempt < 2) {
-                        attempt++
-                        var conn: HttpURLConnection? = null
-                        var got = 0L
-                        try {
-                            conn = open(base, cookie, ua, "bytes=$start-$end")
-                            val code = conn.responseCode
-                            if (code != 206) throw IllegalStateException("分段请求返回 HTTP $code")
-                            conn.inputStream.use { input ->
-                                BufferedOutputStream(FileOutputStream(f), 64 * 1024).use { out ->
-                                    val buf = ByteArray(64 * 1024)
-                                    while (isActive) {
-                                        val r = input.read(buf)
-                                        if (r <= 0) break
-                                        out.write(buf, 0, r)
-                                        got += r
-                                        done.addAndGet(r.toLong())
-                                        report()
+
+                    var lastErr: Throwable? = null
+                    // 一段最多两轮；每轮把候选镜像挨个试过去（某个镜像 503 就换下一个）
+                    for (attempt in 1..2) {
+                        for (base in bases) {
+                            if (!isActive) return@launch
+                            var conn: HttpURLConnection? = null
+                            var got = 0L
+                            try {
+                                conn = open(base, cookie, ua, "bytes=$start-$end")
+                                val code = conn.responseCode
+                                if (code != 206) throw IllegalStateException("分段请求返回 HTTP $code")
+                                conn.inputStream.use { input ->
+                                    BufferedOutputStream(FileOutputStream(f), 64 * 1024).use { out ->
+                                        val buf = ByteArray(64 * 1024)
+                                        while (isActive) {
+                                            val r = input.read(buf)
+                                            if (r <= 0) break
+                                            out.write(buf, 0, r)
+                                            got += r
+                                            done.addAndGet(r.toLong())
+                                            report()
+                                        }
                                     }
                                 }
+                                if (f.length() != need) throw IllegalStateException("这一段只拿到 ${f.length()}/$need")
+                                return@launch
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Throwable) {
+                                lastErr = e
+                                done.addAndGet(-got)
+                                got = 0
+                                f.delete()
+                            } finally {
+                                try { conn?.disconnect() } catch (_: Throwable) {}
                             }
-                            if (f.length() != need) throw IllegalStateException("这一段只拿到 ${f.length()}/$need")
-                            return@launch
-                        } catch (e: kotlinx.coroutines.CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            done.addAndGet(-got)
-                            got = 0
-                            f.delete()
-                            if (attempt >= 2) throw e
-                        } finally {
-                            try { conn?.disconnect() } catch (_: Throwable) {}
                         }
                     }
+                    throw lastErr ?: IllegalStateException("这一段的地址都不通")
                 }
             }
             segJobs.joinAll()
@@ -385,8 +390,9 @@ object DownloadHub {
         // 合段
         val target = unique(dir, safeName)
         RandomAccessFile(target, "rw").use { raf ->
-            (0 until n).forEach { i ->
+            for (i in 0 until n) {
                 val f = File(partsDir, "p$i")
+                if (!f.exists()) throw IllegalStateException("第 ${i + 1} 段没下完")
                 raf.write(f.readBytes())
             }
         }
@@ -409,78 +415,89 @@ object DownloadHub {
     private suspend fun downloadSingle(
         ctx: Context,
         item: DlItem,
-        base: String,
+        bases: List<String>,
         part: File,
         dir: File,
         safeName: String,
         cookie: String?,
         ua: String?
     ) {
-        var conn: HttpURLConnection? = null
-        var existing = if (part.exists()) part.length() else 0L
-        try {
-            conn = open(base, cookie, ua, if (existing > 0) "bytes=$existing-" else null)
-            var code = conn.responseCode
-            if (code == 416) {
-                part.delete(); existing = 0
-                conn.disconnect()
-                conn = open(base, cookie, ua, null)
-                code = conn.responseCode
-            }
-            if (code !in 200..299) {
-                val reason = when (code) {
-                    401, 403 -> "服务器不让下（HTTP $code，可能要登录或链接已过期）"
-                    404 -> "链接失效了（HTTP 404）"
-                    in 500..599 -> "对方服务器出错（HTTP $code），稍后点重试"
-                    else -> "下载被拒绝（HTTP $code）"
+        var lastReason = "下载失败"
+        for (base in bases) {
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive) return
+            var conn: HttpURLConnection? = null
+            var existing = if (part.exists()) part.length() else 0L
+            try {
+                conn = open(base, cookie, ua, if (existing > 0) "bytes=$existing-" else null)
+                var code = conn.responseCode
+                if (code == 416) {
+                    part.delete(); existing = 0
+                    conn.disconnect()
+                    conn = open(base, cookie, ua, null)
+                    code = conn.responseCode
                 }
-                update(item.id) { it.copy(status = DlItem.FAIL, err = reason) }
-                save(ctx)
-                return
-            }
-            if (code == 200 && existing > 0) {
-                part.delete(); existing = 0
-            }
-            val len = conn.contentLengthLong
-            val total = if (len > 0) existing + len else -1L
-            update(item.id) { it.copy(status = DlItem.RUN, total = total, done = existing, threads = 1) }
-            var done = existing
-            var last = 0L
-            conn.inputStream.use { input ->
-                FileOutputStream(part, code == 206).use { out ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val r = input.read(buf)
-                        if (r <= 0) break
-                        out.write(buf, 0, r)
-                        done += r
-                        val now = System.currentTimeMillis()
-                        if (now - last > 280) {
-                            last = now
-                            val d = done
-                            update(item.id) { it.copy(done = d, total = total) }
+                if (code !in 200..299) {
+                    lastReason = when (code) {
+                        401, 403 -> "服务器不让下（HTTP $code，可能要登录或链接已过期）"
+                        404 -> "链接失效了（HTTP 404）"
+                        in 500..599 -> "对方服务器出错（HTTP $code）"
+                        else -> "下载被拒绝（HTTP $code）"
+                    }
+                    // 要登录/文件不存在：换镜像也没用，直接停
+                    if (code == 401 || code == 403 || code == 404) break
+                    continue
+                }
+                if (code == 200 && existing > 0) {
+                    part.delete(); existing = 0
+                }
+                val len = conn.contentLengthLong
+                val total = if (len > 0) existing + len else -1L
+                update(item.id) { it.copy(status = DlItem.RUN, total = total, done = existing, threads = 1) }
+                var done = existing
+                var last = 0L
+                conn.inputStream.use { input ->
+                    FileOutputStream(part, code == 206).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val r = input.read(buf)
+                            if (r <= 0) break
+                            out.write(buf, 0, r)
+                            done += r
+                            val now = System.currentTimeMillis()
+                            if (now - last > 280) {
+                                last = now
+                                val d = done
+                                update(item.id) { it.copy(done = d, total = total) }
+                            }
                         }
                     }
                 }
-            }
-            if (total > 0 && done < total) {
-                update(item.id) { it.copy(status = DlItem.FAIL, done = done, total = total, err = "只下到 $done/$total 字节就断了，点重试接着下") }
+                if (total > 0 && done < total) {
+                    lastReason = "只下到 $done/$total 字节就断了"
+                    part.delete()
+                    continue
+                }
+                val target = unique(dir, safeName)
+                if (!part.renameTo(target)) {
+                    part.copyTo(target, overwrite = true)
+                    part.delete()
+                }
+                update(item.id) {
+                    it.copy(status = DlItem.DONE, done = done, total = if (total > 0) total else done, path = target.absolutePath, err = null)
+                }
                 save(ctx)
+                DownloadNotify.done(ctx, list.firstOrNull { it.id == item.id } ?: item)
                 return
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastReason = "下载中断：${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                try { conn?.disconnect() } catch (_: Throwable) {}
             }
-            val target = unique(dir, safeName)
-            if (!part.renameTo(target)) {
-                part.copyTo(target, overwrite = true)
-                part.delete()
-            }
-            update(item.id) {
-                it.copy(status = DlItem.DONE, done = done, total = if (total > 0) total else done, path = target.absolutePath, err = null)
-            }
-            save(ctx)
-            DownloadNotify.done(ctx, list.firstOrNull { it.id == item.id } ?: item)
-        } finally {
-            try { conn?.disconnect() } catch (_: Throwable) {}
         }
+        update(item.id) { it.copy(status = DlItem.FAIL, err = "$lastReason（点重试再下）") }
+        save(ctx)
     }
 
     /** 网页 JS 现场生成的文件（blob:) 已经落盘，补一条“已完成”记录 */

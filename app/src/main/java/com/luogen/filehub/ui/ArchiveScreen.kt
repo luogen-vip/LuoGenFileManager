@@ -102,29 +102,45 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
         onDispose { try { AppState.setArchiveFilter(path, "") } catch (_: Throwable) {} }
     }
     LaunchedEffect(path) { focusMgr.clearFocus(force = true) }
-    // 退一层：先掐掉结尾的斜杠再取上一段，否则 "a/b/" 只会变成 "a/b"（看着还是同一层），
-    // 用户就得点两下——这就是「上一级点一下没反应、要再点一下」的根因。
-    fun parentOf(cur: String): String {
-        val t = cur.trimEnd('/')
-        if (t.isEmpty()) return ""
-        val parent = t.substringBeforeLast('/', "")
-        return if (parent.isEmpty()) "" else "$parent/"
+    // 层级用「栈」记：进目录压一层，返回/上一级弹一层。不再用字符串算父目录，
+    // 尾斜杠、多段斜杠这些坑从根上不会再有。
+    fun segsOf(p: String): List<String> {
+        val out = mutableListOf("")
+        if (p.isBlank()) return out
+        var acc = ""
+        p.trimEnd('/').split('/').forEach { seg ->
+            if (seg.isNotEmpty()) {
+                acc = if (acc.isEmpty()) "$seg/" else "$acc$seg/"
+                out += acc
+            }
+        }
+        return out
+    }
+    var levels by remember(path) { mutableStateOf(segsOf(AppState.archivePrefix(path))) }
+    // 别处直接改了 prefix（点文件后回到它所在目录、或恢复上次层级）时，把栈同步过来
+    LaunchedEffect(prefix) {
+        if (levels.lastOrNull() != prefix) levels = segsOf(prefix)
     }
 
-    fun upOneLevel(): Boolean {
-        // 读 AppState 而不是闭包里的旧值：页面被重建过也退得对
-        val cur = AppState.archivePrefix(path)
-        return when {
-            filter.isNotBlank() -> { clearFilter(); true }
-            cur.isNotEmpty() -> { prefix = parentOf(cur); true }
-            else -> false
-        }
+    fun goUp(): Boolean {
+        if (filter.isNotBlank()) { clearFilter(); return true }
+        return if (levels.size > 1) {
+            levels = levels.dropLast(1)
+            prefix = levels.last()
+            true
+        } else false
+    }
+
+    fun enterDir(full: String) {
+        filter = ""
+        levels = if (levels.lastOrNull() == full) levels else levels + full
+        prefix = full
     }
     // 只挂一个返回处理：先收键盘/清搜索，再退一层，最后才离开压缩包。
     // 之前挂两个处理器时，键盘没关或搜索残留都会把第一次返回「吃掉」，看起来像点了没反应。
     BackHandler(enabled = true) {
         focusMgr.clearFocus(force = true)
-        if (!upOneLevel()) {
+        if (!goUp()) {
             AppState.setArchivePrefix(path, "")
             nav.pop()
         }
@@ -391,7 +407,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                     navigationIcon = {
                         IconButton(onClick = {
                             focusMgr.clearFocus(force = true)
-                            if (!upOneLevel()) {
+                            if (!goUp()) {
                                 AppState.setArchivePrefix(path, "")
                                 nav.pop()
                             }
@@ -530,7 +546,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                                 Modifier.fillMaxWidth()
                                     .clickable {
                                         focusMgr.clearFocus(force = true)
-                                        prefix = parentOf(prefix)
+                                        goUp()
                                     }
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -563,8 +579,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                                     // 就会出现「第一次返回没反应、要按第二次」
                                     focusMgr.clearFocus(force = true)
                                     if (row.isDir) {
-                                        filter = ""
-                                        prefix = row.fullPath
+                                        enterDir(row.fullPath)
                                     } else if (e != null) {
                                         // 记的是这个文件真实的父目录，返回时不会对不上
                                         val dir = e.name.substringBeforeLast('/', "")

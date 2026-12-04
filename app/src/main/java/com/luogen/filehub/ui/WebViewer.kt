@@ -34,6 +34,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
@@ -162,6 +163,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var addr by remember { mutableStateOf(startUrl ?: "") }
     var addrEditing by remember { mutableStateOf(false) }
     var addrErr by remember { mutableStateOf<String?>(null) }
+    var errRetriedFor by remember { mutableStateOf<String?>(null) }
 
     fun openFromBar() {
         val q = addr.trim()
@@ -232,7 +234,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         topBar = {
             Column(Modifier.background(SurfaceDark)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 0.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { nav.pop() }) {
@@ -290,6 +292,18 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     }) {
                         Icon(Icons.Filled.OpenInBrowser, "浏览器", tint = TextMain)
                     }
+                    IconButton(onClick = {
+                        val u = webRef?.url ?: if (isUrl) startUrl else ""
+                        if (u.isNullOrBlank()) {
+                            toast = "现在还没有可复制的链接"
+                        } else {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("链接", u))
+                            toast = "链接已复制"
+                        }
+                    }) {
+                        Icon(Icons.Filled.ContentCopy, "复制链接", tint = TextMain)
+                    }
                     if (!isUrl) IconButton(onClick = {
                         FileOps.share(ctx, listOf(FileItem(path = path, name = file.name, mime = "text/html")))
                     }) {
@@ -297,7 +311,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     }
                 }
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 3.dp),
+                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -394,6 +408,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 builtInZoomControls = true
                                 displayZoomControls = false
                                 cacheMode = WebSettings.LOAD_DEFAULT
+                                // 别用 WebView 默认 UA（里面带 "; wv"），不少网站看到 wv 就直接拒绝/踢成错误页
+                                userAgentString = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Mobile Safari/537.36"
                                 defaultTextEncodingName = "UTF-8"
                                 // 让网页里的视频/音乐能自己播，不要等用户再点一下（很多播放站点了没反应就是这个）
                                 mediaPlaybackRequiresUserGesture = false
@@ -447,7 +463,17 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 ) {
                                     super.onReceivedError(v, request, error)
                                     if (request?.isForMainFrame == true) {
+                                        val u = request.url?.toString()
                                         addrErr = "这个地址没打开：" + (error?.description?.toString() ?: "网络不通")
+                                        // 很多站第一次请求会被抖动/重定向打断，自动再拉一次，别直接甩个错误页
+                                        if (!u.isNullOrBlank() && errRetriedFor != u) {
+                                            errRetriedFor = u
+                                            try {
+                                                v?.postDelayed({
+                                                    try { v.loadUrl(u) } catch (_: Throwable) {}
+                                                }, 800)
+                                            } catch (_: Throwable) {}
+                                        }
                                     }
                                 }
 
