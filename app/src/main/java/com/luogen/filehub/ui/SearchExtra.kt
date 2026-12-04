@@ -69,6 +69,8 @@ fun SearchIntentBar(raw: String, localCount: Int, onOpen: (SearchIntent.Result) 
 fun EngineSettingsDialog(onDismiss: () -> Unit) {
     var defaultKey by remember { mutableStateOf(SearchIntent.defaultEngineKey()) }
     var customs by remember { mutableStateOf(SearchIntent.customEngines()) }
+    var hidden by remember { mutableStateOf(SearchIntent.hiddenKeys()) }
+    var showAll by remember { mutableStateOf(false) }
     var addOpen by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
     var newUrl by remember { mutableStateOf("") }
@@ -88,7 +90,7 @@ fun EngineSettingsDialog(onDismiss: () -> Unit) {
             Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
                 Text("不带前缀的 s: / 搜索: / search: 就用这里的默认引擎。", fontSize = 12.sp, color = TextDim)
                 Spacer(Modifier.height(8.dp))
-                SearchIntent.quickPicks().forEach { e ->
+                SearchIntent.quickPicks().filter { it.key !in hidden }.forEach { e ->
                     Row(
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
@@ -100,6 +102,58 @@ fun EngineSettingsDialog(onDismiss: () -> Unit) {
                         Text(e.label, fontSize = 13.5.sp, color = TextMain)
                         Spacer(Modifier.weight(1f))
                         Text("${e.key}:关键词", fontSize = 10.5.sp, color = TextDim, maxLines = 1)
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { showAll = !showAll }) {
+                        Text(if (showAll) "收起更多引擎" else "更多引擎（可删）", fontSize = 12.5.sp, color = BrandBlue)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    if (hidden.isNotEmpty()) {
+                        TextButton(onClick = {
+                            hidden = emptySet()
+                            SearchIntent.restoreAllEngines()
+                            toast = "已恢复全部默认搜索引擎"
+                        }) { Text("恢复默认", fontSize = 12.5.sp, color = GoodGreen) }
+                    }
+                }
+                if (showAll) {
+                    SearchIntent.builtin().forEach { e ->
+                        val gone = e.key in hidden
+                        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(
+                                selected = defaultKey == e.key && !gone,
+                                onClick = { if (!gone) defaultKey = e.key },
+                                enabled = !gone
+                            )
+                            Text(
+                                e.label + if (gone) "（已删除）" else "",
+                                fontSize = 13.sp,
+                                color = if (gone) TextDim else TextMain,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1, overflow = TextOverflow.Ellipsis
+                            )
+                            IconButton(onClick = {
+                                hidden = if (gone) hidden - e.key else {
+                                    if (defaultKey == e.key) defaultKey = "baidu"
+                                    SearchIntent.hideEngine(e.key)
+                                    hidden + e.key
+                                }
+                                if (gone) {
+                                    // 恢复这一个：重写隐藏表
+                                    val keep = (hidden - e.key).joinToString(",")
+                                    com.luogen.filehub.data.Prefs.setUiString("search_hidden_engines", keep)
+                                }
+                            }) {
+                                Icon(
+                                    if (gone) Icons.Filled.Add else Icons.Filled.Delete,
+                                    if (gone) "恢复" else "删除",
+                                    tint = if (gone) GoodGreen else DangerRed,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                        }
                     }
                 }
 

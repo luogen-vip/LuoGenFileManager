@@ -59,7 +59,8 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     // 页面重建后，旧的返回回调也改得到同一个状态，不会再出现「第一次返回没反应」
     val prefixState = remember(path) { AppState.archivePrefixState(path) }
     var prefix by prefixState
-    if (prefix.isNotEmpty() && !prefix.endsWith("/")) prefix = "$prefix/"
+    // 注意：这里绝不能在组合过程中写 prefix（会触发无限重组、整页卡死）。
+    // 尾斜杠的规范统一放在 rowsAt() 和设置处处理。
     var pendingEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var nestedEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var doneDir by remember { mutableStateOf<String?>(null) }

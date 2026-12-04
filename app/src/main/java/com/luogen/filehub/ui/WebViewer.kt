@@ -15,8 +15,11 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
+import android.webkit.ValueCallback
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -35,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.DownloadHub
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.model.FileItem
 import java.io.File
@@ -59,7 +63,8 @@ private fun jsQuote(s: String): String {
 /** 网页里 blob: 下载（很多网页用 JS 现场生成文件）没法交给系统下载器，先转 base64 再落盘 */
 private class BlobBridge(
     private val ctx: Context,
-    private val onDone: (String) -> Unit
+    private val onDone: (String) -> Unit,
+    private val onFile: (File, String) -> Unit = { _, _ -> }
 ) {
     @JavascriptInterface
     fun saveBase64(name: String, mime: String, b64: String) {
@@ -93,7 +98,8 @@ private class BlobBridge(
             val ext = out.extension.let { if (it.isEmpty()) "" else ".$it" }
             while (target.exists()) target = File(dir, "$base(${n++})$ext")
             FileOutputStream(target).use { it.write(bytes) }
-            onDone("已保存：${target.name}")
+            try { onFile(target, mime) } catch (_: Throwable) {}
+            onDone("已保存：${target.name}（下载记录里也能看到）")
         } catch (e: Throwable) {
             onDone("下载失败：${e.message ?: "未知原因"}")
         }
@@ -122,6 +128,20 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var toast by remember { mutableStateOf<String?>(null) }
     var dlHint by remember { mutableStateOf<String?>(null) }
     var engineDlg by remember { mutableStateOf(false) }
+    // 网页里「上传/选择文件」：把系统选择器接上，选完把结果交回网页（真实上传）
+    var fileCb by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
+    var showDownloads by remember { mutableStateOf(false) }
+    val pickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        val cb = fileCb
+        fileCb = null
+        try {
+            cb?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res.resultCode, res.data))
+        } catch (_: Throwable) {
+            cb?.onReceiveValue(null)
+        }
+    }
 
     // 页面里点返回：优先退回上一页，退到头才离开这个页面
     BackHandler(enabled = true) {
@@ -135,6 +155,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         if (toast == t) toast = null
     }
     if (engineDlg) EngineSettingsDialog { engineDlg = false }
+    if (showDownloads) DownloadPanelDialog { showDownloads = false }
 
     LaunchedEffect(dlHint) {
         val t = dlHint ?: return@LaunchedEffect
@@ -163,17 +184,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(onClick = {
-                        // 系统下载器里的东西都在这儿，一点就跳到下载列表
-                        try {
-                            ctx.startActivity(
-                                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        } catch (_: Throwable) {
-                            toast = "这台设备没有下载列表界面"
-                        }
-                    }) { Icon(Icons.Filled.Download, "下载", tint = TextMain) }
+                    IconButton(onClick = { showDownloads = true }) {
+                        Icon(Icons.Filled.Download, "下载记录", tint = TextMain)
+                    }
                     IconButton(onClick = { engineDlg = true }) {
                         Icon(Icons.Filled.Settings, "默认搜索", tint = TextMain)
                     }
@@ -289,34 +302,50 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                             val name = android.webkit.URLUtil.guessFileName(
                                                 url, contentDisposition, mime
                                             )
-                                            val req = DownloadManager.Request(Uri.parse(url)).apply {
-                                                setTitle(name)
-                                                setNotificationVisibility(
-                                                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-                                                )
-                                                setDestinationInExternalPublicDir(
-                                                    Environment.DIRECTORY_DOWNLOADS, name
-                                                )
-                                                CookieManager.getInstance().getCookie(url)?.let {
-                                                    addRequestHeader("Cookie", it)
-                                                }
-                                                addRequestHeader("User-Agent", settings.userAgentString)
-                                            }
-                                            (ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager)
-                                                .enqueue(req)
-                                            dlHint = "已开始下载：$name（进度在通知栏）"
+                                            // 不跳外部下载器：直接进 APP 内置下载面板，能看真实进度、断点续传、重命名
+                                            DownloadHub.enqueue(
+                                                ctx, url, name, mime ?: "",
+                                                CookieManager.getInstance().getCookie(url),
+                                                settings.userAgentString
+                                            )
+                                            showDownloads = true
+                                            dlHint = "已加入下载：$name"
                                         } catch (e: Throwable) {
-                                            dlHint = "下载失败：${e.message ?: "系统下载器不可用"}"
+                                            dlHint = "下载失败：${e.message ?: "未知原因"}"
                                         }
                                     }
                                     else -> dlHint = "这个下载链接不受支持：${url.take(40)}"
                                 }
                             }
                             addJavascriptInterface(
-                                BlobBridge(ctx) { msg -> dlHint = msg },
+                                BlobBridge(ctx, { msg -> dlHint = msg }) { f, m ->
+                                    DownloadHub.addLocalFile(ctx, f, m)
+                                },
                                 "AndroidBridge"
                             )
                             webChromeClient = object : WebChromeClient() {
+                                // 网页点「浏览 / 上传」时弹系统文件选择器；不实现这个回调，点了就完全没反应
+                                override fun onShowFileChooser(
+                                    webView: WebView?,
+                                    cb: ValueCallback<Array<Uri>>?,
+                                    params: FileChooserParams?
+                                ): Boolean {
+                                    fileCb?.onReceiveValue(null)
+                                    fileCb = cb
+                                    return try {
+                                        val intent = params?.createIntent()
+                                            ?: Intent(Intent.ACTION_GET_CONTENT).apply {
+                                                type = "*/*"
+                                                addCategory(Intent.CATEGORY_OPENABLE)
+                                            }
+                                        pickLauncher.launch(intent)
+                                        true
+                                    } catch (_: Throwable) {
+                                        fileCb = null
+                                        false
+                                    }
+                                }
+
                                 override fun onProgressChanged(v: WebView?, newProgress: Int) {
                                     progress = newProgress
                                 }
