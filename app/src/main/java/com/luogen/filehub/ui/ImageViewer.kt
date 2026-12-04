@@ -558,9 +558,11 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             val mine = try { com.luogen.filehub.data.CryptIndex.find(q) } catch (_: Throwable) { emptyList() }
             // 文件夹不在 MediaStore 里，单独从目录索引里捞
             val dirs = try { com.luogen.filehub.data.DirIndex.find(null, q) } catch (_: Throwable) { emptyList() }
-            (media + extraScan + mine + dirs).distinctBy { it.path }.map { it2 ->
+            // 已经不存在的条目直接丢掉：删进回收站/在别处删掉后，搜索结果不能还留着它
+            (media + extraScan + mine + dirs).distinctBy { it.path }.mapNotNull { it2 ->
                 val f = java.io.File(it2.path)
-                if (f.exists()) it2.copy(size = f.length(), modified = f.lastModified()) else it2
+                if (!f.exists()) null
+                else it2.copy(size = if (f.isDirectory) 0L else f.length(), modified = f.lastModified())
             }
         }
         results = r
