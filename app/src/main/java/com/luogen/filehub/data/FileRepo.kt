@@ -192,9 +192,12 @@ class FileRepo(private val ctx: Context) {
         val local = try { LocalScan.docs() } catch (_: Throwable) { emptyList() }
         val localByPath = local.associateBy { it.path }
         val seen = HashSet<String>(media.size + local.size)
+        // 媒体库会把「已经删掉的文件」多留一阵子（幽灵条目）：这里按磁盘真实存在性清一遍，
+        // 否则删完文档列表里还挂着、再点删除就提示“文件已不存在”
         val merged = withExtless(
             (media + local).filter { seen.add(it.path) }
-                .map { it2 -> localByPath[it2.path] ?: it2 },
+                .map { it2 -> localByPath[it2.path] ?: it2 }
+                .filter { it2 -> it2.isDir || try { File(it2.path).isFile } catch (_: Throwable) { false } },
             Cat.DOC
         )
         // 媒体库偶尔把 DATE_MODIFIED 记成 0，按时间排序时会沉底、被误认为最旧：用磁盘真实时间补上

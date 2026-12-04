@@ -1271,6 +1271,8 @@ object TypeDetect {
         CodeLang.labelOf(e)?.let { return it }
         TypeDetectWide.labelOf(e)?.let { return it }
         TypeDetectExtra.labelOf(e)?.let { return it }
+        // 兜底字典：前面所有专门模块都不认识的后缀，这里给一个准确的中文名字（几百种）
+        ExtNames.labelOf(e)?.let { return it }
         val known = when {
             e == "apk" || e == "xapk" -> "APK 安装包"
             e == "apks" -> "APKS 安装包"
