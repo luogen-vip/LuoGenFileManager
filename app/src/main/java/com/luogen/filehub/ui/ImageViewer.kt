@@ -101,11 +101,8 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
      * 表现就是「第一次点返回没反应，要再点一次才退出」。视频/文档是整页推进的，没有这个问题。
      */
     BackHandler(enabled = true) {
-        when {
-            selectMode -> selectMode = false
-            zoomed -> zoomed = false
-            else -> nav.pop()
-        }
+        // 不管有没有放大，返回就是退出预览；放大状态不该多吃一次返回键
+        if (selectMode) selectMode = false else nav.pop()
     }
 
     LaunchedEffect(pagerState.currentPage) {
@@ -437,19 +434,19 @@ private fun ImagePage(
         if (scale <= 1.01f) return
         var vx = v.x
         var vy = v.y
-        if (kotlin.math.abs(vx) < 240f && kotlin.math.abs(vy) < 240f) return
+        if (kotlin.math.abs(vx) < 120f && kotlin.math.abs(vy) < 120f) return
         flingJob?.cancel()
         flingJob = pagerScope.launch {
             var last = 0L
-            while (kotlin.math.abs(vx) > 40f || kotlin.math.abs(vy) > 40f) {
+            while (kotlin.math.abs(vx) > 25f || kotlin.math.abs(vy) > 25f) {
                 val dt = withFrameNanos { now ->
                     val d = if (last == 0L) 0.016f else ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.04f)
                     last = now
                     d
                 }
                 offset = clamped(Offset(offset.x + vx * dt, offset.y + vy * dt), scale)
-                // 摩擦：越滑越慢，松手后大概再走一小段就停
-                val f = kotlin.math.exp(-5.5f * dt)
+                // 摩擦：越滑越慢，松手后还会顺着惯性再走一段
+                val f = kotlin.math.exp(-3.6f * dt)
                 vx *= f
                 vy *= f
             }
@@ -487,8 +484,8 @@ private fun ImagePage(
                         if (pressed >= 2) multi = true
                         if (multi || scale > 1.01f) {
                             val zoom = event.calculateZoom()
-                            // 1.15 倍跟手：放大后一次滑动能挪得更远，不然总感觉一格一格挪
-                            val pan = event.calculatePan() * 1.15f
+                            // 1.5 倍跟手：放大后一次滑动能挪得更远，不然总感觉一格一格挪
+                            val pan = event.calculatePan() * 1.5f
                             val ns = (scale * zoom).coerceIn(1f, 5f)
                             val mx = (size.width * (ns - 1f) / 2f).coerceAtLeast(0f)
                             val my = (size.height * (ns - 1f) / 2f).coerceAtLeast(0f)
