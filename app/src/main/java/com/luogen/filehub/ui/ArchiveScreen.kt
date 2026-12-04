@@ -102,12 +102,21 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
         onDispose { try { AppState.setArchiveFilter(path, "") } catch (_: Throwable) {} }
     }
     LaunchedEffect(path) { focusMgr.clearFocus(force = true) }
+    // 退一层：先掐掉结尾的斜杠再取上一段，否则 "a/b/" 只会变成 "a/b"（看着还是同一层），
+    // 用户就得点两下——这就是「上一级点一下没反应、要再点一下」的根因。
+    fun parentOf(cur: String): String {
+        val t = cur.trimEnd('/')
+        if (t.isEmpty()) return ""
+        val parent = t.substringBeforeLast('/', "")
+        return if (parent.isEmpty()) "" else "$parent/"
+    }
+
     fun upOneLevel(): Boolean {
         // 读 AppState 而不是闭包里的旧值：页面被重建过也退得对
-        val cur = AppState.archivePrefix(path).let { if (it.isNotEmpty() && !it.endsWith("/")) "$it/" else it }
+        val cur = AppState.archivePrefix(path)
         return when {
             filter.isNotBlank() -> { clearFilter(); true }
-            cur.isNotEmpty() -> { prefix = cur.substringBeforeLast('/', ""); true }
+            cur.isNotEmpty() -> { prefix = parentOf(cur); true }
             else -> false
         }
     }
@@ -521,7 +530,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                                 Modifier.fillMaxWidth()
                                     .clickable {
                                         focusMgr.clearFocus(force = true)
-                                        prefix = prefix.substringBeforeLast('/', "")
+                                        prefix = parentOf(prefix)
                                     }
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
