@@ -110,6 +110,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
     var structure by remember(path) { mutableStateOf(0) }
     var menuOpen by remember { mutableStateOf(false) }
     var askClear by remember { mutableStateOf(false) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val listState = rememberLazyListState()
     // 清空全文后自动把光标放到第一行并弹出键盘，不用手动点
     val focusTop = remember { FocusRequester() }
@@ -257,6 +258,22 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                                 Icon(Icons.Filled.MoreVert, null, tint = TextDim)
                             }
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("复制全文", fontSize = 13.sp) },
+                                    onClick = {
+                                        menuOpen = false
+                                        scope.launch {
+                                            // 拼全文放到后台线程，几 MB 也不会卡住界面
+                                            val all = withContext(Dispatchers.IO) { blocks.joinToString("") }
+                                            if (all.isEmpty()) {
+                                                toast = "没有可复制的内容"
+                                            } else {
+                                                clipboard.setText(androidx.compose.ui.text.AnnotatedString(all))
+                                                toast = "已复制全文（${all.length} 字符）"
+                                            }
+                                        }
+                                    }
+                                )
                                 DropdownMenuItem(
                                     text = { Text("清空全文", fontSize = 13.sp) },
                                     onClick = { menuOpen = false; askClear = true }
