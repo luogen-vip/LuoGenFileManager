@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
@@ -43,11 +44,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.BrowseHistory
 import com.luogen.filehub.data.DownloadHub
 import com.luogen.filehub.data.SearchIntent
 import com.luogen.filehub.data.FileOps
@@ -152,6 +155,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     // 网页里「上传/选择文件」：把系统选择器接上，选完把结果交回网页（真实上传）
     var fileCb by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var showDownloads by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }
     // 网页渲染进程崩过一次就 +1，用 key() 整块重建，不让整个 APP 跟着一起死
     var renderTick by remember { mutableIntStateOf(0) }
     // 顶部的地址/搜索框：不用退回文件列表也能接着搜、接着开新网址
@@ -207,6 +211,15 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     }
     if (engineDlg) EngineSettingsDialog { engineDlg = false }
     if (showDownloads) DownloadPanelDialog { showDownloads = false }
+    if (showHistory) HistoryPanelDialog(
+        onDismiss = { showHistory = false },
+        onOpen = { u ->
+            showHistory = false
+            addrEditing = false
+            addr = u
+            try { webRef?.loadUrl(u) } catch (_: Throwable) {}
+        }
+    )
 
     LaunchedEffect(dlHint) {
         val t = dlHint ?: return@LaunchedEffect
@@ -219,7 +232,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         topBar = {
             Column(Modifier.background(SurfaceDark)) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 1.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { nav.pop() }) {
@@ -284,24 +297,35 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     }
                 }
                 Row(
-                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 6.dp),
+                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 3.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         Modifier.weight(1f)
                             .background(SurfaceDark2, RoundedCornerShape(50))
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(start = 14.dp, end = 4.dp, top = 7.dp, bottom = 7.dp)
                     ) {
                         if (addr.isEmpty()) {
                             Text("输入网址，或输入要搜的内容", fontSize = 12.5.sp, color = TextDim, maxLines = 1)
                         }
-                        BasicTextField(
-                            value = addr,
-                            onValueChange = { addr = it; addrEditing = true; addrErr = null },
-                            singleLine = true,
-                            textStyle = TextStyle(fontSize = 12.5.sp, color = TextMain),
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            BasicTextField(
+                                value = addr,
+                                onValueChange = { addr = it; addrEditing = true; addrErr = null },
+                                singleLine = true,
+                                textStyle = TextStyle(fontSize = 12.5.sp, color = TextMain),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                Icons.Filled.History, "浏览历史",
+                                tint = TextDim,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { showHistory = true }
+                                    .padding(4.dp)
+                            )
+                        }
                     }
                     Text(
                         "前往",
@@ -401,6 +425,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 override fun onPageStarted(v: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(v, url, favicon)
                                     if (!addrEditing && !url.isNullOrBlank()) addr = url
+                                    if (!url.isNullOrBlank()) {
+                                        try { BrowseHistory.record(ctx, url) } catch (_: Throwable) {}
+                                    }
                                 }
 
                                 // 证书有问题的站（小站、过期证书很常见）：按你的要求继续打开，但不假装安全
@@ -574,7 +601,10 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 }
 
                                 override fun onReceivedTitle(v: WebView?, t: String?) {
-                                    if (!t.isNullOrBlank()) title = t
+                                    if (!t.isNullOrBlank()) {
+                                        title = t
+                                        try { BrowseHistory.updateTitle(ctx, v?.url, t) } catch (_: Throwable) {}
+                                    }
                                 }
 
                                 // target=_blank / window.open：不让它静默失联，拦下来在当前页打开
