@@ -187,6 +187,8 @@ object TypeDetect {
     fun catOf(fileName: String, mime: String = "", isDir: Boolean = false): Cat {
         if (isDir) return Cat.FILE
         val e = extOf(fileName)
+        // 没有后缀但一看名字就知道：Makefile / CMakeLists.txt / Dockerfile / debian/control …
+        if (e.isEmpty() && CodeLangMore.isSourceName(fileName)) return Cat.DOC
         return when {
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
             e == "apk" || e == "xapk" || e == "apks" || mime == "application/vnd.android.package-archive" -> Cat.APP
@@ -197,7 +199,8 @@ object TypeDetect {
             e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || mime.startsWith("audio/") -> Cat.AUDIO
             e in ARCHIVE_EXT || e in TypeDetectExtra.ARCHIVE_EXT || e in TypeDetectWide.ARCHIVE_EXT || e.matches(Regex("(\\d{3}|r\\d{2}|z\\d{2})")) ||
                 mime.contains("zip") || mime.contains("compressed") || mime.contains("x-7z") -> Cat.ARCHIVE
-            e in DOC_EXT || e in TypeDetectExtra.DOC_EXT || e in TypeDetectWide.DOC_EXT || e in TypeDetectExtra.TEXT_EXT || e in TypeDetectWide.TEXT_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
+            e in DOC_EXT || e in TypeDetectExtra.DOC_EXT || e in TypeDetectWide.DOC_EXT || e in TypeDetectExtra.TEXT_EXT || e in TypeDetectWide.TEXT_EXT ||
+                e in CodeLangMore.EXT || mime.startsWith("text/") || mime.contains("pdf") ||
                 mime.contains("word") || mime.contains("sheet") || mime.contains("presentation") ||
                 mime.contains("officedocument") -> Cat.DOC
             else -> Cat.FILE
@@ -1242,6 +1245,7 @@ object TypeDetect {
         all.addAll(TypeDetectWide.ARCHIVE_EXT); all.addAll(TypeDetectWide.TEXT_EXT)
         all.addAll(TypeDetectWide.LABELS.keys)
         all.addAll(CodeLang.EXT)
+        all.addAll(CodeLangMore.EXT)
         return all.size
     }
 
@@ -1261,6 +1265,7 @@ object TypeDetect {
         more5Label(e)?.let { return it }
         more6Label(e)?.let { return it }
         more7Label(e)?.let { return it }
+        CodeLangMore.labelOf(e)?.let { return it }
         CodeLang.labelOf(e)?.let { return it }
         TypeDetectWide.labelOf(e)?.let { return it }
         TypeDetectExtra.labelOf(e)?.let { return it }
