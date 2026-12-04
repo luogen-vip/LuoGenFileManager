@@ -16,7 +16,7 @@ import java.io.File
  * 3. 索引过期时后台线程悄悄重建（旧索引继续用），搜索不会卡住。
  */
 object DirIndex {
-    private const val TTL = 8_000L
+    private const val TTL = 1000L * 60 * 3          // 全量重建最多 3 分钟一次（以前 8 秒就重建一次，白烧 CPU）
     private const val DISK_TTL = 1000L * 60 * 30      // 落盘索引最长用 30 分钟
     private const val MAX_DIRS = 30_000
     private const val MAX_DEPTH = 7
@@ -27,6 +27,8 @@ object DirIndex {
     private var cache: List<FileItem> = emptyList()
     private var loading = false
     private var diskTried = false
+    private var lastProbe = 0L
+    private val probeLock = Any()
 
     private fun fresh(): Boolean = cache.isNotEmpty() && System.currentTimeMillis() - at < TTL
 
@@ -70,6 +72,8 @@ object DirIndex {
         val k = key.trim()
         if (k.isEmpty()) return emptyList()
         if (appCtx == null && ctx != null) init(ctx)
+        // 先探一下浅层目录：别的 App 刚建的文件夹几秒内就能搜到，开销只有几百次 stat
+        probeAsync(null)
         // 第一次真的没有索引：同步建一次（之后就都是内存过滤）
         if (cache.isEmpty()) {
             try {
@@ -91,6 +95,65 @@ object DirIndex {
             }
         }
         return out
+    }
+
+    /**
+     * 浅层探活：只走根目录往下 3 层，把“别的 App 刚建的文件夹”并进来，
+     * 顺便把已经被外面删掉的浅层目录剔掉。
+     * 不阻塞搜索（后台线程），4 秒内不重复做。
+     */
+    fun probeAsync(ctx: Context?) {
+        val c = appCtx ?: ctx?.applicationContext ?: return
+        if (appCtx == null) appCtx = c
+        if (cache.isEmpty()) return
+        val now = System.currentTimeMillis()
+        synchronized(probeLock) {
+            if (now - lastProbe < 4_000L) return
+            lastProbe = now
+        }
+        Thread {
+            try {
+                val root = try { Environment.getExternalStorageDirectory() } catch (_: Throwable) { null }
+                    ?: return@Thread
+                val rootPath = root.absolutePath
+                val known = HashSet<String>(cache.size * 2)
+                for (d in cache) known.add(d.path)
+                val visited = HashSet<String>(256)
+                val added = ArrayList<FileItem>(32)
+                val deadline = System.currentTimeMillis() + 900L
+                var seen = 0
+                fun walk(dir: File, depth: Int) {
+                    if (depth > 3 || seen > 2000 || System.currentTimeMillis() > deadline) return
+                    val kids = try { dir.listFiles() } catch (_: Throwable) { null } ?: return
+                    for (f in kids) {
+                        if (++seen > 2000 || System.currentTimeMillis() > deadline) return
+                        if (!f.isDirectory) continue
+                        val nm = f.name
+                        if (nm.startsWith(".")) continue
+                        if (nm == "Android") continue
+                        val p = f.absolutePath
+                        visited.add(p)
+                        if (p !in known) {
+                            known.add(p)
+                            added.add(FileItem(path = p, name = nm, size = 0L, modified = f.lastModified(), isDir = true))
+                        }
+                        walk(f, depth + 1)
+                    }
+                }
+                try { if (root.isDirectory) walk(root, 1) } catch (_: Throwable) {}
+                if (visited.isEmpty()) return@Thread
+                val kept = ArrayList<FileItem>(cache.size + added.size)
+                for (d in cache) {
+                    val rel = d.path.removePrefix(rootPath)
+                    val depth = rel.count { it == '/' }
+                    if (depth > 3 || d.path in visited) kept.add(d)
+                }
+                if (added.isEmpty() && kept.size == cache.size) return@Thread
+                cache = kept + added
+                save()
+            } catch (_: Throwable) {
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     fun all(): List<FileItem> {

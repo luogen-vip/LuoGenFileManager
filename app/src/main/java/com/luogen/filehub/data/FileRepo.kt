@@ -140,7 +140,8 @@ class FileRepo(private val ctx: Context) {
         val bases = listOf(
             File(root, "Download"), File(root, "Documents"), File(root, "DCIM"),
             File(root, "Pictures"), File(root, "Movies"), File(root, "Music"),
-            File(root, "Android/media"), File(root, "Telegram"), File(root, "tencent")
+            File(root, "Android/media"), File(root, "Telegram"), File(root, "tencent"),
+            root   // 根目录也扫一层：别的 App 刚在根目录建的东西也能搜到
         )
         val out = ArrayList<FileItem>()
         val deadline = System.currentTimeMillis() + 700   // 兜底扫描最多花 0.7 秒，不为搜索把整个存储翻一遍
@@ -150,7 +151,8 @@ class FileRepo(private val ctx: Context) {
             for (f in list) {
                 if (out.size >= limit || System.currentTimeMillis() > deadline) return
                 if (f.name.contains(key, true)) out.add(FileItem(path = f.absolutePath, name = f.name, size = f.length(), modified = f.lastModified(), isDir = f.isDirectory))
-                if (f.isDirectory && depth < 4 && !f.name.startsWith(".")) walk(f, depth + 1)
+                val isRoot = f.parentFile?.absolutePath == root.absolutePath
+                if (f.isDirectory && depth < 4 && !f.name.startsWith(".") && !(isRoot && f.name == "Android")) walk(f, depth + 1)
             }
         }
         bases.forEach { if (it.exists()) walk(it, 1) }
