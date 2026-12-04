@@ -175,6 +175,17 @@
                 <data android:scheme="file" />
                 <data android:mimeType="application/vnd.android.package-archive" />
             </intent-filter>
+            <!-- 兜底：任何类型的外部文件都允许「用我们打开」。
+                 应用商店/浏览器下载完常给 application/octet-stream 或不给类型，
+                 只按具体 mime 声明的话，这种时候清单里就没有我们 -->
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+
             <!-- 也做「浏览器」：别的应用分享链接/用其他应用打开网址时，清单里能看到我们并直接打开 -->
             <intent-filter android:label="@string/app_name">
                 <action android:name="android.intent.action.VIEW" />
@@ -199,6 +210,12 @@
                 <data android:mimeType="application/vnd.rar" />
                 <data android:mimeType="application/x-7z-compressed" />
                 <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+            <!-- 分享任何类型（含未知类型）：也让我们出现在分享面板里 -->
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
             </intent-filter>
             <!-- 分享纯文本（大多是网址）：选我们直接用内置浏览器打开这个网址 -->
             <intent-filter android:label="@string/app_name">
