@@ -83,7 +83,8 @@ object TrashStore {
         val list = list(ctx).toMutableList()
         val id = "t_" + System.currentTimeMillis() + "_" + (Math.random() * 1000).toInt() + (if (src.isDirectory) ".dir" else ".bin")
         val target = File(dir(ctx), id)
-        val size = if (src.isDirectory) 0L else src.length()
+        val wasDir = src.isDirectory
+        val size = if (wasDir) 0L else src.length()
         var copyErr = ""
         val moved = try {
             when {
@@ -114,14 +115,14 @@ object TrashStore {
             try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
             return "移不进去：源文件还在（系统拒绝删除，可能没有权限）"
         }
-        if (!target.exists() || (!src.isDirectory && target.length() != size)) {
+        if (!target.exists() || (!wasDir && target.length() != size)) {
             try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
             return "移不进去：复制结果不完整（可能存储空间不足）"
         }
         list.add(
             Entry(
                 id = id, name = src.name, origPath = src.absolutePath,
-                size = size, time = System.currentTimeMillis(), isDir = src.isDirectory
+                size = size, time = System.currentTimeMillis(), isDir = wasDir
             )
         )
         save(ctx, list)

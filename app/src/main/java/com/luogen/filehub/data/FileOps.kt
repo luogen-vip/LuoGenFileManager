@@ -228,6 +228,19 @@ object FileOps {
     /** 部分存储格式（SD 卡 FAT/exFAT）不认这些，内置存储一般没问题：只提醒，不拦 */
     private val SOFT_BAD = charArrayOf(':', '*', '?', '"', '<', '>', '|', '\\')
 
+    /** 是不是安卓的“外部存储”（/storage/emulated/0 那一套）：这里的名字要兼容 FAT，符号会被底层拒绝 */
+    fun onExternalStorage(dir: File): Boolean {
+        val p = dir.absolutePath
+        return p.startsWith("/storage/") || p.startsWith("/sdcard") ||
+            p.startsWith("/mnt/media_rw/") || p == "/sdcard"
+    }
+
+    /** 路径里某一段带 FAT 不接受的符号（典型是冒号）：这种目录能建出来，但里面写文件必 EPERM */
+    fun pathHasBadChars(path: String): String? {
+        val bad = SOFT_BAD.filter { path.contains(it) }
+        return if (bad.isEmpty()) null else bad.joinToString(" ")
+    }
+
     /** 硬性不能用的名字；能用返回 null */
     fun nameProblem(dir: File, name: String, isFolder: Boolean): String? {
         val clean = name.trim()
@@ -236,6 +249,13 @@ object FileOps {
         if (clean.any { it.code < 32 }) return "名字里不能有换行、制表符这类控制字符"
         if (clean == "." || clean == "..") return "这个名字系统要自己用，换一个吧"
         if (clean.length > 200) return "名字太长了，尽量控制在 200 个字以内"
+        // 外部存储（手机存储/SD 卡）底层按 FAT 规则校验：冒号这类符号能建出文件夹，但里面的文件写不进去（EPERM）
+        if (onExternalStorage(dir)) {
+            val soft = SOFT_BAD.filter { clean.contains(it) }
+            if (soft.isNotEmpty()) {
+                return "安卓外部存储不允许文件名里有 ${soft.joinToString(" ")}：这种文件夹能建出来，但里面再放文件就会报 EPERM 写不进去。把它们换成中文符号（比如 ：）或直接去掉再试"
+            }
+        }
         val f = File(dir, clean)
         if (f.exists()) {
             return when {
@@ -280,9 +300,12 @@ object FileOps {
 
     /** 创建失败的真正原因：名字带符号被存储格式拒绝 / 目录没写权限 */
     private fun createFailReason(dir: File, clean: String, t: Throwable? = null): String {
+        pathHasBadChars(dir.absolutePath)?.let { bad ->
+            return "所在文件夹的名字里有 $bad —— 安卓外部存储不允许这类符号，所以这个文件夹里写不进任何东西。把文件夹改名（把 $bad 换成中文符号，比如 ：）再试"
+        }
         val soft = SOFT_BAD.filter { clean.contains(it) }
         if (soft.isNotEmpty()) {
-            return "这个名字里的 ${soft.joinToString(" ")} 不被当前存储位置接受（多半是 FAT 格式的 SD 卡/U盘），换个名字或换到手机内置存储再试"
+            return "这个名字里的 ${soft.joinToString(" ")} 不被当前存储位置接受（文件夹能建出来，但里面的文件会写不进去），换成中文符号或去掉再试"
         }
         if (!dir.canWrite()) {
             return "这个目录没有写入权限（请确认已授予「所有文件访问权限」）"
