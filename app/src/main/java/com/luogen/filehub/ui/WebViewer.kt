@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Refresh
@@ -164,6 +165,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var showDownloads by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var showUa by remember { mutableStateOf(false) }
+    var showMore by remember { mutableStateOf(false) }
     // 网页渲染进程崩过一次就 +1，用 key() 整块重建，不让整个 APP 跟着一起死
     var renderTick by remember { mutableIntStateOf(0) }
     // 顶部的地址/搜索框：不用退回文件列表也能接着搜、接着开新网址
@@ -305,19 +307,6 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     IconButton(onClick = { showDownloads = true }) {
                         Icon(Icons.Filled.Download, "下载记录", tint = TextMain)
                     }
-                    IconButton(onClick = { engineDlg = true }) {
-                        Icon(Icons.Filled.Settings, "默认搜索", tint = TextMain)
-                    }
-                    if (!isUrl) IconButton(onClick = {
-                        // 源码用语法高亮看，比纯文本舒服
-                        if (com.luogen.filehub.data.CodeLang.of(com.luogen.filehub.model.extOf(path)) != null) {
-                            nav.push(Screen.CodeView(path))
-                        } else {
-                            nav.push(Screen.TextView(path))
-                        }
-                    }) {
-                        Icon(Icons.Filled.Code, "源码", tint = BrandBlue)
-                    }
                     IconButton(onClick = {
                         // 用当前地址重新请求，比 reload() 稳：大页面 / 视频页 reload 容易把渲染进程搞崩
                         val w = webRef
@@ -334,44 +323,59 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     }) {
                         Icon(Icons.Filled.Refresh, "刷新", tint = TextMain)
                     }
-                    IconButton(onClick = {
-                        val url = webRef?.url ?: startUrl
-                        if (isUrl || (url != null && url.startsWith("http"))) {
-                            // 网址页：把链接交给系统浏览器（自己不处理 http，所以一定列得出来）
-                            try {
-                                val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                val chooser = Intent.createChooser(view, "用其他应用打开")
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                ctx.startActivity(chooser)
-                            } catch (t: Throwable) {
-                                toast = "没能唤起浏览器：${t.message ?: "系统没有可用的浏览器"}"
-                            }
-                        } else {
-                            val ok = try {
-                                FileOps.openWithOther(ctx, path, "text/html")
-                            } catch (_: Throwable) { false }
-                            toast = if (ok) null else "没有找到能打开这个文件的应用"
+                    // 其余动作收进「更多」，把位置让给标题：网址页一眼能看清自己在哪个站
+                    Box {
+                        IconButton(onClick = { showMore = true }) {
+                            Icon(Icons.Filled.MoreVert, "更多", tint = TextMain)
                         }
-                    }) {
-                        Icon(Icons.Filled.OpenInBrowser, "浏览器", tint = TextMain)
-                    }
-                    IconButton(onClick = {
-                        val u = webRef?.url ?: if (isUrl) startUrl else ""
-                        if (u.isNullOrBlank()) {
-                            toast = "现在还没有可复制的链接"
-                        } else {
-                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("链接", u))
-                            toast = "链接已复制"
+                        DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
+                            DropdownMenuItem(text = { Text("默认搜索") }, onClick = {
+                                showMore = false; engineDlg = true
+                            })
+                            DropdownMenuItem(text = { Text("用其他应用打开") }, onClick = {
+                                showMore = false
+                                val url = webRef?.url ?: startUrl
+                                if (isUrl || (url != null && url.startsWith("http"))) {
+                                    try {
+                                        val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        val chooser = Intent.createChooser(view, "用其他应用打开")
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        ctx.startActivity(chooser)
+                                    } catch (t: Throwable) {
+                                        toast = "没能唤起浏览器：${t.message ?: "系统没有可用的浏览器"}"
+                                    }
+                                } else {
+                                    val ok = try {
+                                        FileOps.openWithOther(ctx, path, "text/html")
+                                    } catch (_: Throwable) { false }
+                                    toast = if (ok) null else "没有找到能打开这个文件的应用"
+                                }
+                            })
+                            DropdownMenuItem(text = { Text("复制链接") }, onClick = {
+                                showMore = false
+                                val u = webRef?.url ?: if (isUrl) startUrl else ""
+                                if (u.isNullOrBlank()) {
+                                    toast = "现在还没有可复制的链接"
+                                } else {
+                                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("链接", u))
+                                    toast = "链接已复制"
+                                }
+                            })
+                            if (!isUrl) DropdownMenuItem(text = { Text("看网页源码") }, onClick = {
+                                showMore = false
+                                if (com.luogen.filehub.data.CodeLang.of(com.luogen.filehub.model.extOf(path)) != null) {
+                                    nav.push(Screen.CodeView(path))
+                                } else {
+                                    nav.push(Screen.TextView(path))
+                                }
+                            })
+                            if (!isUrl) DropdownMenuItem(text = { Text("分享这个文件") }, onClick = {
+                                showMore = false
+                                FileOps.share(ctx, listOf(FileItem(path = path, name = file.name, mime = "text/html")))
+                            })
                         }
-                    }) {
-                        Icon(Icons.Filled.ContentCopy, "复制链接", tint = TextMain)
-                    }
-                    if (!isUrl) IconButton(onClick = {
-                        FileOps.share(ctx, listOf(FileItem(path = path, name = file.name, mime = "text/html")))
-                    }) {
-                        Icon(Icons.Filled.Share, "分享", tint = TextMain)
                     }
                 }
                 Row(
@@ -553,6 +557,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
 
                                 override fun onPageFinished(v: WebView?, url: String?) {
                                     super.onPageFinished(v, url)
+                                    val pgTitle = v?.title
+                                    if (!pgTitle.isNullOrBlank()) title = pgTitle
                                     if (!addrEditing && !url.isNullOrBlank()) addr = url
                                     // 网页的 navigator.clipboard 在 WebView 里会被系统直接拒（就是你看到的那句“请开启剪贴板权限”）。
                                     // 装一个转发：网页以为复制成功了，实际写进系统剪贴板。
