@@ -607,9 +607,10 @@ fun BrowseScreen(
                         Spacer(Modifier.height(6.dp))
                         Text("文本类文件创建后可直接编辑；其他类型会创建空文件", fontSize = 11.sp, color = TextDim)
                     }
-                    if (newName.isNotBlank() && File(current, newName.trim()).exists()) {
+                    val problem = if (newName.isBlank()) null else FileOps.nameProblem(current, newName, isFolder)
+                    if (problem != null) {
                         Spacer(Modifier.height(6.dp))
-                        Text("同名文件已存在，换个名字吧", fontSize = 11.sp, color = DangerRed)
+                        Text(problem, fontSize = 11.sp, color = DangerRed)
                     }
                 }
             },
@@ -617,15 +618,15 @@ fun BrowseScreen(
                 TextButton(
                     enabled = newName.isNotBlank(),
                     onClick = {
-                        val clean = newName.trim()
-                        val f = if (isFolder) FileOps.createFolder(current, clean) else FileOps.createFile(current, clean)
+                        val (f, why) = if (isFolder) FileOps.createFolderEx(current, newName)
+                        else FileOps.createFileEx(current, newName)
                         if (f != null) {
                             showNewFolder = false; showNewFile = false; newName = ""
-                            toast = "已创建 ${f.name}"
+                            toast = if (isFolder) "已创建文件夹 ${f.name}" else "已创建文件 ${f.name}"
                             AppState.markDataChanged()
                             if (!isFolder && com.luogen.filehub.data.TypeDetect.catOf(f.name) == Cat.DOC) nav.push(Screen.TextView(f.absolutePath))
                         } else {
-                            toast = if (File(current, clean).exists()) "创建失败：同名文件已存在" else "创建失败：没有写入权限（请确认已授予「所有文件访问权限」）"
+                            toast = "创建失败：${why ?: "未知原因"}"
                         }
                     }
                 ) { Text("创建") }

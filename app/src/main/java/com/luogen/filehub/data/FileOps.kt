@@ -223,6 +223,55 @@ object FileOps {
         return null
     }
 
+    /** 名字里的非法字符：Android（Linux/FAT）都不认，写进去必失败 */
+    private val BAD_CHARS = charArrayOf('/', '\\', ':', '*', '?', '"', '<', '>', '|')
+
+    /** 名字能不能用；能用返回 null，不能用返回具体原因（给用户看的大白话） */
+    fun nameProblem(dir: File, name: String, isFolder: Boolean): String? {
+        val clean = name.trim()
+        if (clean.isEmpty()) return "名字不能为空"
+        val bad = BAD_CHARS.filter { clean.contains(it) }
+        if (bad.isNotEmpty()) {
+            return "名字里不能有 ${bad.joinToString(" ")} 这些符号（系统不允许），换个名字吧"
+        }
+        if (clean.any { it.code < 32 }) return "名字里不能有换行、制表符这类控制字符"
+        if (clean == "." || clean == "..") return "这个名字系统要自己用，换一个吧"
+        if (clean.endsWith(".")) return "名字不能以点结尾，系统会把它当空名字"
+        if (clean.length > 200) return "名字太长了，尽量控制在 200 个字以内"
+        val f = File(dir, clean)
+        if (f.exists()) {
+            return when {
+                f.isDirectory && !isFolder -> "这个位置已经有同名文件夹「$clean」，文件和文件夹不能同名，换个名字吧"
+                !f.isDirectory && isFolder -> "这个位置已经有同名文件「$clean」，文件和文件夹不能同名，换个名字吧"
+                isFolder -> "同名文件夹已存在，换个名字吧"
+                else -> "同名文件已存在，换个名字吧"
+            }
+        }
+        return null
+    }
+
+    /** 建文件夹；失败时给具体原因（名字不合法 / 同名 / 没权限），不再一律说没权限 */
+    fun createFolderEx(dir: File, name: String): Pair<File?, String?> {
+        nameProblem(dir, name, true)?.let { return null to it }
+        val clean = name.trim()
+        val f = File(dir, clean)
+        val ok = try { dir.mkdirs(); f.mkdirs() || f.isDirectory } catch (_: Throwable) { false }
+        return if (ok) f to null else null to "系统拒绝了创建请求，可能是这个目录没有写入权限（请确认已授予「所有文件访问权限」）"
+    }
+
+    fun createFileEx(dir: File, name: String, content: String = ""): Pair<File?, String?> {
+        nameProblem(dir, name, false)?.let { return null to it }
+        val clean = name.trim()
+        val f = File(dir, clean)
+        return try {
+            dir.mkdirs()
+            f.writeText(content)
+            f to null
+        } catch (t: Throwable) {
+            null to "写入失败：${t.message ?: "这个目录没有写入权限"}（请确认已授予「所有文件访问权限」）"
+        }
+    }
+
     fun createFolder(dir: File, name: String): File? {
         val clean = name.trim()
         if (clean.isEmpty()) return null

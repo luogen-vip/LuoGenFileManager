@@ -46,6 +46,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
@@ -211,6 +213,24 @@ private fun queryOpenTargets(ctx: Context, url: String): List<OpenTarget> {
     return out
 }
 
+/** 应用清单缓存：这个查询要遍历安装包，挺慢；几秒内重复点不该再等一次 */
+private object OpenTargetCache {
+    @Volatile var at = 0L
+    @Volatile var list: List<OpenTarget> = emptyList()
+}
+
+private fun cachedOpenTargets(ctx: Context, url: String): List<OpenTarget> {
+    val now = System.currentTimeMillis()
+    val cached = OpenTargetCache.list
+    if (cached.isNotEmpty() && now - OpenTargetCache.at < 5 * 60_000L) return cached
+    val fresh = queryOpenTargets(ctx, url)
+    if (fresh.isNotEmpty()) {
+        OpenTargetCache.list = fresh
+        OpenTargetCache.at = now
+    }
+    return fresh
+}
+
 @Composable
 fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     val isUrl = startUrl != null
@@ -230,6 +250,14 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var showUa by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
     var openTargets by remember { mutableStateOf<List<OpenTarget>?>(null) }
+    val pickScope = rememberCoroutineScope()
+    var pickLoading by remember { mutableStateOf(false) }
+    // 进页面就在后台先扫一遍，点的时候直接弹，不用等
+    LaunchedEffect(Unit) {
+        withContext(kotlinx.coroutines.Dispatchers.IO) {
+            try { cachedOpenTargets(ctx, "https://www.baidu.com") } catch (_: Throwable) {}
+        }
+    }
     var openUrlForPick by remember { mutableStateOf("") }
     // 网页渲染进程崩过一次就 +1，用 key() 整块重建，不让整个 APP 跟着一起死
     var renderTick by remember { mutableIntStateOf(0) }
@@ -444,13 +472,28 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 showMore = false
                                 val url = webRef?.url ?: startUrl
                                 if (isUrl || (url != null && url.startsWith("http"))) {
-                                    // 先列清单让用户挑，不直接跳默认浏览器
-                                    val list = queryOpenTargets(ctx, url ?: "")
-                                    if (list.isEmpty()) {
-                                        toast = "系统里没有能打开这个链接的应用"
+                                    // 先列清单让用户挑，不直接跳默认浏览器（有缓存就立刻弹）
+                                    val target = url ?: ""
+                                    val hit = OpenTargetCache.list
+                                    val fresh = hit.isNotEmpty() && System.currentTimeMillis() - OpenTargetCache.at < 5 * 60_000L
+                                    if (fresh) {
+                                        openUrlForPick = target
+                                        openTargets = hit
                                     } else {
-                                        openUrlForPick = url ?: ""
-                                        openTargets = list
+                                        pickLoading = true
+                                        toast = "正在查找能打开的应用…"
+                                        pickScope.launch {
+                                            val list = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                try { cachedOpenTargets(ctx, target) } catch (_: Throwable) { emptyList() }
+                                            }
+                                            pickLoading = false
+                                            if (list.isEmpty()) {
+                                                toast = "系统里没有能打开这个链接的应用"
+                                            } else {
+                                                openUrlForPick = target
+                                                openTargets = list
+                                            }
+                                        }
                                     }
                                 } else {
                                     val ok = try {

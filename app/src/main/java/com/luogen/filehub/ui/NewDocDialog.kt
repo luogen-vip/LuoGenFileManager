@@ -17,6 +17,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.FileOps
 import java.io.File
 
 /** 文档分类里能直接新建的常见文档格式 */
@@ -117,14 +118,12 @@ fun NewDocDialog(
             TextButton(onClick = {
                 val typed = name.trim()
                 val n = if (typed.isEmpty()) "新建文档.$ext" else fullName()
-                val f = File(dir, n)
-                when {
-                    f.exists() -> err = "同名文件已存在，换个名字吧"
-                    n.contains('/') -> err = "文件名里不能有 /"
-                    else -> {
-                        keyboard?.hide()
-                        onCreate(n, dir)
-                    }
+                val problem = FileOps.nameProblem(dir, n, false)
+                if (problem != null) {
+                    err = problem
+                } else {
+                    keyboard?.hide()
+                    onCreate(n, dir)
                 }
             }) { Text("创建") }
         },

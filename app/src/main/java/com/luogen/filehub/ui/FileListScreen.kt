@@ -999,10 +999,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             initialDir = docDir,
             onDismiss = { showNewDoc = false },
             onCreate = { fullName, targetDir ->
-                val f = FileOps.createFile(targetDir, fullName)
+                val (f, why) = FileOps.createFileEx(targetDir, fullName)
                 showNewDoc = false
                 if (f == null) {
-                    toast = "创建失败：没有写入权限（请确认已授予「所有文件访问权限」）"
+                    toast = "创建失败：${why ?: "未知原因"}"
                 } else {
                     // 通知系统媒体库，别的分类/搜索也能立刻看到这个新文件
                     try {
