@@ -2,6 +2,8 @@ package com.luogen.filehub.ui
 
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -10,6 +12,10 @@ import android.os.Message
 import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.SslErrorHandler
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebChromeClient
@@ -21,7 +27,10 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Code
@@ -34,11 +43,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luogen.filehub.data.DownloadHub
+import com.luogen.filehub.data.SearchIntent
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.model.FileItem
 import java.io.File
@@ -106,6 +117,16 @@ private class BlobBridge(
     }
 
     @JavascriptInterface
+    fun copyText(text: String) {
+        try {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("网页复制", text))
+            onDone("已复制到剪贴板")
+        } catch (_: Throwable) {
+        }
+    }
+
+    @JavascriptInterface
     fun fail(reason: String) {
         onDone("下载失败：$reason")
     }
@@ -131,6 +152,36 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     // 网页里「上传/选择文件」：把系统选择器接上，选完把结果交回网页（真实上传）
     var fileCb by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var showDownloads by remember { mutableStateOf(false) }
+    // 网页渲染进程崩过一次就 +1，用 key() 整块重建，不让整个 APP 跟着一起死
+    var renderTick by remember { mutableIntStateOf(0) }
+    // 顶部的地址/搜索框：不用退回文件列表也能接着搜、接着开新网址
+    var addr by remember { mutableStateOf(startUrl ?: "") }
+    var addrEditing by remember { mutableStateOf(false) }
+    var addrErr by remember { mutableStateOf<String?>(null) }
+
+    fun openFromBar() {
+        val q = addr.trim()
+        if (q.isEmpty()) return
+        val url = try {
+            when (val r = SearchIntent.parse(q)) {
+                is SearchIntent.Result.Url -> r.url
+                is SearchIntent.Result.Search -> r.url
+                null -> if (q.startsWith("http://", true) || q.startsWith("https://", true) ||
+                    q.startsWith("file://", true)
+                ) q else SearchIntent.buildUrl(SearchIntent.defaultEngine(), q)
+            }
+        } catch (_: Throwable) {
+            if (q.startsWith("http")) q else "https://$q"
+        }
+        addrEditing = false
+        addrErr = null
+        addr = url
+        webRef?.let { w ->
+            try { w.loadUrl(url) } catch (t: Throwable) {
+                addrErr = "打不开：${t.message ?: "地址有问题"}"
+            }
+        } ?: run { addrErr = "网页还没准备好，稍等一下再点" }
+    }
     val pickLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { res ->
@@ -200,7 +251,20 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     }) {
                         Icon(Icons.Filled.Code, "源码", tint = BrandBlue)
                     }
-                    IconButton(onClick = { webRef?.reload() }) {
+                    IconButton(onClick = {
+                        // 用当前地址重新请求，比 reload() 稳：大页面 / 视频页 reload 容易把渲染进程搞崩
+                        val w = webRef
+                        try {
+                            if (w != null) {
+                                val u = w.url
+                                if (!u.isNullOrBlank() && u.startsWith("http")) w.loadUrl(u) else w.reload()
+                            } else {
+                                renderTick++
+                            }
+                        } catch (_: Throwable) {
+                            renderTick++
+                        }
+                    }) {
                         Icon(Icons.Filled.Refresh, "刷新", tint = TextMain)
                     }
                     IconButton(onClick = {
@@ -219,6 +283,56 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                         Icon(Icons.Filled.Share, "分享", tint = TextMain)
                     }
                 }
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        Modifier.weight(1f)
+                            .background(SurfaceDark2, RoundedCornerShape(50))
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        if (addr.isEmpty()) {
+                            Text("输入网址，或输入要搜的内容", fontSize = 12.5.sp, color = TextDim, maxLines = 1)
+                        }
+                        BasicTextField(
+                            value = addr,
+                            onValueChange = { addr = it; addrEditing = true; addrErr = null },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 12.5.sp, color = TextMain),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    Text(
+                        "前往",
+                        fontSize = 13.sp,
+                        color = BrandBlue,
+                        modifier = Modifier
+                            .clickable { openFromBar() }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+                addrErr?.let { msg ->
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 14.dp, end = 10.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            msg, fontSize = 11.sp, color = DangerRed,
+                            modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "重新加载", fontSize = 11.5.sp, color = BrandBlue,
+                            modifier = Modifier.clickable {
+                                addrErr = null
+                                val cur = webRef?.url
+                                try {
+                                    if (!cur.isNullOrBlank()) webRef?.loadUrl(cur) else renderTick++
+                                } catch (_: Throwable) { renderTick++ }
+                            }.padding(6.dp)
+                        )
+                    }
+                }
                 if (progress in 1..99) {
                     LinearProgressIndicator(
                         progress = { progress / 100f },
@@ -235,6 +349,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     Text("这个网页文件已经不在了", color = TextDim)
                 }
             } else {
+                key(renderTick) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { c ->
@@ -256,6 +371,13 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 displayZoomControls = false
                                 cacheMode = WebSettings.LOAD_DEFAULT
                                 defaultTextEncodingName = "UTF-8"
+                                // 让网页里的视频/音乐能自己播，不要等用户再点一下（很多播放站点了没反应就是这个）
+                                mediaPlaybackRequiresUserGesture = false
+                                javaScriptCanOpenWindowsAutomatically = true
+                                setGeolocationEnabled(true)
+                                // https 页面里混着 http 的图片/视频：不拦，否则整页变“网页无法打开”
+                                @Suppress("DEPRECATION")
+                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                                 // 本地网页常要读同目录的 css/js/图片，甚至发请求，这两个必须放开
                                 @Suppress("DEPRECATION")
                                 allowFileAccessFromFileURLs = true
@@ -263,6 +385,65 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 allowUniversalAccessFromFileURLs = true
                             }
                             webViewClient = object : WebViewClient() {
+                                // 渲染进程崩了：默认行为是连 APP 一起杀掉（用户看到的就是“直接回到桌面”）。
+                                // 这里接管，销毁这一个 WebView 再重建，APP 活着，页面自动重来。
+                                override fun onRenderProcessGone(
+                                    view: WebView?,
+                                    detail: RenderProcessGoneDetail?
+                                ): Boolean {
+                                    try { view?.destroy() } catch (_: Throwable) {}
+                                    webRef = null
+                                    toast = "网页渲染进程重启了一下，正在重新加载"
+                                    renderTick++
+                                    return true
+                                }
+
+                                override fun onPageStarted(v: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                    super.onPageStarted(v, url, favicon)
+                                    if (!addrEditing && !url.isNullOrBlank()) addr = url
+                                }
+
+                                // 证书有问题的站（小站、过期证书很常见）：按你的要求继续打开，但不假装安全
+                                override fun onReceivedSslError(
+                                    v: WebView?,
+                                    handler: SslErrorHandler?,
+                                    error: android.net.http.SslError?
+                                ) {
+                                    toast = "这个网站证书有问题，已继续打开；别在这种页面输密码"
+                                    handler?.proceed()
+                                }
+
+                                override fun onReceivedError(
+                                    v: WebView?,
+                                    request: android.webkit.WebResourceRequest?,
+                                    error: android.webkit.WebResourceError?
+                                ) {
+                                    super.onReceivedError(v, request, error)
+                                    if (request?.isForMainFrame == true) {
+                                        addrErr = "这个地址没打开：" + (error?.description?.toString() ?: "网络不通")
+                                    }
+                                }
+
+                                override fun onPageFinished(v: WebView?, url: String?) {
+                                    super.onPageFinished(v, url)
+                                    if (!addrEditing && !url.isNullOrBlank()) addr = url
+                                    // 网页的 navigator.clipboard 在 WebView 里会被系统直接拒（就是你看到的那句“请开启剪贴板权限”）。
+                                    // 装一个转发：网页以为复制成功了，实际写进系统剪贴板。
+                                    try {
+                                        v?.evaluateJavascript(
+                                            "(function(){try{" +
+                                                "var w=function(t){try{AndroidBridge.copyText(''+t);}catch(e){}};" +
+                                                "if(navigator.clipboard){navigator.clipboard.writeText=function(t){w(t);return Promise.resolve();};" +
+                                                "navigator.clipboard.write=function(it){try{it.forEach(function(c){c.getType('text/plain').then(function(b){b.text().then(w);});});}catch(e){}return Promise.resolve();};}" +
+                                                "document.execCommand&&(window.__oldExec=document.execCommand);" +
+                                                "document.execCommand=function(c){if(c==='copy'){var s='';try{s=window.getSelection().toString();}catch(e){}" +
+                                                "if(s){w(s);return true;}}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
+                                                "}catch(e){}})()",
+                                            null
+                                        )
+                                    } catch (_: Throwable) {}
+                                }
+
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: android.webkit.WebResourceRequest?
@@ -324,6 +505,48 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 "AndroidBridge"
                             )
                             webChromeClient = object : WebChromeClient() {
+                                // 网页要摄像头/麦克风（扫码、语音、直播）就给它，不然点了没反应
+                                override fun onPermissionRequest(request: PermissionRequest?) {
+                                    try { request?.grant(request.resources) } catch (_: Throwable) {}
+                                }
+
+                                override fun onGeolocationPermissionsShowPrompt(
+                                    origin: String?,
+                                    callback: GeolocationPermissions.Callback?
+                                ) {
+                                    callback?.invoke(origin, true, false)
+                                }
+
+                                // 网页 alert/confirm 默认会被静默吞掉，看起来像按钮坏了
+                                override fun onJsAlert(
+                                    view: WebView?, url: String?, message: String?,
+                                    result: android.webkit.JsResult?
+                                ): Boolean {
+                                    try {
+                                        android.app.AlertDialog.Builder(ctx)
+                                            .setMessage(message ?: "")
+                                            .setPositiveButton("知道了") { _, _ -> result?.confirm() }
+                                            .setOnCancelListener { result?.cancel() }
+                                            .show()
+                                    } catch (_: Throwable) { result?.confirm() }
+                                    return true
+                                }
+
+                                override fun onJsConfirm(
+                                    view: WebView?, url: String?, message: String?,
+                                    result: android.webkit.JsResult?
+                                ): Boolean {
+                                    try {
+                                        android.app.AlertDialog.Builder(ctx)
+                                            .setMessage(message ?: "")
+                                            .setPositiveButton("确定") { _, _ -> result?.confirm() }
+                                            .setNegativeButton("取消") { _, _ -> result?.cancel() }
+                                            .setOnCancelListener { result?.cancel() }
+                                            .show()
+                                    } catch (_: Throwable) { result?.confirm() }
+                                    return true
+                                }
+
                                 // 网页点「浏览 / 上传」时弹系统文件选择器；不实现这个回调，点了就完全没反应
                                 override fun onShowFileChooser(
                                     webView: WebView?,
@@ -389,6 +612,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                         } catch (_: Throwable) {}
                     }
                 )
+                }
             }
             (dlHint ?: toast)?.let {
                 Surface(

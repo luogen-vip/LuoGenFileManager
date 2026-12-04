@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,6 +68,7 @@ fun SearchIntentBar(raw: String, localCount: Int, onOpen: (SearchIntent.Result) 
 /** 默认搜索引擎设置：常用几个随手点，也能自己加地址（%s 代表关键词） */
 @Composable
 fun EngineSettingsDialog(onDismiss: () -> Unit) {
+    val scrollState = rememberScrollState()
     var defaultKey by remember { mutableStateOf(SearchIntent.defaultEngineKey()) }
     var customs by remember { mutableStateOf(SearchIntent.customEngines()) }
     var hidden by remember { mutableStateOf(SearchIntent.hiddenKeys()) }
@@ -75,6 +77,13 @@ fun EngineSettingsDialog(onDismiss: () -> Unit) {
     var newName by remember { mutableStateOf("") }
     var newUrl by remember { mutableStateOf("") }
     var editIndex by remember { mutableStateOf(-1) }
+    // 点了“添加自定义搜索”就自动滚到新出现的输入框，不用自己往下摸
+    LaunchedEffect(addOpen, editIndex) {
+        if (addOpen) {
+            delay(120)
+            try { scrollState.animateScrollTo(scrollState.maxValue) } catch (_: Throwable) {}
+        }
+    }
     var toast by remember { mutableStateOf<String?>(null) }
 
     fun persist() {
@@ -87,7 +96,7 @@ fun EngineSettingsDialog(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         title = { Text("默认搜索", fontSize = 16.sp) },
         text = {
-            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(scrollState)) {
                 Text("不带前缀的 s: / 搜索: / search: 就用这里的默认引擎。", fontSize = 12.sp, color = TextDim)
                 Spacer(Modifier.height(8.dp))
                 SearchIntent.quickPicks().filter { it.key !in hidden }.forEach { e ->
