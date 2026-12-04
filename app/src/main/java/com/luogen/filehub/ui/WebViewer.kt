@@ -27,6 +27,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +56,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luogen.filehub.data.BrowseHistory
@@ -148,6 +150,40 @@ private class BlobBridge(
  * 顶栏留了「源码」随时切回纯文本看代码，也能丢给外部浏览器打开或直接分享文件。
  */
 @SuppressLint("SetJavaScriptEnabled")
+private data class OpenTarget(
+    val pkg: String,
+    val cls: String,
+    val label: String,
+    val icon: android.graphics.Bitmap?
+)
+
+/** 列出系统里所有能打开这个链接的 App（浏览器、抖音、网盘…），让用户自己挑 */
+private fun queryOpenTargets(ctx: Context, url: String): List<OpenTarget> {
+    val out = ArrayList<OpenTarget>()
+    try {
+        val pm = ctx.packageManager
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        for (ri in pm.queryIntentActivities(intent, 0)) {
+            val ai = ri.activityInfo ?: continue
+            if (ai.packageName == ctx.packageName) continue
+            if (out.any { it.pkg == ai.packageName }) continue
+            val label = try { ri.loadLabel(pm).toString() } catch (_: Throwable) { ai.packageName }
+            val icon = try {
+                val d = ri.loadIcon(pm)
+                val w = if (d.intrinsicWidth > 0) d.intrinsicWidth else 96
+                val h = if (d.intrinsicHeight > 0) d.intrinsicHeight else 96
+                val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                val cv = android.graphics.Canvas(bmp)
+                d.setBounds(0, 0, w, h)
+                d.draw(cv)
+                bmp
+            } catch (_: Throwable) { null }
+            out.add(OpenTarget(ai.packageName, ai.name, label, icon))
+        }
+    } catch (_: Throwable) {}
+    return out
+}
+
 @Composable
 fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     val isUrl = startUrl != null
@@ -166,6 +202,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var showHistory by remember { mutableStateOf(false) }
     var showUa by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
+    var openTargets by remember { mutableStateOf<List<OpenTarget>?>(null) }
+    var openUrlForPick by remember { mutableStateOf("") }
     // 网页渲染进程崩过一次就 +1，用 key() 整块重建，不让整个 APP 跟着一起死
     var renderTick by remember { mutableIntStateOf(0) }
     // 顶部的地址/搜索框：不用退回文件列表也能接着搜、接着开新网址
@@ -246,6 +284,49 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             } catch (_: Throwable) {}
         }
     )
+    openTargets?.let { list ->
+        AlertDialog(
+            onDismissRequest = { openTargets = null },
+            confirmButton = {
+                TextButton(onClick = { openTargets = null }) { Text("取消") }
+            },
+            title = { Text("用哪个应用打开") },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.heightIn(max = 420.dp)
+                ) {
+                    items(list.size) { i ->
+                        val t = list[i]
+                        Row(
+                            Modifier.fillMaxWidth().clickable {
+                                openTargets = null
+                                try {
+                                    val it2 = Intent(Intent.ACTION_VIEW, Uri.parse(openUrlForPick))
+                                    it2.setClassName(t.pkg, t.cls)
+                                    it2.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    ctx.startActivity(it2)
+                                } catch (e: Throwable) {
+                                    toast = "打不开：${e.message ?: t.label}"
+                                }
+                            }.padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (t.icon != null) {
+                                Image(
+                                    bitmap = t.icon.asImageBitmap(),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            Text(t.label, fontSize = 14.sp, color = TextMain, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        )
+    }
     if (showHistory) HistoryPanelDialog(
         onDismiss = { showHistory = false },
         onOpen = { u ->
@@ -336,14 +417,13 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 showMore = false
                                 val url = webRef?.url ?: startUrl
                                 if (isUrl || (url != null && url.startsWith("http"))) {
-                                    try {
-                                        val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        val chooser = Intent.createChooser(view, "用其他应用打开")
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        ctx.startActivity(chooser)
-                                    } catch (t: Throwable) {
-                                        toast = "没能唤起浏览器：${t.message ?: "系统没有可用的浏览器"}"
+                                    // 先列清单让用户挑，不直接跳默认浏览器
+                                    val list = queryOpenTargets(ctx, url ?: "")
+                                    if (list.isEmpty()) {
+                                        toast = "系统里没有能打开这个链接的应用"
+                                    } else {
+                                        openUrlForPick = url ?: ""
+                                        openTargets = list
                                     }
                                 } else {
                                     val ok = try {
