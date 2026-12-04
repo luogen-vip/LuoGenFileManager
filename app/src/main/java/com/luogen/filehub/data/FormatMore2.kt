@@ -115,6 +115,8 @@ object FormatMore2 {
                 val colorLen = be32b(raf); raf.skipBytes(colorLen)
                 val resLen = be32b(raf); raf.skipBytes(resLen)
                 val layerLen = be32b(raf)
+                // 结构是：图层与蒙版信息长度(4) → 图层信息长度(4) → 图层数(2)
+                val layerInfoLen = be32b(raf)
                 val layerCount = be16b(raf)
                 layers = Math.abs(layerCount.toShort().toInt())
             } catch (_: Throwable) { }
@@ -261,7 +263,7 @@ object FormatMore2 {
                     val type = r.u32().toInt()
                     r.u64() // offset
                     val tn = GG_TYPES[type] ?: "type$type"
-                    tRows.add(name to (sb.toString() + "  ·  " + tn + "  ·  " + sizeText(elems * 4)))
+                    tRows.add(name to (sb.toString() + "  ·  " + tn + "  ·  " + elems + " 个元素"))
                     t++
                 }
             } catch (_: Throwable) {

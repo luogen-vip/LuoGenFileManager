@@ -662,6 +662,96 @@ object CodeLangMore {
             listOf("#", "//"), null,
             kw("true false on off yes no"),
             emptySet()
+        ),
+        CodeLang.Lang(
+            "sed 脚本", setOf("sed"),
+            listOf("#"), null,
+            kw("s y p d P g G h H x b t T : a i c r R w W q Q l n N D"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "Raku", setOf("raku", "rakumod", "rakudoc", "pm6"),
+            listOf("#"), null,
+            kw("my our has sub method class role module use need require given when default loop while for if else elsif unless say put print die return self"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "Dhall", setOf("dhall"),
+            listOf("--"), "{-" to "-}",
+            kw("let in if then else merge toMap assert forall using missing Some None Natural Integer Double Text Bool List Optional Type Kind Sort"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "Jsonnet", setOf("jsonnet", "libsonnet"),
+            listOf("//", "#"), "/*" to "*/",
+            kw("local function if then else for in import importstr importbin self super tailstrict assert error"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "Hjson", setOf("hjson"),
+            listOf("//", "#"), "/*" to "*/",
+            kw("true false null"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "G-code 数控程序", setOf("gcode", "nc", "tap", "ngc", "cnc"),
+            listOf(";", "(", ")"), null,
+            kw("G0 G1 G2 G3 G17 G18 G19 G20 G21 G28 G90 G91 M3 M4 M5 M8 M9 T S F X Y Z I J K R"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "PLC 结构化文本", setOf("st", "scl"),
+            listOf("//"), "(*" to "*)",
+            kw("PROGRAM VAR VAR_INPUT VAR_OUTPUT VAR_IN_OUT END_VAR IF THEN ELSE ELSIF END_IF FOR TO BY DO END_FOR WHILE END_WHILE CASE OF END_CASE FUNCTION FUNCTION_BLOCK END_FUNCTION END_FUNCTION_BLOCK TRUE FALSE AND OR NOT"),
+            kw("BOOL INT DINT REAL LREAL WORD DWORD TIME STRING")
+        ),
+        CodeLang.Lang(
+            "TLA+", setOf("tla"),
+            listOf("\\*"), "(*" to "*)",
+            kw("MODULE EXTENDS VARIABLE VARIABLES CONSTANT CONSTANTS ASSUME THEOREM SPEC INIT NEXT ENABLED UNCHANGED LET IN IF THEN ELSE CASE CHOOSE SUBSET UNION DOMAIN EXCEPT"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "SMT-LIB", setOf("smt2", "smt"),
+            listOf(";"), null,
+            kw("set-logic set-option declare-fun declare-const assert check-sat get-model push pop define-fun forall exists let"),
+            kw("Int Real Bool BitVec Array String")
+        ),
+        CodeLang.Lang(
+            "Lean", setOf("lean"),
+            listOf("--"), "/-" to "-/",
+            kw("theorem lemma def inductive structure class instance example by have show from fun let in if then else match with where import open namespace section end variable"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "Agda", setOf("agda", "lagda"),
+            listOf("--"), "{-" to "-}",
+            kw("module open import data where let in record postulate field constructor mutual with rewrite"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "Coq / Rocq", setOf("v2", "coq"),
+            listOf("(*"), "(*" to "*)",
+            kw("Theorem Lemma Definition Fixpoint Inductive Record Section End Import Require Proof Qed Admitted intros apply simpl rewrite destruct induction auto"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "Isabelle", setOf("thy"),
+            listOf("--", "(*"), "(*" to "*)",
+            kw("theory imports begin end lemma theorem proof qed assumes shows fixes defines primrec fun datatype instantiation"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "D2 图表", setOf("d2"),
+            listOf("#"), null,
+            kw("shape style direction vars classes steps near label icon width height link"),
+            emptySet()
+        ),
+        CodeLang.Lang(
+            "Just 构建", setOf("just", "justfile2"),
+            listOf("#"), null,
+            kw("set export alias import mod shebang just"),
+            emptySet()
         )
     )
 
@@ -756,6 +846,14 @@ object CodeLangMore {
         "dot" to "图表源码 · Graphviz", "wat" to "WebAssembly 文本",
         "ll" to "LLVM 中间代码", "cu" to "GPU 代码 · CUDA", "cuh" to "GPU 头文件 · CUDA",
         "cl" to "GPU 代码 · OpenCL", "fbs2" to "接口定义 · FlatBuffers",
+        "sed" to "脚本 · sed", "raku" to "代码 · Raku", "dhall" to "配置语言 · Dhall",
+        "jsonnet" to "配置语言 · Jsonnet", "hjson" to "配置 · Hjson",
+        "gcode" to "数控程序 · G-code", "nc" to "数控程序 · G-code", "tap" to "数控程序 · G-code",
+        "st" to "PLC 结构化文本", "scl" to "PLC 结构化文本",
+        "tla" to "形式化规范 · TLA+", "smt2" to "求解器脚本 · SMT-LIB",
+        "lean" to "定理证明 · Lean", "agda" to "定理证明 · Agda",
+        "v2" to "定理证明 · Coq", "thy" to "定理证明 · Isabelle",
+        "d2" to "图表源码 · D2", "just" to "构建脚本 · Just",
         "jinja" to "模板 · Jinja2", "jinja2" to "模板 · Jinja2", "j2" to "模板 · Jinja2",
         "twig" to "模板 · Twig", "liquid" to "模板 · Liquid", "ejs" to "模板 · EJS",
         "pug" to "模板 · Pug", "mustache" to "模板 · Mustache",
