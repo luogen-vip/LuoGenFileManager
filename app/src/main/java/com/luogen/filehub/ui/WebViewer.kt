@@ -162,8 +162,16 @@ private fun queryOpenTargets(ctx: Context, url: String): List<OpenTarget> {
     val out = ArrayList<OpenTarget>()
     try {
         val pm = ctx.packageManager
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-        for (ri in pm.queryIntentActivities(intent, 0)) {
+        val uri = Uri.parse(url)
+        // 查两遍：普通 VIEW + BROWSABLE 的，两边合起来才是全部能打开的 App
+        val found = ArrayList<android.content.pm.ResolveInfo>()
+        for (i in listOf(
+            Intent(Intent.ACTION_VIEW, uri),
+            Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+        )) {
+            try { found.addAll(pm.queryIntentActivities(i, 0)) } catch (_: Throwable) {}
+        }
+        for (ri in found) {
             val ai = ri.activityInfo ?: continue
             if (ai.packageName == ctx.packageName) continue
             if (out.any { it.pkg == ai.packageName }) continue
