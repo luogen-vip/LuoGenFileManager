@@ -91,6 +91,8 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     var playFor by remember { mutableStateOf<String?>(null) }
     // 0=深色棋盘 1=白底 2=纯黑；透明图（图标、白色描边）换底就能看清
     var bgMode by remember { mutableStateOf(0) }
+    // 看原图：按原始像素 1:1 解码（放大看细节时才需要，默认还是采样版，省内存）
+    var wantFull by remember { mutableStateOf(false) }
 
     /**
      * 返回键归图片页自己管。
@@ -108,6 +110,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
 
     LaunchedEffect(pagerState.currentPage) {
         zoomed = false
+        wantFull = false
         pages.getOrNull(pagerState.currentPage)?.let { Prefs.setLastViewer("image", it) }
     }
 
@@ -132,6 +135,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                     }
                 },
                 bgMode = bgMode,
+                fullRequest = wantFull,
                 onEdgePrev = {
                     if (pagerState.currentPage > 0) {
                         zoomed = false
@@ -270,6 +274,10 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                         }
                     }
                 }
+                MiniAction(if (wantFull) "原图开" else "看原图", Icons.Filled.HighQuality) {
+                    wantFull = !wantFull
+                    toast = if (wantFull) "已切到原图 1:1（按原始像素解码）" else "已切回省内存的适配版"
+                }
                 MiniAction(
                     when (bgMode) { 1 -> "白底" ; 2 -> "黑底" ; else -> "棋盘底" },
                     Icons.Filled.Contrast
@@ -381,6 +389,7 @@ internal fun ViewerAction(label: String, icon: ImageVector, onClick: () -> Unit)
 private fun ImagePage(
     path: String,
     bgMode: Int = 0,
+    fullRequest: Boolean = false,
     onTap: () -> Unit,
     onLongPress: () -> Unit = {},
     onZoomChange: (Boolean) -> Unit,
@@ -391,6 +400,7 @@ private fun ImagePage(
     val config = LocalConfiguration.current
     val req = maxOf(config.screenWidthDp, 1080)
     var bmp by remember(path) { mutableStateOf(Thumbs.peek("$req|$path")) }
+    var hi by remember(path) { mutableStateOf(Thumbs.peek("full|$path")) }
     var attempt by remember(path) { mutableStateOf(0) }
     var done by remember(path) { mutableStateOf(false) }
     LaunchedEffect(path, attempt) {
@@ -402,6 +412,12 @@ private fun ImagePage(
     }
     // 双指缩放：手指离开后保持当前比例；放大后可自由拖动，拖到左右边缘再拖才翻页
     var scale by remember(path) { mutableStateOf(1f) }
+    // 放大到 1.6 倍以上，或用户点了“看原图”，才去解原图
+    LaunchedEffect(path, fullRequest, scale > 1.6f) {
+        if (hi == null && (fullRequest || scale > 1.6f)) {
+            hi = Thumbs.loadFull(ctx, path)
+        }
+    }
     var offset by remember(path) { mutableStateOf(Offset.Zero) }
     var size by remember { mutableStateOf(IntSize.Zero) }
     var paged by remember { mutableStateOf(false) }
@@ -488,7 +504,7 @@ private fun ImagePage(
                 }
             }
         })
-        val b = bmp
+        val b = hi ?: bmp
         if (b != null) {
             Image(
                 bitmap = b,
