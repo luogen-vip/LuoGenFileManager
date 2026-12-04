@@ -130,7 +130,9 @@ object DirIndex {
                         if (!f.isDirectory) continue
                         val nm = f.name
                         if (nm.startsWith(".")) continue
-                        if (nm == "Android") continue
+                        if (nm == "data" || nm == "obb") {
+                            if (f.parentFile?.name == "Android") continue
+                        }
                         val p = f.absolutePath
                         visited.add(p)
                         if (p !in known) {
@@ -178,11 +180,9 @@ object DirIndex {
                 if (!f.isDirectory) continue
                 val nm = f.name
                 if (nm.startsWith(".")) continue
-                if (nm == "Android") {
-                    // 应用私有目录跳过，只进 media（别的 App 存媒体用的）
-                    val media = File(f, "media")
-                    if (media.isDirectory) walk(media, depth + 1)
-                    continue
+                if (nm == "data" || nm == "obb") {
+                    // /sdcard/Android/data、obb 从 Android 11 起第三方 App 无权读，扫也是空目录
+                    if (f.parentFile?.name == "Android") continue
                 }
                 out.add(
                     FileItem(
