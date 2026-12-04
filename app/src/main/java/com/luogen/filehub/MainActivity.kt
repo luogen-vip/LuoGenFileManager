@@ -35,6 +35,8 @@ class MainActivity : ComponentActivity() {
     /** 只用于大文件的后台复制；页面不在也不影响已经发起的一次打开 */
     /** 已经处理过的外部文件，避免同一个 intent 在 onResume 里被重复打开 */
     private var handledIntentUri: String? = null
+    /** 外部传进来的网址（分享/用其他应用打开），只处理一次 */
+    private var handledWebUrl: String? = null
 
     private val extScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate
@@ -98,8 +100,11 @@ class MainActivity : ComponentActivity() {
         // 进程被清理后重新打开：导航栈回到上次的位置，而不是永远回首页
         try { AppState.restoreSearchFilters() } catch (_: Throwable) {}
         // 被别的 App「用罗根文件管家打开」拉起来时：不恢复上次页面，直接把文件打开成首屏
-        val req = externalReqOf(intent)
-        if (req != null) {
+        val web = webUrlOf(intent)
+        val req = if (web == null) externalReqOf(intent) else null
+        if (web != null) {
+            startExternalWeb(web)
+        } else if (req != null) {
             try { AppState.nav.popToHome() } catch (_: Throwable) {}
             startExternalOpen(req)
         } else {
@@ -158,8 +163,13 @@ class MainActivity : ComponentActivity() {
         try { com.luogen.filehub.data.InstallCenter.onAppResume() } catch (_: Throwable) {}
         // 兜底：万一 onCreate 那一下没接到（系统重建、intent 被后置等），回到前台时再认一次
         try {
-            val req = externalReqOf(intent)
-            if (req != null && req.uri.toString() != handledIntentUri) startExternalOpen(req)
+            val web = webUrlOf(intent)
+            if (web != null && web != handledWebUrl) {
+                startExternalWeb(web)
+            } else {
+                val req = externalReqOf(intent)
+                if (req != null && req.uri.toString() != handledIntentUri) startExternalOpen(req)
+            }
         } catch (_: Throwable) {}
     }
 
@@ -175,10 +185,50 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("open_audio", false)) AppState.audioOpenRequested = true
         if (intent.getBooleanExtra("open_ftp", false)) AppState.ftpOpenRequested = true
         intent.getStringExtra("open_cat")?.let { AppState.catOpenRequested = it }
+        val web = webUrlOf(intent)
+        if (web != null) {
+            startExternalWeb(web)
+            return
+        }
         val req = externalReqOf(intent)
         if (req != null) {
             try { AppState.nav.popToHome() } catch (_: Throwable) {}
             startExternalOpen(req)
+        }
+    }
+
+    /** 从「用其他应用打开」的网址，或「分享」的纯文本里取出 http(s) 链接 */
+    private fun webUrlOf(i: Intent?): String? {
+        if (i == null) return null
+        when (i.action) {
+            Intent.ACTION_VIEW -> {
+                val d = i.data?.toString() ?: return null
+                return d.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            }
+            Intent.ACTION_SEND -> {
+                if (i.type?.startsWith("text/") != true) return null
+                @Suppress("DEPRECATION")
+                val txt = i.getStringExtra(Intent.EXTRA_TEXT) ?: return null
+                val m = Regex("https?://[^\\s\u3000\"<>）)】]+").find(txt) ?: return null
+                return m.value
+            }
+            else -> return null
+        }
+    }
+
+    /** 直接用内置浏览器打开外部传来的网址：不沿用上次那个页面的地址 */
+    private fun startExternalWeb(url: String) {
+        handledWebUrl = url
+        try {
+            AppState.nav.popToHome()
+            AppState.nav.push(Screen.WebUrl(url))
+            toast("正在打开网页")
+        } catch (t: Throwable) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (_: Throwable) {
+                toast("打不开这个网址")
+            }
         }
     }
 

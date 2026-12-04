@@ -175,6 +175,15 @@
                 <data android:scheme="file" />
                 <data android:mimeType="application/vnd.android.package-archive" />
             </intent-filter>
+            <!-- 也做「浏览器」：别的应用分享链接/用其他应用打开网址时，清单里能看到我们并直接打开 -->
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+            </intent-filter>
+
             <!-- 也接“分享到罗根文件管家”：分享面板里选我们，同样直接打开文件 -->
             <intent-filter android:label="@string/app_name">
                 <action android:name="android.intent.action.SEND" />
@@ -190,6 +199,12 @@
                 <data android:mimeType="application/vnd.rar" />
                 <data android:mimeType="application/x-7z-compressed" />
                 <data android:mimeType="application/vnd.android.package-archive" />
+            </intent-filter>
+            <!-- 分享纯文本（大多是网址）：选我们直接用内置浏览器打开这个网址 -->
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
             </intent-filter>
         
             <meta-data
