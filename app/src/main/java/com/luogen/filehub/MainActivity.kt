@@ -396,7 +396,7 @@ fun AppRoot() {
                     // 先回到首页再进播放页：点几次卡片也只会有一层播放页，
                     // 不会出现“按返回没反应、要连按两下才回首页”
                     nav.popToHome()
-                    nav.push(Screen.AudioView(com.luogen.filehub.data.AudioHub.playlist, com.luogen.filehub.data.AudioHub.index))
+                    nav.push(Screen.AudioView(com.luogen.filehub.data.AudioHub.playlist, com.luogen.filehub.data.AudioHub.index, autoPlay = false))
                 }
             } catch (_: Throwable) {}
         }
@@ -561,7 +561,7 @@ sealed class Screen {
     // scope：dir=从某个文件夹点进来的（只看这个文件夹），cat=从「图片/视频」分类点进来的（全机同类都算）
     data class ImageView(val paths: List<String>, val start: Int, val scope: String = "dir") : Screen()
     data class VideoView(val paths: List<String>, val start: Int, val scope: String = "dir") : Screen()
-    data class AudioView(val paths: List<String>, val start: Int) : Screen()
+    data class AudioView(val paths: List<String>, val start: Int, val autoPlay: Boolean = true) : Screen()
     /** 视频直接播放外部传来的 content:// 地址，不复制、不占空间 */
     data class ExternalVideo(val uri: String, val name: String) : Screen()
     data class TextView(val path: String) : Screen()
@@ -658,7 +658,7 @@ private fun routeToScreen(route: String): Screen? {
         }
         "audio" -> {
             val hub = com.luogen.filehub.data.AudioHub
-            if (hub.playlist.isEmpty()) null else Screen.AudioView(hub.playlist, hub.index.coerceIn(0, hub.playlist.size - 1))
+            if (hub.playlist.isEmpty()) null else Screen.AudioView(hub.playlist, hub.index.coerceIn(0, hub.playlist.size - 1), autoPlay = false)
         }
         "text" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.TextView(it.absolutePath) }
         "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.WebView(it.absolutePath) }

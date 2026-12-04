@@ -51,7 +51,7 @@ object AppState {
         gridStates.getOrPut(key) { androidx.compose.foundation.lazy.grid.LazyGridState() }
 
     // ---------- 进出位置的锚点（记“第一眼看到的那一项”，比索引可靠）----------
-    data class ListAnchor(val key: String, val offset: Int, val grid: Boolean, val index: Int = -1)
+    data class ListAnchor(val key: String, val offset: Int, val grid: Boolean, val index: Int = -1, val path: String = "")
     private val anchors = HashMap<String, ListAnchor>()
     fun keepAnchor(k: String, a: ListAnchor) { anchors[k] = a }
     fun anchorOf(k: String): ListAnchor? = anchors[k]
