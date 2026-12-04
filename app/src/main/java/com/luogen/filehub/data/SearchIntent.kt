@@ -66,6 +66,19 @@ object SearchIntent {
 
     fun builtin(): List<Engine> = BUILTIN
 
+    // 被用户“删掉”的内置引擎（只是隐藏，随时可恢复默认）
+    fun hiddenKeys(): Set<String> =
+        Prefs.uiString("search_hidden_engines", "").split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    fun hideEngine(key: String) {
+        val s = hiddenKeys().toMutableSet().apply { add(key) }
+        Prefs.setUiString("search_hidden_engines", s.joinToString(","))
+    }
+
+    fun restoreAllEngines() = Prefs.setUiString("search_hidden_engines", "")
+
+    fun visibleBuiltin(): List<Engine> = BUILTIN.filter { it.key !in hiddenKeys() }
+
     fun defaultEngineKey(): String = Prefs.uiString("search_default_engine", "baidu").ifBlank { "baidu" }
 
     fun setDefaultEngine(key: String) = Prefs.setUiString("search_default_engine", key)
@@ -89,7 +102,7 @@ object SearchIntent {
         Prefs.setUiString("search_custom_engines", text)
     }
 
-    fun allEngines(): List<Engine> = BUILTIN + customEngines()
+    fun allEngines(): List<Engine> = visibleBuiltin() + customEngines()
 
     fun engineByKey(key: String): Engine? =
         allEngines().firstOrNull { it.key == key } ?: allEngines().firstOrNull { it.key == "baidu" }

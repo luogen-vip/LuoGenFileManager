@@ -734,6 +734,15 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                     }
                 }
                 if (!selMode && query.isNotBlank()) PathJumpBar(nav, query, Cat.FILE)
+                if (!selMode && query.isNotBlank()) {
+                    SearchIntentBar(raw = query, localCount = shown.size) { hit ->
+                        val url = when (hit) {
+                            is com.luogen.filehub.data.SearchIntent.Result.Url -> hit.url
+                            is com.luogen.filehub.data.SearchIntent.Result.Search -> hit.url
+                        }
+                        nav.push(Screen.WebUrl(url))
+                    }
+                }
                 if (query.isNotBlank() && pathNote.isNotEmpty() && pathItems.isEmpty()) PathHintBar(pathNote)
                 Text(
                     when {

@@ -162,7 +162,8 @@ object AppState {
     fun archivePrefixState(path: String): androidx.compose.runtime.MutableState<String> =
         synchronized(archivePrefixStates) {
             archivePrefixStates.getOrPut(path) {
-                androidx.compose.runtime.mutableStateOf(archivePrefix(path))
+                val v = archivePrefix(path)
+                androidx.compose.runtime.mutableStateOf(if (v.isEmpty() || v.endsWith("/")) v else "$v/")
             }
         }
 
