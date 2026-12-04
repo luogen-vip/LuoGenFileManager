@@ -156,7 +156,7 @@ class FileRepo(private val ctx: Context) {
             root   // 根目录也扫一层：别的 App 刚在根目录建的东西也能搜到
         )
         val out = ArrayList<FileItem>()
-        val deadline = System.currentTimeMillis() + 700   // 兜底扫描最多花 0.7 秒，不为搜索把整个存储翻一遍
+        val deadline = System.currentTimeMillis() + 1200  // 兜底扫描最多花 1.2 秒：够把刚建的文件所在目录翻到，又不至于卡
         fun walk(dir: File, depth: Int) {
             if (out.size >= limit || System.currentTimeMillis() > deadline) return
             val list = try { dir.listFiles() } catch (_: Throwable) { null } ?: return

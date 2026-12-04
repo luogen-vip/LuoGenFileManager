@@ -217,12 +217,23 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     LaunchedEffect(cat, query) {
         if (query.isBlank()) {
             extra = emptyList()
-        } else {
-            kotlinx.coroutines.delay(200)
-            extra = withContext(Dispatchers.IO) {
-                runCatching { com.luogen.filehub.data.QuickFind.search(cat, query) }.getOrDefault(emptyList())
-            }
+            return@LaunchedEffect
         }
+        val q = query
+        kotlinx.coroutines.delay(150)
+        if (q != query) return@LaunchedEffect
+        // 第一段：常用目录，几百毫秒内先出结果（刚建的文件/文件夹基本都在这里）
+        val quick = withContext(Dispatchers.IO) {
+            runCatching { com.luogen.filehub.data.QuickFind.searchQuick(cat, q) }.getOrDefault(emptyList())
+        }
+        if (q != query) return@LaunchedEffect
+        extra = quick
+        // 第二段：整盘补全，跑完再合并（界面已经先有结果，不用干等）
+        val deep = withContext(Dispatchers.IO) {
+            runCatching { com.luogen.filehub.data.QuickFind.searchDeep(cat, q) }.getOrDefault(emptyList())
+        }
+        if (q != query) return@LaunchedEffect
+        extra = (quick + deep).distinctBy { it.path }
     }
 
     val filtered = remember(items, query, favFilter, extra) {
