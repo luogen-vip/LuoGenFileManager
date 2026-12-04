@@ -61,7 +61,7 @@ fun MiniPlayerBar(nav: NavStack) {
             .background(SurfaceDark)
             .border(1.dp, BorderSoft, RoundedCornerShape(16))
             .clickable {
-                nav.push(Screen.AudioView(AudioHub.playlist, AudioHub.index))
+                nav.push(Screen.AudioView(AudioHub.playlist, AudioHub.index, autoPlay = false))
             }
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically

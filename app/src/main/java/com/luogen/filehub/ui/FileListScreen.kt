@@ -344,18 +344,24 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             -1
         } else display.indexOfFirst { it.key == key }
     }
+    // 按“路径”认位置：路径是唯一且稳定的，媒体库 id 重扫后会变、名字会改，只有路径最实在
+    fun indexOfAnchor(a: AppState.ListAnchor?, grid: Boolean): Int {
+        if (a == null || a.grid != grid) return -1
+        if (a.path.isNotEmpty()) {
+            val byPath = display.indexOfFirst { it.path == a.path }
+            if (byPath >= 0) return byPath
+        }
+        return flatIndexFor(a.key)
+    }
     val listState: LazyListState = remember(listKey) {
         val a = AppState.anchorOf(listKey)
-        var idx = if (a != null && !a.grid) flatIndexFor(a.key) else -1
-        // 条目 key 找不到（数据刚重扫、id 变了）就退回按序号：位置照样保住，不会弹回顶部
-        if (idx < 0 && a != null && !a.grid && a.index >= 0) idx = a.index
+        val idx = indexOfAnchor(a, false)
         if (a != null && idx >= 0) androidx.compose.foundation.lazy.LazyListState(idx, a.offset)
         else AppState.listStateOf(listKey)
     }
     val gridState: LazyGridState = remember(listKey) {
         val a = AppState.anchorOf(listKey)
-        var idx = if (a != null && a.grid) flatIndexFor(a.key) else -1
-        if (idx < 0 && a != null && a.grid && a.index >= 0) idx = a.index
+        val idx = indexOfAnchor(a, true)
         if (a != null && idx >= 0) androidx.compose.foundation.lazy.grid.LazyGridState(idx, a.offset)
         else AppState.gridStateOf(listKey)
     }
@@ -434,12 +440,16 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             b
         } else curDisplay
     }
+    var restored by remember(listKey) { mutableStateOf(false) }
     fun saveAnchor() {
+        // 位置还没摆回原位之前，列表可能暂时停在顶部；这时候记下来的位置是假的，
+        // 会把真正的位置盖掉，所以数据没到位 / 没对齐完就不许记
+        if (!restored || curDisplay.isEmpty()) return
         try {
             val idx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
             val off = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
-            val k = flatNow().getOrNull(idx)?.key ?: return
-            AppState.keepAnchor(listKey, AppState.ListAnchor(k, off, gridMode, idx))
+            val cur = flatNow().getOrNull(idx) ?: return
+            AppState.keepAnchor(listKey, AppState.ListAnchor(cur.key, off, gridMode, idx, cur.path))
         } catch (_: Throwable) {}
     }
     LaunchedEffect(listKey, gridMode) {
@@ -454,13 +464,11 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     DisposableEffect(listKey) { onDispose { saveAnchor() } }
     // 进来后只要列表有数据，就按记住的位置对齐一次（key 找不到就按序号），
     // 这样「点进压缩包再返回」一定还在原来那一条，不会回到顶部
-    var restored by remember(listKey) { mutableStateOf(false) }
     LaunchedEffect(listKey, display.size, grouped.size, gridMode) {
         if (restored || display.isEmpty()) return@LaunchedEffect
         val a = AppState.anchorOf(listKey) ?: run { restored = true; return@LaunchedEffect }
         if (a.grid != gridMode) { restored = true; return@LaunchedEffect }
-        var idx = flatIndexFor(a.key)
-        if (idx < 0 && a.index >= 0) idx = a.index
+        val idx = indexOfAnchor(a, gridMode)
         restored = true
         if (idx < 0) return@LaunchedEffect
         try {
