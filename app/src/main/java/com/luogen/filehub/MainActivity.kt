@@ -882,6 +882,15 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             return
         }
     }
+    // 读二进制结构也能预览的：苹果 plist/描述文件、Windows PE 与快捷方式、RPM 包、
+    // BT 种子、Sketch 设计稿、Pages/Numbers/Keynote、OFD 版式文档、WebAssembly 模块
+    if (com.luogen.filehub.data.FormatMore.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.FormatMore.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page.absolutePath))
+            return
+        }
+    }
     // 系统图库不认的老式/专业位图（QOI / TGA / PNM / farbfeld / WBMP / XBM / PCX / DDS）
     if (com.luogen.filehub.data.ImageDecodeExtra.supports(item.name)) {
         val cached = try { com.luogen.filehub.data.ImageDecodeExtra.decodeToCache(ctx, file) } catch (_: Throwable) { null }
