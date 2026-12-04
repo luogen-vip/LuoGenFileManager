@@ -89,6 +89,8 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     var zoomed by remember { mutableStateOf(false) }
     var selectMode by remember { mutableStateOf(false) }
     var playFor by remember { mutableStateOf<String?>(null) }
+    // 0=深色棋盘 1=白底 2=纯黑；透明图（图标、白色描边）换底就能看清
+    var bgMode by remember { mutableStateOf(0) }
 
     /**
      * 返回键归图片页自己管。
@@ -129,6 +131,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                         scope.launch { pagerState.animateScrollToPage(pagerState.currentPage + 1) }
                     }
                 },
+                bgMode = bgMode,
                 onEdgePrev = {
                     if (pagerState.currentPage > 0) {
                         zoomed = false
@@ -267,6 +270,17 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                         }
                     }
                 }
+                MiniAction(
+                    when (bgMode) { 1 -> "白底" ; 2 -> "黑底" ; else -> "棋盘底" },
+                    Icons.Filled.Contrast
+                ) {
+                    bgMode = (bgMode + 1) % 3
+                    toast = when (bgMode) {
+                        1 -> "换成白底：透明图看得更清楚"
+                        2 -> "换成纯黑底"
+                        else -> "换成深色棋盘底"
+                    }
+                }
                 MiniAction("多选", Icons.Filled.Checklist) { selectMode = true }
                 MiniAction("详情", Icons.Filled.Info) { infoFor = cur }
             }
@@ -366,6 +380,7 @@ internal fun ViewerAction(label: String, icon: ImageVector, onClick: () -> Unit)
 @Composable
 private fun ImagePage(
     path: String,
+    bgMode: Int = 0,
     onTap: () -> Unit,
     onLongPress: () -> Unit = {},
     onZoomChange: (Boolean) -> Unit,
@@ -451,19 +466,26 @@ private fun ImagePage(
     ) {
         // 极淡的棋盘格底：透明 PNG（图标、白色描边）在黑底上会整片看不见，这样至少能看出内容
         Box(Modifier.fillMaxSize().drawBehind {
-            val cell = 14f * density
-            var y = 0f
-            var row = 0
-            while (y < size.height) {
-                var x = 0f
-                var col = row
-                while (x < size.width) {
-                    if (col % 2 == 0) drawRect(Color(0xFF161616), Offset(x, y), androidx.compose.ui.geometry.Size(cell, cell))
-                    x += cell
-                    col++
+            when (bgMode) {
+                1 -> drawRect(Color.White)
+                2 -> drawRect(Color.Black)
+                else -> {
+                    drawRect(Color(0xFF101010))
+                    val cell = 14f * density
+                    var y = 0f
+                    var row = 0
+                    while (y < size.height) {
+                        var x = 0f
+                        var col = row
+                        while (x < size.width) {
+                            if (col % 2 == 0) drawRect(Color(0xFF1B1B1B), Offset(x, y), androidx.compose.ui.geometry.Size(cell, cell))
+                            x += cell
+                            col++
+                        }
+                        y += cell
+                        row++
+                    }
                 }
-                y += cell
-                row++
             }
         })
         val b = bmp
