@@ -290,6 +290,12 @@ object AppState {
         dataVersion++
     }
 
+    /** 目录索引有更新：让搜索重新取一次结果（不动列表缓存，开销很小） */
+    fun invalidateSearchOnly() {
+        searchResultsFor = ""
+        dataVersion++
+    }
+
     /** 有缓存先返回缓存（秒开），过期则在后台刷新 */
     suspend fun load(
         key: String,

@@ -153,6 +153,7 @@ object DirIndex {
                 if (added.isEmpty() && kept.size == cache.size) return@Thread
                 cache = kept + added
                 save()
+                try { com.luogen.filehub.ui.AppState.invalidateSearchOnly() } catch (_: Throwable) {}
             } catch (_: Throwable) {
             }
         }.apply { isDaemon = true }.start()
