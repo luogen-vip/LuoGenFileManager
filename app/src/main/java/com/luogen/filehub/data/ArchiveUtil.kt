@@ -60,7 +60,7 @@ object ArchiveUtil {
     private val ZIPLIKE = setOf(
         "zip", "jar", "war", "ear", "aar", "apk", "apks", "aab", "apkm", "xapk", "ipa", "apkg",
         "whl", "crx", "vsix", "nupkg", "xpi", "oxt", "sb3", "love", "rpa", "hap", "hsp",
-        "epub", "cbz", "cba", "docx", "xlsx", "pptx", "odt", "ods", "odp"
+        "epub", "cbz", "cba", "docx", "xlsx", "pptx", "odt", "ods", "odp", "obb"
     )
     private val RARLIKE = setOf("rar", "cbr")
     private val SEVENZ = setOf("7z", "cb7")
@@ -227,6 +227,15 @@ object ArchiveUtil {
     }
 
     /** 后缀和真实内容对不上时，直接说清楚，别只丢一句英文 */
+    /** 打开失败时给用户的话：APK 别再报「其实是 zip」，直接说可能坏了 */
+    fun friendlyError(file: File, msg: String): String {
+        val e = effExt(file)
+        if (e in setOf("apk", "apks", "xapk", "apkm") && !msg.contains("密码")) {
+            return "这个 APK 的内部结构读不出来：可能文件损坏了，也可能它只是被改成了 .apk 后缀（内容其实是别的）。可以点下面的「用其他应用打开」，或重新下载一份。"
+        }
+        return msg
+    }
+
     private fun mismatchHint(file: File, e: String): String? {
         val magic = try { TypeDetect.detectByMagic(file) } catch (_: Throwable) { null } ?: return null
         // 嗅探出来就是同一类（.dex 嗅探成 dex、.apk 嗅探成 zip 等）时不该提示"改过后缀"

@@ -16,19 +16,19 @@ object FormatMore {
         "plist", "bplist", "mobileprovision", "provisionprofile", "entitlements",
         "exe", "dll", "sys", "ocx", "cpl", "drv", "scr", "mui", "efi",
         "lnk", "rpm", "srpm", "torrent", "sketch", "pages", "numbers", "keynote",
-        "ofd", "wasm"
-    )
+        "ofd", "wasm", "db"
+    ) + FormatMore2.EXT
 
     /** 这些放进「文档」分类：本身是可读内容的容器，不是纯二进制程序 */
     val DOC_EXT = setOf(
         "plist", "bplist", "mobileprovision", "provisionprofile", "entitlements",
         "lnk", "torrent", "sketch", "pages", "numbers", "keynote", "ofd", "wasm"
-    )
+    ) + FormatMore2.EXT
 
     fun supports(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase() in EXT
 
-    fun page(ctx: Context, f: File): File? = try {
+    fun page(ctx: Context, f: File): File? = FormatMore2.page(ctx, f) ?: try {
         when (f.name.substringAfterLast('.', "").lowercase()) {
             "plist", "bplist", "entitlements" -> plistPage(ctx, f)
             "mobileprovision", "provisionprofile" -> provisionPage(ctx, f)
@@ -973,5 +973,5 @@ object FormatMore {
         "ofd" to "版式文档 · OFD", "wasm" to "WebAssembly 模块"
     )
 
-    fun labelOf(ext: String): String? = LABELS[ext.lowercase()]
+    fun labelOf(ext: String): String? = LABELS[ext.lowercase()] ?: FormatMore2.labelOf(ext)
 }

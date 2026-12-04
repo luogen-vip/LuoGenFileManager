@@ -421,8 +421,11 @@ fun BrowseScreen(
                 val insAction = if (allApk) listOf(
                     ActionSpec("安装", Icons.Filled.Android) { batchInstall = selItems }
                 ) else emptyList()
+                val apkView = singleApk(selItems)?.let { one ->
+                    ActionSpec("查看包内", Icons.Filled.Inventory2) { nav.push(Screen.ArchiveView(one.path)) }
+                }
                 ActionPanel(
-                    insAction + listOf(
+                    insAction + listOfNotNull(apkView) + listOf(
                         ActionSpec("加入列表", Icons.Filled.PlaylistAdd) {
                             val audio = selItems.filter { com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == Cat.AUDIO }
                             if (audio.isEmpty()) toast = "选中的文件里没有音频"
