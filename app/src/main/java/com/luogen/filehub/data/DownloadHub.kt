@@ -169,7 +169,14 @@ object DownloadHub {
     ): DlItem {
         ensureLoaded(ctx)
         val id = System.currentTimeMillis() * 10 + (seq++ % 10)
-        val item = DlItem(id = id, url = url, name = name, mime = mime, status = DlItem.WAIT)
+        // 服务器给的文件名常是 %E8%A7%86%E9%A2%91... 这种编码，还原成中文更好认
+        val shown = try {
+            val d = android.net.Uri.decode(name)
+            if (d.isBlank()) name else d
+        } catch (_: Throwable) {
+            name
+        }
+        val item = DlItem(id = id, url = url, name = shown, mime = mime, status = DlItem.WAIT)
         main.post { list.add(0, item) }
         start(ctx, item, cookie, ua)
         startService(ctx)

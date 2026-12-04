@@ -44,6 +44,10 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -166,6 +170,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var addr by remember { mutableStateOf(startUrl ?: "") }
     var addrEditing by remember { mutableStateOf(false) }
     var addrErr by remember { mutableStateOf<String?>(null) }
+    val keyboard = LocalSoftwareKeyboardController.current
     var errRetriedFor by remember { mutableStateOf<String?>(null) }
 
     fun openFromBar() {
@@ -356,6 +361,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 onValueChange = { addr = it; addrEditing = true; addrErr = null },
                                 singleLine = true,
                                 textStyle = TextStyle(fontSize = 12.5.sp, color = TextMain),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(onGo = {
+                                    // 输入法回车 = 前往：不用再多点一下
+                                    openFromBar()
+                                    keyboard?.hide()
+                                }),
                                 modifier = Modifier.weight(1f)
                             )
                             Icon(

@@ -32,6 +32,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.luogen.filehub.data.DlItem
@@ -80,11 +83,7 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
                     IconButton(onClick = { settings = true }) {
                         Icon(Icons.Filled.Settings, "下载设置", tint = TextDim, modifier = Modifier.size(19.dp))
                     }
-                    if (items.any { it.finished }) {
-                        TextButton(onClick = { DownloadHub.clearFinished(ctx) }) {
-                            Text("清空已完成", fontSize = 12.sp, color = TextDim)
-                        }
-                    }
+                    Spacer(Modifier.width(4.dp))
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Filled.Close, "关", tint = TextDim, modifier = Modifier.size(19.dp))
                     }
@@ -162,6 +161,18 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
                                 onRename = { renaming = d; renameText = d.name },
                                 onDelete = { deleting = d }
                             )
+                        }
+                        if (items.any { it.finished }) {
+                            item {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    TextButton(onClick = { DownloadHub.clearFinished(ctx) }) {
+                                        Text("清空已完成的记录", fontSize = 12.sp, color = TextDim)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
