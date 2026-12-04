@@ -167,7 +167,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     // 网页渲染进程崩过一次就 +1，用 key() 整块重建，不让整个 APP 跟着一起死
     var renderTick by remember { mutableIntStateOf(0) }
     // 顶部的地址/搜索框：不用退回文件列表也能接着搜、接着开新网址
-    var addr by remember { mutableStateOf(startUrl ?: "") }
+    val entryKey = remember(startUrl, path) { startUrl ?: path }
+    var addr by remember { mutableStateOf(AppState.webLastUrl[entryKey] ?: startUrl ?: "") }
     var addrEditing by remember { mutableStateOf(false) }
     var addrErr by remember { mutableStateOf<String?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -190,6 +191,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         addrEditing = false
         addrErr = null
         addr = url
+        AppState.webLastUrl[entryKey] = url
         webRef?.let { w ->
             try { w.loadUrl(url) } catch (t: Throwable) {
                 addrErr = "打不开：${t.message ?: "地址有问题"}"
@@ -270,15 +272,32 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     IconButton(onClick = { nav.pop() }) {
                         Icon(Icons.Filled.ArrowBack, "返回", tint = TextMain)
                     }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            title, fontSize = 15.sp, color = TextMain, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            file.name, fontSize = 10.sp, color = TextDim, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Column(Modifier.weight(1f).padding(end = 4.dp)) {
+                        if (isUrl) {
+                            // 网址页：大标题就是当前网页标题（还没加载出来时显示域名）
+                            val shown = title.ifBlank {
+                                try { android.net.Uri.parse(addr).host ?: "网页" } catch (_: Throwable) { "网页" }
+                            }
+                            Text(
+                                shown, fontSize = 15.5.sp, color = TextMain, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                (webRef?.url ?: startUrl ?: "").let { u ->
+                                    try { android.net.Uri.parse(u).host ?: "" } catch (_: Throwable) { "" }
+                                }, fontSize = 10.sp, color = TextDim, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                file.name, fontSize = 15.sp, color = TextMain, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "本地 HTML", fontSize = 10.sp, color = TextDim, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                     IconButton(onClick = { showUa = true }) {
                         Icon(Icons.Filled.PhoneAndroid, "浏览器标识", tint = TextMain)
@@ -496,6 +515,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
                                     addrErr = null
                                     if (!url.isNullOrBlank()) {
+                                        if (url.startsWith("http")) AppState.webLastUrl[entryKey] = url
                                         try { BrowseHistory.record(ctx, url) } catch (_: Throwable) {}
                                     }
                                 }
@@ -591,13 +611,19 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                                 url, contentDisposition, mime
                                             )
                                             // 不跳外部下载器：直接进 APP 内置下载面板，能看真实进度、断点续传、重命名
-                                            DownloadHub.enqueue(
-                                                ctx, url, name, mime ?: "",
-                                                CookieManager.getInstance().getCookie(url),
-                                                settings.userAgentString
-                                            )
-                                            showDownloads = true
-                                            dlHint = "已加入下载：$name"
+                                            val same = DownloadHub.findSame(url)
+                                            if (same != null) {
+                                                showDownloads = true
+                                                dlHint = "这个文件已经在下载列表里，没有重复下载"
+                                            } else {
+                                                DownloadHub.enqueue(
+                                                    ctx, url, name, mime ?: "",
+                                                    CookieManager.getInstance().getCookie(url),
+                                                    settings.userAgentString
+                                                )
+                                                showDownloads = true
+                                                dlHint = "已加入下载：$name"
+                                            }
                                         } catch (e: Throwable) {
                                             dlHint = "下载失败：${e.message ?: "未知原因"}"
                                         }
@@ -711,7 +737,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 }
                             }
                             webRef = this
-                            if (startUrl != null) loadUrl(startUrl) else loadUrl(Uri.fromFile(file).toString())
+                            val remembered = AppState.webLastUrl[entryKey]
+                            when {
+                                remembered != null -> loadUrl(remembered)
+                                startUrl != null -> loadUrl(startUrl)
+                                else -> loadUrl(Uri.fromFile(file).toString())
+                            }
                         }
                     },
                     onRelease = { w ->
