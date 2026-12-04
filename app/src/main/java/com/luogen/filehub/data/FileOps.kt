@@ -223,20 +223,18 @@ object FileOps {
         return null
     }
 
-    /** 名字里的非法字符：Android（Linux/FAT）都不认，写进去必失败 */
-    private val BAD_CHARS = charArrayOf('/', '\\', ':', '*', '?', '"', '<', '>', '|')
+    /** 绝对不能用的字符：/ 是路径分隔符，用了一定出错；其余符号看存储格式，先让试 */
+    private val HARD_BAD = charArrayOf('/')
+    /** 部分存储格式（SD 卡 FAT/exFAT）不认这些，内置存储一般没问题：只提醒，不拦 */
+    private val SOFT_BAD = charArrayOf(':', '*', '?', '"', '<', '>', '|', '\\')
 
-    /** 名字能不能用；能用返回 null，不能用返回具体原因（给用户看的大白话） */
+    /** 硬性不能用的名字；能用返回 null */
     fun nameProblem(dir: File, name: String, isFolder: Boolean): String? {
         val clean = name.trim()
         if (clean.isEmpty()) return "名字不能为空"
-        val bad = BAD_CHARS.filter { clean.contains(it) }
-        if (bad.isNotEmpty()) {
-            return "名字里不能有 ${bad.joinToString(" ")} 这些符号（系统不允许），换个名字吧"
-        }
+        if (HARD_BAD.any { clean.contains(it) }) return "名字里不能有 /（那是文件夹分隔符）"
         if (clean.any { it.code < 32 }) return "名字里不能有换行、制表符这类控制字符"
         if (clean == "." || clean == "..") return "这个名字系统要自己用，换一个吧"
-        if (clean.endsWith(".")) return "名字不能以点结尾，系统会把它当空名字"
         if (clean.length > 200) return "名字太长了，尽量控制在 200 个字以内"
         val f = File(dir, clean)
         if (f.exists()) {
@@ -250,13 +248,21 @@ object FileOps {
         return null
     }
 
+    /** 名字里带了“看情况”的符号：给一句提醒，但不拦着（内置存储多半能建） */
+    fun nameSoftWarning(name: String): String? {
+        val clean = name.trim()
+        val bad = SOFT_BAD.filter { clean.contains(it) }
+        if (bad.isEmpty()) return null
+        return "名字里有 ${bad.joinToString(" ")}：手机内置存储一般能建，SD 卡/U盘这类 FAT 格式不允许，建不成我会直接告诉你原因"
+    }
+
     /** 建文件夹；失败时给具体原因（名字不合法 / 同名 / 没权限），不再一律说没权限 */
     fun createFolderEx(dir: File, name: String): Pair<File?, String?> {
         nameProblem(dir, name, true)?.let { return null to it }
         val clean = name.trim()
         val f = File(dir, clean)
         val ok = try { dir.mkdirs(); f.mkdirs() || f.isDirectory } catch (_: Throwable) { false }
-        return if (ok) f to null else null to "系统拒绝了创建请求，可能是这个目录没有写入权限（请确认已授予「所有文件访问权限」）"
+        return if (ok) f to null else null to createFailReason(dir, clean)
     }
 
     fun createFileEx(dir: File, name: String, content: String = ""): Pair<File?, String?> {
@@ -268,8 +274,20 @@ object FileOps {
             f.writeText(content)
             f to null
         } catch (t: Throwable) {
-            null to "写入失败：${t.message ?: "这个目录没有写入权限"}（请确认已授予「所有文件访问权限」）"
+            null to createFailReason(dir, clean, t)
         }
+    }
+
+    /** 创建失败的真正原因：名字带符号被存储格式拒绝 / 目录没写权限 */
+    private fun createFailReason(dir: File, clean: String, t: Throwable? = null): String {
+        val soft = SOFT_BAD.filter { clean.contains(it) }
+        if (soft.isNotEmpty()) {
+            return "这个名字里的 ${soft.joinToString(" ")} 不被当前存储位置接受（多半是 FAT 格式的 SD 卡/U盘），换个名字或换到手机内置存储再试"
+        }
+        if (!dir.canWrite()) {
+            return "这个目录没有写入权限（请确认已授予「所有文件访问权限」）"
+        }
+        return "写入失败：${t?.message ?: "系统拒绝了这次创建"}"
     }
 
     fun createFolder(dir: File, name: String): File? {

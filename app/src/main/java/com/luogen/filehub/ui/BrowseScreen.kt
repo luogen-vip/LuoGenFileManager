@@ -611,6 +611,12 @@ fun BrowseScreen(
                     if (problem != null) {
                         Spacer(Modifier.height(6.dp))
                         Text(problem, fontSize = 11.sp, color = DangerRed)
+                    } else if (newName.isNotBlank()) {
+                        val warn = FileOps.nameSoftWarning(newName)
+                        if (warn != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Text(warn, fontSize = 11.sp, color = TextDim)
+                        }
                     }
                 }
             },
