@@ -64,6 +64,15 @@ internal fun isArchiveFile(item: FileItem): Boolean =
         "cab", "jar", "apk", "xapk", "wim", "esd", "cpio", "ar", "lzma", "z"
     )
 
+private val APK_EXT = setOf("apk", "apks", "xapk", "apkm")
+
+internal fun apkItemsOf(list: List<FileItem>): List<FileItem> =
+    list.filter { it.path.substringAfterLast('.', "").lowercase() in APK_EXT }
+
+/** 选中的文件里恰好有一个 APK 时，才给「查看包内」：多个 APK 不猜要看哪个 */
+internal fun singleApk(list: List<FileItem>): FileItem? =
+    apkItemsOf(list).takeIf { it.size == 1 }?.first()
+
 internal data class ActionSpec(val label: String, val icon: ImageVector, val run: () -> Unit)
 
 private data class DayGroup(val day: String, val list: List<FileItem>)
@@ -601,6 +610,12 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         },
         bottomBar = {
             if (selected.isNotEmpty()) {
+                fun apkViewAction(): ActionSpec? {
+                    val one = singleApk(selItems) ?: return null
+                    return ActionSpec("查看包内", Icons.Filled.Inventory2) {
+                        nav.push(Screen.ArchiveView(one.path))
+                    }
+                }
                 val actions: List<ActionSpec> = when {
                     cat == Cat.TRASH -> listOf(
                         ActionSpec("还原", Icons.Filled.RestoreFromTrash) { showRestoreConfirm = true },
@@ -626,6 +641,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     )
                     selItems.isNotEmpty() && selItems.all { it.name.lowercase().endsWith(".apk") } -> listOf(
                         ActionSpec("安装", Icons.Filled.Android) { batchInstall = selItems },
+                    ) + listOfNotNull(apkViewAction()) + listOf(
                         ActionSpec("分享", Icons.Filled.Share) { FileOps.share(ctx, selItems) },
                         ActionSpec("复制", Icons.Filled.ContentCopy) { showCopy = true },
                         ActionSpec("移动", Icons.Filled.DriveFileMove) { showMove = true },
@@ -637,7 +653,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             if (selItems.size == 1) showInfo = selItems[0] else toast = "只能看单个文件详情"
                         }
                     )
-                    else -> listOf(
+                    else -> listOfNotNull(apkViewAction()) + listOf(
                         ActionSpec("加入列表", Icons.Filled.PlaylistAdd) {
                             val audio = selItems.filter { TypeDetect.catOf(it.name, it.mime) == Cat.AUDIO }
                             if (audio.isEmpty()) toast = "选中的文件里没有音频"

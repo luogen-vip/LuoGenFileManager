@@ -156,7 +156,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
         if (r.first != null) {
             val res = r.first!!
             entries = res.entries
-            error = if (!res.ok) res.message else null
+            error = if (!res.ok) ArchiveUtil.friendlyError(file, res.message) else null
             loading = false
             if (res.ok && pw != null) {
                 // 密码对了：关掉密码框，正常显示内容
@@ -165,7 +165,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 pwdError = null
             } else if (!res.ok && pwdPrompt) {
                 // 密码框还开着：把原因写在框里，别让用户以为点了没反应
-                pwdError = res.message.ifBlank { "读取失败" }
+                pwdError = ArchiveUtil.friendlyError(file, res.message.ifBlank { "读取失败" })
             }
             // 能列出文件名的压缩包不在打开时就问密码：点具体加密条目、或解压时再问，
             // 只有连文件名单都读不出来（下面的异常分支）才会一进来就要密码
