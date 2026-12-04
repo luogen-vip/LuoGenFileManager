@@ -1,6 +1,8 @@
 package com.luogen.filehub.ui
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -50,6 +52,7 @@ fun NewDocDialog(
     var name by remember { mutableStateOf("") }
     var ext by remember { mutableStateOf("txt") }
     var err by remember { mutableStateOf<String?>(null) }
+    val toastCtx = androidx.compose.ui.platform.LocalContext.current
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -78,7 +81,21 @@ fun NewDocDialog(
             }
         },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                err?.let {
+                    // 放在最上面：内容长的时候下面会被屏幕裁掉，放底部等于没提示
+                    Surface(
+                        color = DangerRed.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            it, color = DangerRed, fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                }
                 Text("先选个格式，名字可以整个自己写（含后缀）。", fontSize = 11.sp, color = TextDim)
                 Spacer(Modifier.height(10.dp))
                 FlowChips(current = ext, onPick = { ext = it; err = null })
@@ -109,10 +126,6 @@ fun NewDocDialog(
                         Text("换文件夹", fontSize = 12.sp)
                     }
                 }
-                err?.let {
-                    Spacer(Modifier.height(8.dp))
-                    Text(it, color = DangerRed, fontSize = 12.sp)
-                }
             }
         },
         confirmButton = {
@@ -128,6 +141,11 @@ fun NewDocDialog(
                     val why = onCreate(n, dir)
                     if (why != null) {
                         err = "创建失败：$why"
+                        try {
+                            android.widget.Toast.makeText(
+                                toastCtx, "创建失败：$why", android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        } catch (_: Throwable) {}
                     } else {
                         keyboard?.hide()
                     }

@@ -1005,6 +1005,9 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     return@NewDocDialog why ?: "未知原因"
                 }
                 showNewDoc = false
+                try {
+                    android.widget.Toast.makeText(ctx, "已创建 ${f.name}", android.widget.Toast.LENGTH_SHORT).show()
+                } catch (_: Throwable) {}
                 run {
                     // 通知系统媒体库，别的分类/搜索也能立刻看到这个新文件
                     try {
