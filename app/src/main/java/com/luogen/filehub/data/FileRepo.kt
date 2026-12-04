@@ -89,13 +89,25 @@ class FileRepo(private val ctx: Context) {
 
     /** 把「没有后缀但内容是这类文件」的条目补进列表，同一个路径只留一份 */
     private fun withExtless(base: List<FileItem>, cat: Cat): List<FileItem> {
-        val extra = try { LocalScan.extless(cat) } catch (_: Throwable) { emptyList() }
+        val extra = existingOnly(try { LocalScan.extless(cat) } catch (_: Throwable) { emptyList() })
         if (extra.isEmpty()) return base
         val seen = HashSet<String>(base.size + extra.size)
         val out = ArrayList<FileItem>(base.size + extra.size)
         base.forEach { if (seen.add(it.path)) out.add(it) }
         extra.forEach { if (seen.add(it.path)) out.add(it) }
         return out
+    }
+
+    /** 并行判「文件还在不在」：几千条也只要一个来回，慢存储上比串行快好几倍 */
+    private fun existingOnly(list: List<FileItem>): List<FileItem> {
+        if (list.isEmpty()) return list
+        return try {
+            list.parallelStream()
+                .filter { it.isDir || try { File(it.path).isFile } catch (_: Throwable) { false } }
+                .collect(java.util.stream.Collectors.toList())
+        } catch (_: Throwable) {
+            list.filter { it.isDir || try { File(it.path).isFile } catch (_: Throwable) { false } }
+        }
     }
 
     fun images(): List<FileItem> = withExtless(query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI), Cat.IMAGE)
@@ -196,12 +208,12 @@ class FileRepo(private val ctx: Context) {
         // 否则删完文档列表里还挂着、再点删除就提示“文件已不存在”
         val merged = withExtless(
             (media + local).filter { seen.add(it.path) }
-                .map { it2 -> localByPath[it2.path] ?: it2 }
-                .filter { it2 -> it2.isDir || try { File(it2.path).isFile } catch (_: Throwable) { false } },
+                .map { it2 -> localByPath[it2.path] ?: it2 },
             Cat.DOC
         )
+        val alive = existingOnly(merged)
         // 媒体库偶尔把 DATE_MODIFIED 记成 0，按时间排序时会沉底、被误认为最旧：用磁盘真实时间补上
-        return merged.map { it2 ->
+        return alive.map { it2 ->
             if (it2.modified > 0) it2 else {
                 val t = try { File(it2.path).lastModified() } catch (_: Throwable) { 0L }
                 if (t > 0) it2.copy(modified = t) else it2
@@ -222,7 +234,7 @@ class FileRepo(private val ctx: Context) {
         // 极少数机型/ROM 不支持 LOWER 选择时，退回完整媒体列表，绝不把安装包页变成空白
         val rows = if (fast.isEmpty()) allMediaFiles().filter(apkFilter) else fast
         return withExtless(
-            rows.filter { File(it.path).isFile }
+            existingOnly(rows)
                 .map { it.copy(modified = File(it.path).lastModified().takeIf { m -> m > 0 } ?: it.modified) },
             Cat.APP
         ).sortedByDescending { it.modified }
