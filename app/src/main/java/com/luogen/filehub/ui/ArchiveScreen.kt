@@ -55,12 +55,11 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     // 第一次返回只会清搜索，看起来就是「点了没反应，要按两次」
     var filter by remember(path) { mutableStateOf("") }
     // 压缩包内部当前所在的“文件夹”（以 / 结尾的前缀，空 = 根）
-    var prefix by remember(path) {
-        val saved = AppState.archivePrefix(path)
-        mutableStateOf(if (saved.isEmpty() || saved.endsWith("/")) saved else "$saved/")
-    }
-    // 这一层要活过“点文件 → 预览 → 返回”：写进 AppState，重组后照样回来
-    SideEffect { AppState.setArchivePrefix(path, prefix) }
+    // 直接用 AppState 里的共享状态（不是页面内私有变量）：
+    // 页面重建后，旧的返回回调也改得到同一个状态，不会再出现「第一次返回没反应」
+    val prefixState = remember(path) { AppState.archivePrefixState(path) }
+    var prefix by prefixState
+    if (prefix.isNotEmpty() && !prefix.endsWith("/")) prefix = "$prefix/"
     var pendingEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var nestedEntry by remember { mutableStateOf<ArchiveEntry?>(null) }
     var doneDir by remember { mutableStateOf<String?>(null) }
@@ -103,9 +102,11 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     }
     LaunchedEffect(path) { focusMgr.clearFocus(force = true) }
     fun upOneLevel(): Boolean {
+        // 读 AppState 而不是闭包里的旧值：页面被重建过也退得对
+        val cur = AppState.archivePrefix(path).let { if (it.isNotEmpty() && !it.endsWith("/")) "$it/" else it }
         return when {
             filter.isNotBlank() -> { clearFilter(); true }
-            prefix.isNotEmpty() -> { prefix = prefix.substringBeforeLast('/', ""); true }
+            cur.isNotEmpty() -> { prefix = cur.substringBeforeLast('/', ""); true }
             else -> false
         }
     }

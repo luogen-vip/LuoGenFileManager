@@ -510,6 +510,8 @@ sealed class Screen {
     data class TextView(val path: String) : Screen()
     // 本地网页：用内置 WebView 真渲染（可切源码、可外部浏览器打开、可分享）
     data class WebView(val path: String) : Screen()
+    /** 直接看一个网址（搜索、粘贴链接用），不落地文件 */
+    data class WebUrl(val url: String) : Screen()
     // 文档：docx/xlsx/pptx/odt/rtf/doc 还原排版后用 WebView 渲染，可富文本编辑另存
     data class DocView(val path: String) : Screen()
     data class PdfView(val path: String) : Screen()
@@ -549,6 +551,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.ExternalVideo -> "extvideo|" + enc(uri) + "|" + enc(name)
     is Screen.TextView -> "text|" + enc(path)
     is Screen.WebView -> "web|" + enc(path)
+    is Screen.WebUrl -> "weburl|" + enc(url)
     is Screen.DocView -> "doc|" + enc(path)
     is Screen.PdfView -> "pdf|" + enc(path)
     is Screen.ArchiveView -> "archive|" + enc(path)
@@ -602,6 +605,7 @@ private fun routeToScreen(route: String): Screen? {
         }
         "text" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.TextView(it.absolutePath) }
         "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.WebView(it.absolutePath) }
+        "weburl" -> path(1)?.let { Screen.WebUrl(it) }
         "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
         "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
         "model3d" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Model3D(it.absolutePath) }

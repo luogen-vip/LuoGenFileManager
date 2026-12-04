@@ -547,6 +547,16 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     }
                 }
                 if (query.isNotBlank()) PathJumpBar(nav, query, cat)
+                // 搜索框里是网址 / “引擎:关键词”时，给一条「去网页」入口（本地有同名也照常列在下面）
+                if (query.isNotBlank()) {
+                    SearchIntentBar(raw = query, localCount = display.size) { hit ->
+                        val url = when (hit) {
+                            is com.luogen.filehub.data.SearchIntent.Result.Url -> hit.url
+                            is com.luogen.filehub.data.SearchIntent.Result.Search -> hit.url
+                        }
+                        nav.push(Screen.WebUrl(url))
+                    }
+                }
                 val hint = pathRes?.note ?: ""
                 if (query.isNotBlank() && hint.isNotEmpty()) PathHintBar(hint)
                 Spacer(Modifier.height(4.dp))

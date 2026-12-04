@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -109,7 +111,8 @@ private class BlobBridge(
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-fun WebViewerScreen(nav: NavStack, path: String) {
+fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
+    val isUrl = startUrl != null
     val ctx = androidx.compose.ui.platform.LocalContext.current
     SystemBars(dark = false)
     val file = remember(path) { File(path) }
@@ -118,6 +121,7 @@ fun WebViewerScreen(nav: NavStack, path: String) {
     var title by remember { mutableStateOf(file.name) }
     var toast by remember { mutableStateOf<String?>(null) }
     var dlHint by remember { mutableStateOf<String?>(null) }
+    var engineDlg by remember { mutableStateOf(false) }
 
     // 页面里点返回：优先退回上一页，退到头才离开这个页面
     BackHandler(enabled = true) {
@@ -130,6 +134,8 @@ fun WebViewerScreen(nav: NavStack, path: String) {
         kotlinx.coroutines.delay(2200)
         if (toast == t) toast = null
     }
+    if (engineDlg) EngineSettingsDialog { engineDlg = false }
+
     LaunchedEffect(dlHint) {
         val t = dlHint ?: return@LaunchedEffect
         kotlinx.coroutines.delay(3200)
@@ -158,6 +164,20 @@ fun WebViewerScreen(nav: NavStack, path: String) {
                         )
                     }
                     IconButton(onClick = {
+                        // 系统下载器里的东西都在这儿，一点就跳到下载列表
+                        try {
+                            ctx.startActivity(
+                                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (_: Throwable) {
+                            toast = "这台设备没有下载列表界面"
+                        }
+                    }) { Icon(Icons.Filled.Download, "下载", tint = TextMain) }
+                    IconButton(onClick = { engineDlg = true }) {
+                        Icon(Icons.Filled.Settings, "默认搜索", tint = TextMain)
+                    }
+                    if (!isUrl) IconButton(onClick = {
                         // 源码用语法高亮看，比纯文本舒服
                         if (com.luogen.filehub.data.CodeLang.of(com.luogen.filehub.model.extOf(path)) != null) {
                             nav.push(Screen.CodeView(path))
@@ -180,7 +200,7 @@ fun WebViewerScreen(nav: NavStack, path: String) {
                     }) {
                         Icon(Icons.Filled.OpenInBrowser, "浏览器", tint = TextMain)
                     }
-                    IconButton(onClick = {
+                    if (!isUrl) IconButton(onClick = {
                         FileOps.share(ctx, listOf(FileItem(path = path, name = file.name, mime = "text/html")))
                     }) {
                         Icon(Icons.Filled.Share, "分享", tint = TextMain)
@@ -197,7 +217,7 @@ fun WebViewerScreen(nav: NavStack, path: String) {
         }
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            if (!file.exists()) {
+            if (!isUrl && !file.exists()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("这个网页文件已经不在了", color = TextDim)
                 }
@@ -329,7 +349,7 @@ fun WebViewerScreen(nav: NavStack, path: String) {
                                 }
                             }
                             webRef = this
-                            loadUrl(Uri.fromFile(file).toString())
+                            if (startUrl != null) loadUrl(startUrl) else loadUrl(Uri.fromFile(file).toString())
                         }
                     },
                     onRelease = { w ->
