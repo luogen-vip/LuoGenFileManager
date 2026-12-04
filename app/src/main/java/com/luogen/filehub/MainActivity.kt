@@ -164,8 +164,9 @@ class MainActivity : ComponentActivity() {
         // 兜底：万一 onCreate 那一下没接到（系统重建、intent 被后置等），回到前台时再认一次
         try {
             val web = webUrlOf(intent)
-            if (web != null && web != handledWebUrl) {
-                startExternalWeb(web)
+            if (web != null) {
+                // 网址就走网页通道，别再当成文件去读一遍
+                if (web != handledWebUrl) startExternalWeb(web)
             } else {
                 val req = externalReqOf(intent)
                 if (req != null && req.uri.toString() != handledIntentUri) startExternalOpen(req)
@@ -245,6 +246,8 @@ class MainActivity : ComponentActivity() {
         } ?: return null
         val scheme = uri.scheme?.lowercase()
         if (scheme.isNullOrBlank()) return null
+        // 网址不是文件：交给网页通道，这里直接退出，避免又提示“读取不到文件内容”
+        if (scheme == "http" || scheme == "https") return null
         return try {
             // 有些文件管理器不带 type，从 content provider 或后缀再取一次，避免“能选到我们、却判定不出类型”
             val mime = i.type?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
