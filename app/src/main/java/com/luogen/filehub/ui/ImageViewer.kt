@@ -431,26 +431,32 @@ private fun ImagePage(
 
     fun startFling(v: Offset) {
         if (scale <= 1.01f) return
-        var vx = v.x
-        var vy = v.y
-        if (kotlin.math.abs(vx) < 80f && kotlin.math.abs(vy) < 80f) return
+        if (v.getDistance() < 30f) return
+        // 抛的速度放大：轻扫一下也能飞出去一大段，像滚列表那种“一甩就走好远”
+        var vx = v.x * 2.8f
+        var vy = v.y * 2.8f
         flingJob?.cancel()
         flingJob = pagerScope.launch {
             var last = 0L
-            while (kotlin.math.abs(vx) > 12f || kotlin.math.abs(vy) > 12f) {
+            while (kotlin.math.abs(vx) > 8f || kotlin.math.abs(vy) > 8f) {
                 val dt = withFrameNanos { now ->
                     val d = if (last == 0L) 0.016f else ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.04f)
                     last = now
                     d
                 }
-                offset = clamped(Offset(offset.x + vx * dt, offset.y + vy * dt), scale)
-                // 摩擦：越滑越慢，松手后还会顺着惯性再走一段
-                val f = kotlin.math.exp(-2.2f * dt)
+                val want = Offset(offset.x + vx * dt, offset.y + vy * dt)
+                val got = clamped(want, scale)
+                offset = got
+                // 顶到边界就停住，不做无意义的空转
+                if (got.x != want.x) vx = 0f
+                if (got.y != want.y) vy = 0f
+                val f = kotlin.math.exp(-1.5f * dt)
                 vx *= f
                 vy *= f
             }
         }
     }
+
     Box(
         Modifier
             .fillMaxSize()
