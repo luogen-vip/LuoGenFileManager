@@ -422,6 +422,39 @@ private fun ImagePage(
     var size by remember { mutableStateOf(IntSize.Zero) }
     var paged by remember { mutableStateOf(false) }
     LaunchedEffect(scale) { onZoomChange(scale > 1.01f) }
+
+    // 放大后拖动：跟手的同时给一点“甩出去”的惯性，不是一格一格挪
+    val pagerScope = rememberCoroutineScope()
+    var flingJob by remember(path) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    fun clamped(o: Offset, s: Float): Offset {
+        val mx = (size.width * (s - 1f) / 2f).coerceAtLeast(0f)
+        val my = (size.height * (s - 1f) / 2f).coerceAtLeast(0f)
+        return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
+    }
+
+    fun startFling(v: Offset) {
+        if (scale <= 1.01f) return
+        var vx = v.x
+        var vy = v.y
+        if (kotlin.math.abs(vx) < 240f && kotlin.math.abs(vy) < 240f) return
+        flingJob?.cancel()
+        flingJob = pagerScope.launch {
+            var last = 0L
+            while (kotlin.math.abs(vx) > 40f || kotlin.math.abs(vy) > 40f) {
+                val dt = withFrameNanos { now ->
+                    val d = if (last == 0L) 0.016f else ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.04f)
+                    last = now
+                    d
+                }
+                offset = clamped(Offset(offset.x + vx * dt, offset.y + vy * dt), scale)
+                // 摩擦：越滑越慢，松手后大概再走一小段就停
+                val f = kotlin.math.exp(-5.5f * dt)
+                vx *= f
+                vy *= f
+            }
+        }
+    }
     Box(
         Modifier
             .fillMaxSize()
@@ -442,15 +475,20 @@ private fun ImagePage(
             .pointerInput(path, size) {
                 // 只有双指、或者已经放大时才接管手势；没放大时单指左右滑必须交给翻页
                 awaitEachGesture {
+                    flingJob?.cancel()
                     var multi = false
                     var active = true
+                    val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                    var releaseV = Offset.Zero
                     while (active) {
                         val event = awaitPointerEvent()
+                        event.changes.firstOrNull()?.let { tracker.addPosition(it.uptimeMillis, it.position) }
                         val pressed = event.changes.count { it.pressed }
                         if (pressed >= 2) multi = true
                         if (multi || scale > 1.01f) {
                             val zoom = event.calculateZoom()
-                            val pan = event.calculatePan()
+                            // 1.15 倍跟手：放大后一次滑动能挪得更远，不然总感觉一格一格挪
+                            val pan = event.calculatePan() * 1.15f
                             val ns = (scale * zoom).coerceIn(1f, 5f)
                             val mx = (size.width * (ns - 1f) / 2f).coerceAtLeast(0f)
                             val my = (size.height * (ns - 1f) / 2f).coerceAtLeast(0f)
@@ -473,9 +511,19 @@ private fun ImagePage(
                             }
                             event.changes.forEach { it.consume() }
                         }
-                        if (event.changes.all { !it.pressed }) active = false
+                        if (event.changes.all { !it.pressed }) {
+                            active = false
+                            releaseV = try {
+                                val v = tracker.calculateVelocity()
+                                Offset(v.x, v.y)
+                            } catch (_: Throwable) {
+                                Offset.Zero
+                            }
+                        }
                     }
+                    val flipped = paged
                     paged = false
+                    if (!flipped) startFling(releaseV)
                 }
             },
         contentAlignment = Alignment.Center
