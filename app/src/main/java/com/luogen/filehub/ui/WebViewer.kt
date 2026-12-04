@@ -160,33 +160,52 @@ private data class OpenTarget(
 /** 列出系统里所有能打开这个链接的 App（浏览器、抖音、网盘…），让用户自己挑 */
 private fun queryOpenTargets(ctx: Context, url: String): List<OpenTarget> {
     val out = ArrayList<OpenTarget>()
+    val seen = HashSet<String>()
     try {
         val pm = ctx.packageManager
         val uri = Uri.parse(url)
-        // 查两遍：普通 VIEW + BROWSABLE 的，两边合起来才是全部能打开的 App
-        val found = ArrayList<android.content.pm.ResolveInfo>()
+
+        fun consume(list: List<android.content.pm.ResolveInfo>) {
+            for (ri in list) {
+                val ai = ri.activityInfo ?: continue
+                if (ai.packageName == ctx.packageName) continue
+                if (!seen.add(ai.packageName)) continue
+                val label = try { ri.loadLabel(pm).toString() } catch (_: Throwable) { ai.packageName }
+                val icon = try {
+                    val d = ri.loadIcon(pm)
+                    val w = if (d.intrinsicWidth > 0) d.intrinsicWidth else 96
+                    val h = if (d.intrinsicHeight > 0) d.intrinsicHeight else 96
+                    val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                    val cv = android.graphics.Canvas(bmp)
+                    d.setBounds(0, 0, w, h)
+                    d.draw(cv)
+                    bmp
+                } catch (_: Throwable) { null }
+                out.add(OpenTarget(ai.packageName, ai.name, label, icon))
+            }
+        }
+
         for (i in listOf(
             Intent(Intent.ACTION_VIEW, uri),
             Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
         )) {
-            try { found.addAll(pm.queryIntentActivities(i, 0)) } catch (_: Throwable) {}
+            try { consume(pm.queryIntentActivities(i, 0)) } catch (_: Throwable) {}
         }
-        for (ri in found) {
-            val ai = ri.activityInfo ?: continue
-            if (ai.packageName == ctx.packageName) continue
-            if (out.any { it.pkg == ai.packageName }) continue
-            val label = try { ri.loadLabel(pm).toString() } catch (_: Throwable) { ai.packageName }
-            val icon = try {
-                val d = ri.loadIcon(pm)
-                val w = if (d.intrinsicWidth > 0) d.intrinsicWidth else 96
-                val h = if (d.intrinsicHeight > 0) d.intrinsicHeight else 96
-                val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-                val cv = android.graphics.Canvas(bmp)
-                d.setBounds(0, 0, w, h)
-                d.draw(cv)
-                bmp
-            } catch (_: Throwable) { null }
-            out.add(OpenTarget(ai.packageName, ai.name, label, icon))
+
+        // 有些系统（含国产 ROM）即使声明了可见性，全局查询也只回默认浏览器。
+        // 兜底：按包逐个问「你这个包里有没有能打开这个链接的页面」，显式指定包名就不受默认应用过滤。
+        if (out.size <= 1) {
+            val pkgs = try { pm.getInstalledPackages(0) } catch (_: Throwable) { emptyList() }
+            for (p in pkgs) {
+                val pkg = p.packageName ?: continue
+                if (pkg == ctx.packageName || seen.contains(pkg)) continue
+                for (i in listOf(
+                    Intent(Intent.ACTION_VIEW, uri).setPackage(pkg),
+                    Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(pkg)
+                )) {
+                    try { consume(pm.queryIntentActivities(i, 0)) } catch (_: Throwable) {}
+                }
+            }
         }
     } catch (_: Throwable) {}
     return out
