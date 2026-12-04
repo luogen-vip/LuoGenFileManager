@@ -92,7 +92,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     // 0=深色棋盘 1=白底 2=纯黑；透明图（图标、白色描边）换底就能看清
     var bgMode by remember { mutableStateOf(0) }
     // 看原图：按原始像素 1:1 解码（放大看细节时才需要，默认还是采样版，省内存）
-    var wantFull by remember { mutableStateOf(false) }
+    var wantFull by remember { mutableStateOf(true) }
 
     /**
      * 返回键归图片页自己管。
@@ -107,7 +107,6 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
 
     LaunchedEffect(pagerState.currentPage) {
         zoomed = false
-        wantFull = false
         pages.getOrNull(pagerState.currentPage)?.let { Prefs.setLastViewer("image", it) }
     }
 
@@ -490,10 +489,13 @@ private fun ImagePage(
                         val pressed = event.changes.count { it.pressed }
                         if (pressed >= 2) multi = true
                         if (multi || scale > 1.01f) {
-                            val zoom = event.calculateZoom()
+                            // 只有确实按着两根以上手指才算缩放；手指抬起那一下
+                            // calculateZoom 会突然给出一个小于 1 的值，把已经放大的比例缩回去，
+                            // 结果可拖动范围变得很小——看起来就是“怎么滑都只挪一小点”
+                            val zoom = if (pressed >= 2) event.calculateZoom() else 1f
                             // 1.5 倍跟手：放大后一次滑动能挪得更远，不然总感觉一格一格挪
                             val pan = event.calculatePan() * 1.5f
-                            val ns = (scale * zoom).coerceIn(1f, 5f)
+                            val ns = (scale * zoom).coerceIn(1f, 8f)
                             val mx = (size.width * (ns - 1f) / 2f).coerceAtLeast(0f)
                             val my = (size.height * (ns - 1f) / 2f).coerceAtLeast(0f)
                             val nx = (offset.x + pan.x).coerceIn(-mx, mx)
