@@ -553,7 +553,9 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             val needScan = media.isEmpty() || media.size < 3 || q.contains(".") || media.any { it.size <= 0L }
             val extraScan = if (needScan) try { repo.scanFallback(q, 200) } catch (_: Throwable) { emptyList() } else emptyList()
             val mine = try { com.luogen.filehub.data.CryptIndex.find(q) } catch (_: Throwable) { emptyList() }
-            (media + extraScan + mine).distinctBy { it.path }.map { it2 ->
+            // 文件夹不在 MediaStore 里，单独从目录索引里捞
+            val dirs = try { com.luogen.filehub.data.DirIndex.find(q) } catch (_: Throwable) { emptyList() }
+            (media + extraScan + mine + dirs).distinctBy { it.path }.map { it2 ->
                 val f = java.io.File(it2.path)
                 if (f.exists()) it2.copy(size = f.length(), modified = f.lastModified()) else it2
             }
