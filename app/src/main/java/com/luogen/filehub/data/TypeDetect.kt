@@ -200,7 +200,7 @@ object TypeDetect {
             e in ARCHIVE_EXT || e in TypeDetectExtra.ARCHIVE_EXT || e in TypeDetectWide.ARCHIVE_EXT || e.matches(Regex("(\\d{3}|r\\d{2}|z\\d{2})")) ||
                 mime.contains("zip") || mime.contains("compressed") || mime.contains("x-7z") -> Cat.ARCHIVE
             e in DOC_EXT || e in TypeDetectExtra.DOC_EXT || e in TypeDetectWide.DOC_EXT || e in TypeDetectExtra.TEXT_EXT || e in TypeDetectWide.TEXT_EXT ||
-                e in CodeLangMore.EXT || mime.startsWith("text/") || mime.contains("pdf") ||
+                e in CodeLangMore.EXT || e in FormatMore.DOC_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
                 mime.contains("word") || mime.contains("sheet") || mime.contains("presentation") ||
                 mime.contains("officedocument") -> Cat.DOC
             else -> Cat.FILE
@@ -1246,6 +1246,7 @@ object TypeDetect {
         all.addAll(TypeDetectWide.LABELS.keys)
         all.addAll(CodeLang.EXT)
         all.addAll(CodeLangMore.EXT)
+        all.addAll(FormatMore.EXT)
         return all.size
     }
 
@@ -1265,6 +1266,7 @@ object TypeDetect {
         more5Label(e)?.let { return it }
         more6Label(e)?.let { return it }
         more7Label(e)?.let { return it }
+        FormatMore.labelOf(e)?.let { return it }
         CodeLangMore.labelOf(e)?.let { return it }
         CodeLang.labelOf(e)?.let { return it }
         TypeDetectWide.labelOf(e)?.let { return it }
