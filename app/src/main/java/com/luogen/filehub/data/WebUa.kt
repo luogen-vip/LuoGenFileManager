@@ -50,6 +50,10 @@ object WebUa {
     private const val KEY = "web_ua_key"
     private const val CUSTOM = "web_ua_custom"
 
+    /** 电脑版 UA：页面按电脑布局排，需要“不缩成一屏 + 可左右拖” */
+    fun isDesktop(key: String = currentKey()): Boolean =
+        key == "pc-chrome" || key == "pc-edge" || key == "mac-safari"
+
     fun currentKey(): String = Prefs.uiString(KEY, "chrome").ifBlank { "chrome" }
 
     fun custom(): String = Prefs.uiString(CUSTOM, "")

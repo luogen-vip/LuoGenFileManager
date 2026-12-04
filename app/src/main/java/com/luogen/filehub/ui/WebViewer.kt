@@ -225,9 +225,20 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         onDismiss = { showUa = false },
         onChanged = { ua ->
             try {
-                webRef?.settings?.userAgentString = ua
-                webRef?.reload()
+                val desktop = com.luogen.filehub.data.WebUa.isDesktop()
+                webRef?.settings?.apply {
+                    userAgentString = ua
+                    loadWithOverviewMode = !desktop
+                    useWideViewPort = true
+                    textZoom = 100
+                    setSupportZoom(true)
+                    builtInZoomControls = true
+                    displayZoomControls = false
+                }
+                val cur = webRef?.url
+                if (!cur.isNullOrBlank()) webRef?.loadUrl(cur) else webRef?.reload()
                 addrErr = null
+                toast = if (desktop) "已切到电脑版，可以左右拖动看完整页面" else "已切换浏览器标识"
             } catch (_: Throwable) {}
         }
     )
@@ -251,8 +262,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         containerColor = BgDeep,
         topBar = {
             Column(Modifier.background(SurfaceDark)) {
+                CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 38.dp) {
                 Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 0.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 0.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = { nav.pop() }) {
@@ -342,6 +354,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     }) {
                         Icon(Icons.Filled.Share, "分享", tint = TextMain)
                     }
+                }
                 }
                 Row(
                     Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 2.dp),
@@ -441,7 +454,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 databaseEnabled = true
                                 allowFileAccess = true
                                 allowContentAccess = true
-                                loadWithOverviewMode = true
+                                // 电脑版 UA：别把整页缩成一屏（缩了就字小还拖不动），保持原始宽度可以左右拖
+                                loadWithOverviewMode = !com.luogen.filehub.data.WebUa.isDesktop()
                                 useWideViewPort = true
                                 setSupportZoom(true)
                                 builtInZoomControls = true
