@@ -249,6 +249,30 @@ object Thumbs {
         try { failed.clear() } catch (_: Throwable) {}
     }
 
+    /**
+     * 原图模式：按原始像素 1:1 解码，且不强制 sRGB（只有真解成 16 位才降级，否则保留原色彩空间）。
+     * 只给“放大看细节 / 用户主动点原图”用，普通浏览还是用采样版本，免得吃内存。
+     */
+    suspend fun loadFull(ctx: Context, path: String): ImageBitmap? {
+        val key = "full|$path"
+        cache.get(key)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            gate.acquire()
+            val bmp = try {
+                decodeAny(path, 0, keepColor = true)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                gate.release()
+            }
+            bmp?.let {
+                val ib = it.asImageBitmap()
+                try { cache.put(key, ib) } catch (_: Throwable) {}
+                ib
+            }
+        }
+    }
+
     suspend fun load(ctx: Context, path: String, isVideo: Boolean, req: Int = 320): ImageBitmap? {
         val key = "$req|$path"
         cache.get(key)?.let { return it }
@@ -305,7 +329,7 @@ object Thumbs {
      * 系统图库因为是自己直接喂给 ImageView 才正常。
      * 所以这里统一强制解成 sRGB + ARGB_8888，解不出来再退回 BitmapFactory。
      */
-    fun decodeAny(path: String, req: Int): Bitmap? {
+    fun decodeAny(path: String, req: Int, keepColor: Boolean = false): Bitmap? {
         val f = File(path)
         if (!f.exists() || f.length() == 0L) return null
         var bmp: Bitmap? = null
@@ -315,12 +339,14 @@ object Thumbs {
                 bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
                     val w = info.size.width
                     val h = info.size.height
-                    val scale = maxOf(1, minOf(w, h) / req)
+                    val scale = if (req <= 0) 1 else maxOf(1, minOf(w, h) / req)
                     decoder.setTargetSampleSize(scale)
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    try {
-                        decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB))
-                    } catch (_: Throwable) {
+                    if (!keepColor) {
+                        try {
+                            decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB))
+                        } catch (_: Throwable) {
+                        }
                     }
                 }
             } catch (_: Throwable) {
@@ -332,7 +358,9 @@ object Thumbs {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, opts)
                 var sample = 1
-                while (opts.outWidth / sample > req * 2 && opts.outHeight / sample > req * 2) sample *= 2
+                if (req > 0) {
+                    while (opts.outWidth / sample > req * 2 && opts.outHeight / sample > req * 2) sample *= 2
+                }
                 BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.ARGB_8888
