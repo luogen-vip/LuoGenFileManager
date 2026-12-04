@@ -674,7 +674,10 @@ fun BrowseScreen(
                 val list = selItems
                 runOp("正在移入回收站") {
                     withContext(Dispatchers.IO) {
-                        "已移入回收站 ${FileOps.deleteToTrash(ctx, list)} 项"
+                        run {
+                            val n = FileOps.deleteToTrash(ctx, list)
+                            if (n > 0) "已移入回收站 $n 项" else (FileOps.lastTrashError ?: "移入失败")
+                        }
                     }
                 }
             }
