@@ -1,0 +1,117 @@
+package com.luogen.filehub.data
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import java.io.File
+
+/** 一次游戏会话：加载内核 -> load_game -> 音频线程 -> 原生推帧 */
+class RetroSession(private val ctx: Context, val romPath: String, val core: RetroCore) {
+
+    var error: String? = null
+        private set
+
+    private var track: AudioTrack? = null
+    private var audioThread: Thread? = null
+
+    @Volatile
+    private var audioRun = false
+
+    private val stateDir: File by lazy { File(ctx.filesDir, "states").apply { mkdirs() } }
+
+    fun start(): Boolean {
+        if (!RetroPlayer.isArm64) {
+            error = "这台设备是 32 位，内置内核只提供 arm64 版本"
+            return false
+        }
+        val lib = File(ctx.applicationInfo.nativeLibraryDir, core.lib)
+        if (!lib.exists()) {
+            error = "内核 ${core.lib} 不在安装包里"
+            return false
+        }
+        if (!RetroPlayer.loadCore(lib.absolutePath)) {
+            error = RetroPlayer.lastError()
+            return false
+        }
+        val sys = File(ctx.filesDir, "system").apply { mkdirs() }
+        val sav = File(ctx.filesDir, "saves").apply { mkdirs() }
+        if (!RetroPlayer.setup(romPath, sys.absolutePath, sav.absolutePath)) {
+            error = RetroPlayer.lastError()
+            return false
+        }
+        startAudio()
+        RetroPlayer.start()
+        return true
+    }
+
+    private fun startAudio() {
+        val sr = RetroPlayer.sampleRate().let { if (it in 22050..48000) it else 48000 }
+        val minBuf = AudioTrack.getMinBufferSize(
+            sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT
+        )
+        val bytes = maxOf(minBuf, sr / 2 * 4)
+        val t = try {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_GAME)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sr)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .build()
+                )
+                .setBufferSizeInBytes(bytes)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+        } catch (_: Throwable) {
+            null
+        } ?: return
+        track = t
+        try { t.play() } catch (_: Throwable) { return }
+        audioRun = true
+        audioThread = Thread {
+            val buf = ShortArray(2048)
+            while (audioRun) {
+                val n = try { RetroPlayer.readAudio(buf) } catch (_: Throwable) { 0 }
+                if (n > 0) {
+                    try { t.write(buf, 0, n) } catch (_: Throwable) { }
+                } else {
+                    try { Thread.sleep(4) } catch (_: InterruptedException) { break }
+                }
+            }
+        }.also { it.isDaemon = true; it.start() }
+    }
+
+    fun stop() {
+        audioRun = false
+        try { audioThread?.join(600) } catch (_: Throwable) { }
+        try { track?.pause() } catch (_: Throwable) { }
+        try { track?.flush() } catch (_: Throwable) { }
+        try { track?.release() } catch (_: Throwable) { }
+        track = null
+        try { RetroPlayer.stop() } catch (_: Throwable) { }
+    }
+
+    fun stateFile(slot: Int): File {
+        val name = File(romPath).name
+        return File(stateDir, "$name.$slot.st")
+    }
+
+    fun save(slot: Int): String {
+        val f = stateFile(slot)
+        return if (RetroPlayer.saveState(f.absolutePath)) "已存档到槽位 $slot（${f.length() / 1024} KB）"
+        else RetroPlayer.lastError()
+    }
+
+    fun load(slot: Int): String {
+        val f = stateFile(slot)
+        if (!f.exists()) return "槽位 $slot 还没有存档"
+        return if (RetroPlayer.loadState(f.absolutePath)) "已读取槽位 $slot" else RetroPlayer.lastError()
+    }
+}

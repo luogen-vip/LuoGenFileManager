@@ -34,3 +34,11 @@ target_include_directories(unrarjni PRIVATE ${CPA})
 
 find_library(log-lib log)
 target_link_libraries(unrarjni ${log-lib})
+
+# ---------- 内置 libretro 模拟器前端 ----------
+add_library(rgplayer SHARED retro.cpp)
+set_target_properties(rgplayer PROPERTIES CXX_STANDARD 17)
+find_library(egl-lib EGL)
+find_library(gles-lib GLESv2)
+find_library(android-lib android)
+target_link_libraries(rgplayer ${log-lib} ${android-lib} ${egl-lib} ${gles-lib} dl)
