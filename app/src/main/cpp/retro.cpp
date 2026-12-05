@@ -118,6 +118,26 @@ enum {
 };
 enum { RETRO_MEMORY_SAVE_RAM = 0 };
 
+// libretro 硬件渲染（GPU 内核用）
+typedef void (*retro_hw_context_reset_t)(void);
+typedef unsigned (*retro_hw_get_current_framebuffer_t)(void);
+typedef void *(*retro_hw_get_proc_address_t)(const char *sym);
+
+struct retro_hw_render_callback {
+    unsigned context_type;
+    retro_hw_context_reset_t context_reset;
+    retro_hw_get_current_framebuffer_t get_current_framebuffer;
+    retro_hw_get_proc_address_t get_proc_address;
+    bool depth;
+    bool stencil;
+    bool bottom_left_origin;
+    unsigned version_major;
+    unsigned version_minor;
+    bool cache_context;
+    retro_hw_context_reset_t context_destroy;
+    const char *extensions;
+};
+
 typedef void (*fn_void)(void);
 typedef bool (*fn_load)(const struct retro_game_info *);
 typedef void (*fn_unload)(void);
@@ -170,6 +190,9 @@ static std::string g_systemDir, g_saveDir, g_romPath, g_errm;
 static std::map<std::string, std::string> g_vars;
 
 static unsigned g_pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
+// 很多内核（FCEUmm、Snes9x…）直接把 ROM 数据指针留着用，不能释放
+static std::vector<uint8_t> g_romData;
+static bool g_hwRender = false;
 
 // 视频帧 CPU 副本
 static std::vector<uint8_t> g_fb;
@@ -250,9 +273,17 @@ static bool envCb(unsigned cmd, void *data) {
             return true;
         case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
             return true;
-        case RETRO_ENVIRONMENT_SET_HW_RENDER:
-            // 本前端只做软件渲染：内核若坚持要 GPU 上下文，就走它会自己降级的分支
-            return false;
+        case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+            retro_hw_render_callback *cb = (retro_hw_render_callback *) data;
+            if (!cb || !g_glReady) return false;
+            if (cb->context_type != 2 && cb->context_type != 3) return false;
+            cb->get_current_framebuffer = [](void) -> unsigned { return 0; };
+            cb->get_proc_address = [](const char *n) -> void * { return (void *) eglGetProcAddress(n); };
+            if (cb->version_major == 0) cb->version_major = cb->context_type == 3 ? 3 : 2;
+            g_hwRender = true;
+            LOGI("hw render accepted, es%d", (int) cb->version_major);
+            return true;
+        }
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             retro_variable *v = (retro_variable *) data;
             if (!v || !v->key) return false;
@@ -541,22 +572,20 @@ static void *runLoop(void *) {
     double frameDur = 1.0 / (g_fps > 1.0 ? g_fps : 60.0);
     double next = nowSec();
     while (g_running.load()) {
+        if (g_core.run) g_core.run();
         {
             std::lock_guard<std::mutex> lk(g_wmtx);
-            if (g_glReady && g_glWindow != g_window) glDestroy();
-            if (g_window && !g_glReady) {
-                if (!glInit(g_window)) {
-                    LOGE("gl init failed");
-                    glDestroy();
+            if (g_glReady && g_glWindow == g_window) {
+                eglMakeCurrent(g_dpy, g_surf, g_surf, g_ctx);
+                if (g_hwRender) {
+                    eglSwapBuffers(g_dpy, g_surf);
                 } else {
-                    g_glWindow = g_window;
+                    drawFrame();
                 }
             }
             for (auto w : g_retired) ANativeWindow_release(w);
             g_retired.clear();
         }
-        if (g_core.run) g_core.run();
-        if (g_glReady && g_window) drawFrame();
 
         if (g_ff.load()) continue;
         next += frameDur;
@@ -686,7 +715,7 @@ Java_com_luogen_filehub_data_RetroPlayer_setup(JNIEnv *env, jobject, jstring rom
     gi.meta = nullptr;
 
     // 内核不要求完整路径时，按 libretro 规范把文件读进内存一起给它（很多老内核只认 data）
-    std::vector<uint8_t> romData;
+    g_romData.clear();
     bool needPathOnly = true;
     if (g_core.getinfo && !si.need_fullpath) needPathOnly = false;
     if (!needPathOnly) {
@@ -696,11 +725,11 @@ Java_com_luogen_filehub_data_RetroPlayer_setup(JNIEnv *env, jobject, jstring rom
         fseek(rf, 0, SEEK_END);
         sz = ftell(rf);
         fseek(rf, 0, SEEK_SET);
-        if (sz > 0 && sz < (700L * 1024 * 1024)) {
-            romData.resize((size_t) sz);
-            size_t rd = fread(romData.data(), 1, (size_t) sz, rf);
+        if (sz > 0 && sz < (512L * 1024 * 1024)) {
+            g_romData.resize((size_t) sz);
+            size_t rd = fread(g_romData.data(), 1, (size_t) sz, rf);
             if (rd == (size_t) sz) {
-                gi.data = romData.data();
+                gi.data = g_romData.data();
                 gi.size = (size_t) sz;
             }
         }
@@ -708,8 +737,7 @@ Java_com_luogen_filehub_data_RetroPlayer_setup(JNIEnv *env, jobject, jstring rom
     }
 
     if (!g_core.load(&gi)) { g_errm = "内核拒绝加载这个文件（格式不支持 / 文件损坏 / 缺少 BIOS）"; return JNI_FALSE; }
-    romData.clear();
-    romData.shrink_to_fit();
+    // 注意：不释放 g_romData —— 内核运行期间会一直引用这块内存
     g_loaded = true;
     if (g_core.setctl) g_core.setctl(0, RETRO_DEVICE_JOYPAD);
 
@@ -728,8 +756,17 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_setSurface(JNIEnv *env, jobject, jobject surface) {
     ANativeWindow *w = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     std::lock_guard<std::mutex> lk(g_wmtx);
-    if (g_window) g_retired.push_back(g_window); // 等 GL 线程销毁上下文后再释放，避免悬挂
+    if (g_glReady) glDestroy();
+    if (g_window) g_retired.push_back(g_window);
     g_window = w;
+    if (w) {
+        if (glInit(w)) {
+            g_glWindow = w;
+            LOGI("gl ready %dx%d", 0, 0);
+        } else {
+            LOGE("gl init on setSurface failed");
+        }
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -764,6 +801,9 @@ Java_com_luogen_filehub_data_RetroPlayer_stop(JNIEnv *, jobject) {
     if (g_inited && g_core.deinit) g_core.deinit();
     g_inited = false;
     if (g_core.handle) { dlclose(g_core.handle); g_core = Core(); }
+    g_romData.clear();
+    g_romData.shrink_to_fit();
+    g_hwRender = false;
     g_vars.clear();
     g_fbNew.store(false);
 }

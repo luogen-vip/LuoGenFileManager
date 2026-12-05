@@ -22,15 +22,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -58,20 +63,30 @@ fun RetroScreen(nav: NavStack, path: String) {
         }
     }
     val session = remember(path) { core?.let { RetroSession(ctx, path, it) } }
+    val rects = remember { mutableStateMapOf<Int, Rect>() }
 
     var error by remember { mutableStateOf<String?>(null) }
     var ff by remember { mutableStateOf(false) }
     var scan by remember { mutableStateOf(false) }
     var slot by remember { mutableStateOf(1) }
-    var playing by remember { mutableStateOf(false) }
+    var surfaceReady by remember { mutableStateOf(false) }
+    var started by remember { mutableStateOf(false) }
 
     fun tip(m: String) = Toast.makeText(ctx, m, Toast.LENGTH_SHORT).show()
 
+    // 等 Surface 与 GL 上下文就绪再加载内核：GPU 内核在 load_game 里就要用 GL
+    LaunchedEffect(surfaceReady) {
+        if (surfaceReady && !started && session != null) {
+            started = true
+            if (!session.start()) error = session.error
+        }
+    }
+
     DisposableEffect(path) {
-        val s = session
-        if (s != null && core?.gpu == true) error = "这个内核需要 GPU 渲染，请回 ROM 页用外部模拟器打开"
-        else if (s != null && !s.start()) error = s.error
-        onDispose { s?.stop() }
+        onDispose {
+            started = false
+            session?.stop()
+        }
     }
 
     DisposableEffect(Unit) {
@@ -101,7 +116,7 @@ fun RetroScreen(nav: NavStack, path: String) {
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(h: SurfaceHolder) {
                             RetroPlayer.setSurface(h.surface)
-                            playing = true
+                            surfaceReady = true
                         }
 
                         override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, ht: Int) {
@@ -110,7 +125,7 @@ fun RetroScreen(nav: NavStack, path: String) {
 
                         override fun surfaceDestroyed(h: SurfaceHolder) {
                             RetroPlayer.setSurface(null)
-                            playing = false
+                            surfaceReady = false
                         }
                     })
                 }
@@ -118,8 +133,56 @@ fun RetroScreen(nav: NavStack, path: String) {
             modifier = Modifier.fillMaxSize()
         )
 
+        // 全屏多点触控层：按键矩形来自真实布局，支持多指同按、手指滑动换键
+        Box(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                awaitPointerEventScope {
+                    val owned = HashMap<Long, Int>()
+                    while (true) {
+                        val e = awaitPointerEvent()
+                        for (ch in e.changes) {
+                            val pid = ch.id.value
+                            if (!ch.pressed) {
+                                owned.remove(pid)?.let { RetroPlayer.setButton(it, false) }
+                                continue
+                            }
+                            var hit: Int? = null
+                            for ((id, r) in rects) {
+                                if (r.contains(ch.position)) {
+                                    hit = id
+                                    break
+                                }
+                            }
+                            val prev = owned[pid]
+                            if (prev != hit) {
+                                if (prev != null) RetroPlayer.setButton(prev, false)
+                                if (hit != null) {
+                                    RetroPlayer.setButton(hit, true)
+                                    owned[pid] = hit
+                                } else {
+                                    owned.remove(pid)
+                                }
+                            }
+                        }
+                        val alive = e.changes.map { it.id.value }.toSet()
+                        val iter = owned.keys.iterator()
+                        while (iter.hasNext()) {
+                            val k = iter.next()
+                            if (k !in alive) {
+                                owned[k]?.let { b -> RetroPlayer.setButton(b, false) }
+                                iter.remove()
+                            }
+                        }
+                    }
+                }
+            }
+        )
+
         if (error != null || core == null) {
-            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
+            Column(
+                Modifier.fillMaxSize().padding(24.dp),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center
+            ) {
                 Text(
                     core?.let { "内置内核：${it.label}（${it.engine}）" } ?: "这个文件没有匹配的内置内核",
                     color = Color(0xFFFFC857), fontSize = 16.sp, fontWeight = FontWeight.SemiBold
@@ -134,7 +197,48 @@ fun RetroScreen(nav: NavStack, path: String) {
             }
         }
 
-        // 顶部工具条
+        if (error == null && core != null) {
+            Box(Modifier.fillMaxSize().padding(start = 14.dp, bottom = 10.dp), contentAlignment = Alignment.BottomStart) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    PadKey("▲", 4, 46.dp, rects)
+                    Row {
+                        PadKey("◀", 6, 46.dp, rects)
+                        Spacer(Modifier.width(46.dp))
+                        PadKey("▶", 7, 46.dp, rects)
+                    }
+                    PadKey("▼", 5, 46.dp, rects)
+                }
+            }
+
+            Box(Modifier.fillMaxSize().padding(end = 16.dp, bottom = 10.dp), contentAlignment = Alignment.BottomEnd) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    PadKey("Y", 1, 44.dp, rects)
+                    Row {
+                        PadKey("X", 9, 44.dp, rects)
+                        Spacer(Modifier.width(44.dp))
+                        PadKey("A", 8, 44.dp, rects)
+                    }
+                    PadKey("B", 0, 44.dp, rects)
+                }
+            }
+
+            Box(Modifier.fillMaxSize().padding(top = 44.dp, start = 12.dp), contentAlignment = Alignment.TopStart) {
+                PadKey("L", 10, 60.dp, rects, round = false)
+            }
+            Box(Modifier.fillMaxSize().padding(top = 44.dp, end = 12.dp), contentAlignment = Alignment.TopEnd) {
+                PadKey("R", 11, 60.dp, rects, round = false)
+            }
+
+            Box(Modifier.fillMaxSize().padding(bottom = 12.dp), contentAlignment = Alignment.BottomCenter) {
+                Row {
+                    PadKey("SELECT", 2, 62.dp, rects, round = false)
+                    Spacer(Modifier.width(10.dp))
+                    PadKey("START", 3, 62.dp, rects, round = false)
+                }
+            }
+        }
+
+        // 工具条最后画，优先接收点击
         Row(
             Modifier.fillMaxSize().padding(start = 10.dp, top = 8.dp, end = 10.dp),
             verticalAlignment = Alignment.Top
@@ -162,54 +266,9 @@ fun RetroScreen(nav: NavStack, path: String) {
             ToolKey("退出", 50.dp, 30.dp) { nav.pop() }
             Spacer(Modifier.width(8.dp))
             Text(
-                (core?.label ?: "") + if (playing) "" else "（等画面）",
+                core?.label ?: "",
                 color = Color(0xCCFFFFFF), fontSize = 11.sp, modifier = Modifier.padding(top = 9.dp)
             )
-        }
-
-        if (error == null && core != null) {
-            // 左下 ▲▼◀▶
-            Box(Modifier.fillMaxSize().padding(start = 14.dp, bottom = 10.dp), contentAlignment = Alignment.BottomStart) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    PadKey("▲", 4, 46.dp)
-                    Row {
-                        PadKey("◀", 6, 46.dp)
-                        Spacer(Modifier.width(46.dp))
-                        PadKey("▶", 7, 46.dp)
-                    }
-                    PadKey("▼", 5, 46.dp)
-                }
-            }
-
-            // 右下 Y / X / B / A
-            Box(Modifier.fillMaxSize().padding(end = 16.dp, bottom = 10.dp), contentAlignment = Alignment.BottomEnd) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    PadKey("Y", 1, 44.dp)
-                    Row {
-                        PadKey("X", 9, 44.dp)
-                        Spacer(Modifier.width(44.dp))
-                        PadKey("A", 8, 44.dp)
-                    }
-                    PadKey("B", 0, 44.dp)
-                }
-            }
-
-            // L / R 肩键
-            Box(Modifier.fillMaxSize().padding(top = 44.dp, start = 12.dp), contentAlignment = Alignment.TopStart) {
-                PadKey("L", 10, 60.dp, round = false)
-            }
-            Box(Modifier.fillMaxSize().padding(top = 44.dp, end = 12.dp), contentAlignment = Alignment.TopEnd) {
-                PadKey("R", 11, 60.dp, round = false)
-            }
-
-            // START / SELECT
-            Box(Modifier.fillMaxSize().padding(bottom = 12.dp), contentAlignment = Alignment.BottomCenter) {
-                Row {
-                    PadKey("SELECT", 2, 62.dp, round = false)
-                    Spacer(Modifier.width(10.dp))
-                    PadKey("START", 3, 62.dp, round = false)
-                }
-            }
         }
     }
 }
@@ -234,21 +293,21 @@ private fun ToolKey(label: String, w: Dp, h: Dp, onClick: () -> Unit) {
     }
 }
 
-/** 按住=按下，松开=抬起 */
+/** 只负责画和上报位置，按下/抬起统一由全屏触控层处理 */
 @Composable
-private fun PadKey(label: String, id: Int, size: Dp, round: Boolean = true) {
+private fun PadKey(
+    label: String,
+    id: Int,
+    size: Dp,
+    rects: MutableMap<Int, Rect>,
+    round: Boolean = true
+) {
     Box(
         Modifier
-            .size(if (round) size else size)
+            .size(size)
+            .onGloballyPositioned { c -> rects[id] = c.boundsInRoot() }
             .clip(if (round) CircleShape else RoundedCornerShape(10.dp))
-            .background(Color(0x38FFFFFF))
-            .pointerInput(id) {
-                detectTapGestures(onPress = {
-                    RetroPlayer.setButton(id, true)
-                    try { tryAwaitRelease() } catch (_: Throwable) { }
-                    RetroPlayer.setButton(id, false)
-                })
-            },
+            .background(Color(0x38FFFFFF)),
         contentAlignment = Alignment.Center
     ) {
         Text(label, color = Color(0xF2FFFFFF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)

@@ -92,15 +92,13 @@ fun RomScreen(nav: NavStack, path: String) {
             val core = remember(path) {
                 RetroCores.coreFor(path) ?: sys?.let { RetroCores.coreForSystem(it.short, ext) }
             }
-            if (core != null && !core.gpu && RetroPlayer.isArm64) {
+            if (core != null && RetroPlayer.isArm64) {
                 Button(
                     onClick = { nav.push(Screen.Retro(path)) },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("内置内核直接玩（" + core.engine + "）") }
+                ) { Text("内置内核直接玩（" + core.engine + (if (core.gpu) " · GPU" else "") + "）") }
                 Spacer(Modifier.height(4.dp))
                 Text("不用装任何模拟器：画面、按键、存档都在本应用里。", color = RomDim, fontSize = 11.sp)
-            } else if (core != null && core.gpu) {
-                Text("这个机型的内核要吃 GPU 上下文，本版内置前端只做软件渲染，先用下面的外部模拟器打开；GPU 前端我在下一版接着做。", color = Color(0xFFF0B96B), fontSize = 12.sp)
             } else if (core != null) {
                 Text("这台设备是 32 位，内置内核只提供 arm64 版本。", color = Color(0xFFF0B96B), fontSize = 12.sp)
             } else {
