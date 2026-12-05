@@ -154,6 +154,14 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
             modifier = Modifier.fillMaxSize()
         )
 
+        if (started && error == null && hint == null) {
+            Text(
+                "正在启动内核…（大镜像要十几秒）",
+                color = Color(0x99FFFFFF), fontSize = 12.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 120.dp)
+            )
+        }
+
         hint?.let { t ->
             Text(
                 t, color = Color(0xCCFFB86B), fontSize = 10.sp,

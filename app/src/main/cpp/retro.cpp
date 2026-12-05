@@ -969,6 +969,11 @@ static void applySurfaceLocked(ANativeWindow *w) {
     LOGI("soft surface %dx%d", ANativeWindow_getWidth(w), ANativeWindow_getHeight(w));
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_luogen_filehub_data_RetroPlayer_glReady(JNIEnv *, jobject) {
+    return (g_gpuCore && g_glReady) ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_setSurface(JNIEnv *env, jobject, jobject surface) {
     ANativeWindow *w = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
