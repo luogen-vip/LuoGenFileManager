@@ -56,7 +56,11 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
         EmuLog.log(ctx, "core loaded ok")
         val sys = File(ctx.filesDir, "system").apply { mkdirs() }
         val sav = File(ctx.filesDir, "saves").apply { mkdirs() }
-        val loadPath = DiscHelper.resolve(ctx, romPath)
+        // 街机：把游戏包和父 romset/BIOS 拉到同一个工作目录，FBNeo 才找得到
+        val loadPath = if (core.id == "fbneo" || core.id == "mame") {
+            ArcadePrep.prepare(ctx, File(romPath)).absolutePath
+        } else DiscHelper.resolve(ctx, romPath)
+        EmuLog.log(ctx, "load path=${loadPath.substringAfterLast('/')}")
         if (!RetroPlayer.setup(loadPath, sys.absolutePath, sav.absolutePath)) {
             error = RetroPlayer.lastError()
             EmuLog.log(ctx, "fail: setup ${RetroPlayer.lastError()}")
