@@ -961,7 +961,10 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 if (roms.isNotEmpty()) {
                     val out = com.luogen.filehub.data.GameRom.extractRom(ctx, zf, roms)
                     if (out != null) {
-                        nav.push(Screen.Retro(out.absolutePath))
+                        ctx.startActivity(
+                            android.content.Intent(ctx, com.luogen.filehub.ui.EmuActivity::class.java)
+                                .putExtra("rom", out.absolutePath)
+                        )
                         return
                     }
                 }

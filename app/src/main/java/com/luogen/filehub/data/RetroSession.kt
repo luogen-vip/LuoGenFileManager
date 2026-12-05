@@ -21,8 +21,8 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
     private val stateDir: File by lazy { File(ctx.filesDir, "states").apply { mkdirs() } }
 
     fun start(): Boolean {
+        // 不再在启动时清空崩溃记录：只有正常退出（stop）才清，崩溃了要留给用户看
         val crash = File(ctx.filesDir, "crash_last.txt")
-        try { crash.delete() } catch (_: Throwable) { }
         try { RetroPlayer.setCrashPath(crash.absolutePath) } catch (_: Throwable) { }
         if (!RetroPlayer.isArm64) {
             error = "这台设备是 32 位，内置内核只提供 arm64 版本"
@@ -115,6 +115,8 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
         try { track?.release() } catch (_: Throwable) { }
         track = null
         try { RetroPlayer.stop() } catch (_: Throwable) { }
+        // 正常退出才算这一局没崩，把上一次的崩溃记录清掉
+        try { File(ctx.filesDir, "crash_last.txt").delete() } catch (_: Throwable) { }
     }
 
     fun stateFile(slot: Int): File {

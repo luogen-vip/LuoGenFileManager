@@ -230,6 +230,15 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- 内置内核播放器：独立进程，内核崩了只死这一条，不牵连主界面 -->
+        <activity
+            android:name=".ui.EmuActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:process=":emu"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|locale|layoutDirection|touchscreen|colorMode"
+            android:theme="@style/Theme.LuoGenFileManager" />
+
         <!-- 格式自检单独进程：某个格式解析把进程崩了，也只崩这一条，不连累主界面 -->
         <service
             android:name=".SelfTestService"

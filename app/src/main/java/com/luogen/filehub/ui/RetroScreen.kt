@@ -53,7 +53,7 @@ import com.luogen.filehub.data.RetroPlayer
 import com.luogen.filehub.data.RetroSession
 
 @Composable
-fun RetroScreen(nav: NavStack, path: String) {
+fun RetroScreen(path: String, onExit: () -> Unit) {
     val ctx = LocalContext.current
     val view = LocalView.current
     val core: RetroCore? = remember(path) {
@@ -118,7 +118,7 @@ fun RetroScreen(nav: NavStack, path: String) {
         if (frames <= 0) hint = "内核没出画面 · $d" else hint = null
     }
 
-    BackHandler { nav.pop() }
+    BackHandler { onExit() }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
@@ -211,7 +211,7 @@ fun RetroScreen(nav: NavStack, path: String) {
                     color = Color(0xFFCCCCCC), fontSize = 13.sp
                 )
                 Spacer(Modifier.height(16.dp))
-                ToolKey("返回", 90.dp, 38.dp) { nav.pop() }
+                ToolKey("返回", 90.dp, 38.dp) { onExit() }
             }
         }
 
@@ -261,7 +261,7 @@ fun RetroScreen(nav: NavStack, path: String) {
             Modifier.fillMaxSize().padding(start = 10.dp, top = 8.dp, end = 10.dp),
             verticalAlignment = Alignment.Top
         ) {
-            ToolKey("返回", 52.dp, 30.dp) { nav.pop() }
+            ToolKey("返回", 52.dp, 30.dp) { onExit() }
             Spacer(Modifier.width(6.dp))
             ToolKey("槽 $slot", 50.dp, 30.dp) { slot = if (slot >= 5) 1 else slot + 1 }
             Spacer(Modifier.width(6.dp))
@@ -281,7 +281,7 @@ fun RetroScreen(nav: NavStack, path: String) {
                 RetroPlayer.setScanlines(scan)
             }
             Spacer(Modifier.width(6.dp))
-            ToolKey("退出", 50.dp, 30.dp) { nav.pop() }
+            ToolKey("退出", 50.dp, 30.dp) { onExit() }
             Spacer(Modifier.width(8.dp))
             Text(
                 core?.label ?: "",
