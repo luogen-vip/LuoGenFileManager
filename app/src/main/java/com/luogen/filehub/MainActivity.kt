@@ -578,6 +578,8 @@ sealed class Screen {
     data class Model3D(val path: String) : Screen()
     /** 字节码 / 可执行文件：dex、class、elf(.so/.o/.ko)、.a、vdex、oat */
     data class Bytecode(val path: String) : Screen()
+    /** 游戏 ROM：识别机型、检查文件头，并交给本机已装模拟器打开 */
+    data class Rom(val path: String) : Screen()
     /** 乐谱：MIDI 钢琴卷帘（可播放）/ MuseScore / MusicXML */
     data class Score(val path: String) : Screen()
     /** 格式自检：内置样本逐条验证 */
@@ -594,6 +596,16 @@ sealed class Screen {
 }
 
 private val FONT_EXT = setOf("ttf", "otf", "ttc", "otc", "dfont", "pfb", "pfm")
+
+/** 直接进 ROM 页的主机格式（zip/7z 这类仍走压缩包浏览） */
+private val ROM_DIRECT_EXT = setOf(
+    "nes", "unf", "unif", "fds", "sfc", "smc", "swc", "fig", "bs",
+    "gb", "gbc", "gba", "nds", "3ds", "cci", "cxi", "3dsx", "n64", "z64", "v64",
+    "md", "gen", "smd", "32x", "sms", "gg", "sg", "pce", "sgx", "ngp", "ngc",
+    "vb", "lnx", "a26", "a52", "a78", "j64", "jag", "vec", "col", "int",
+    "wad", "wbfs", "wia", "rvz", "gcm", "wud", "wux", "wup", "rpx",
+    "nsp", "xci", "nca", "nro", "nsz", "pbp", "cso", "chd", "xex", "xbe", "rom"
+)
 
 private fun enc(s: String): String = try { android.net.Uri.encode(s) } catch (_: Throwable) { s }
 private fun dec(s: String): String = try { android.net.Uri.decode(s) } catch (_: Throwable) { s }
@@ -615,6 +627,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.FontView -> "font|" + enc(path)
     is Screen.Model3D -> "model3d|" + enc(path)
     is Screen.Bytecode -> "bytecode|" + enc(path)
+    is Screen.Rom -> "rom|" + enc(path)
     is Screen.Score -> "score|" + enc(path)
     is Screen.SelfTest -> "selftest"
     is Screen.CodeView -> "code|" + enc(path)
@@ -667,6 +680,7 @@ private fun routeToScreen(route: String): Screen? {
         "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
         "model3d" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Model3D(it.absolutePath) }
         "bytecode" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Bytecode(it.absolutePath) }
+        "rom" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Rom(it.absolutePath) }
         "score" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Score(it.absolutePath) }
         "selftest" -> Screen.SelfTest
         "code" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.CodeView(it.absolutePath) }
@@ -929,8 +943,20 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             val idx = list.indexOf(item.path).coerceAtLeast(0)
             nav.push(Screen.AudioView(list, idx))
         }
-        com.luogen.filehub.model.Cat.ARCHIVE -> nav.push(Screen.ArchiveView(item.path))
+        com.luogen.filehub.model.Cat.ARCHIVE -> {
+            // 游戏 ROM 先看机型与文件头，能交给模拟器就直接给入口；普通压缩包照旧进压缩包浏览
+            if (com.luogen.filehub.data.GameRom.isRomPath(item.path, item.name) &&
+                item.name.substringAfterLast('.', "").lowercase() in ROM_DIRECT_EXT
+            ) nav.push(Screen.Rom(item.path))
+            else nav.push(Screen.ArchiveView(item.path))
+        }
         else -> {
+            // 游戏 ROM（.nes/.gba/.nds/.xci… 平时会被归到「文件」）：先给 ROM 页
+            val e0 = item.ext.lowercase()
+            if (e0 in ROM_DIRECT_EXT) {
+                nav.push(Screen.Rom(item.path))
+                return
+            }
             // 没有后缀（比如把「你好.txt」改名成「你好」）：按内容判断它到底是什么，照样用对的查看器打开
             val ext0 = item.ext
             val effExt = if (ext0.isNotEmpty()) ext0
