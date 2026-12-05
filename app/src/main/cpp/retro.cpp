@@ -12,6 +12,9 @@
 #include <unistd.h>
 #include <time.h>
 #include <sys/stat.h>
+#include <signal.h>
+#include <unwind.h>
+#include <fcntl.h>
 
 #include <atomic>
 #include <chrono>
@@ -486,6 +489,9 @@ static bool glInit(ANativeWindow *win) {
     g_texW = g_texH = 0;
     g_texFmt = -1;
     g_glReady = true;
+    // 建好后立刻解绑：同一个 EGL 上下文同一时刻只能在一个线程上 current，
+    // 不解绑的话 UI 线程会一直占着，运行线程每帧的 eglMakeCurrent 会失败，GL 调用就成了“无上下文”
+    eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     return true;
 }
 
@@ -641,6 +647,62 @@ static void loadSram() {
     if (readFile(sramPath(), d, n)) LOGI("sram loaded %zu", n);
 }
 
+// ---------------- 崩溃捕获（内核 SIGSEGV 也留个现场） ----------------
+static char g_crashPath[512] = {0};
+
+struct BtState {
+    int fd;
+    int count;
+};
+
+static _Unwind_Reason_Code btCb(struct _Unwind_Context *ctx, void *arg) {
+    BtState *st = (BtState *) arg;
+    uintptr_t ip = _Unwind_GetIP(ctx);
+    if (ip) {
+        char buf[40];
+        int n = snprintf(buf, sizeof(buf), "%016lx ", (unsigned long) ip);
+        if (n > 0) write(st->fd, buf, (size_t) n);
+        st->count++;
+    }
+    return st->count > 24 ? _URC_END_OF_STACK : _URC_NO_REASON;
+}
+
+static void crashHandler(int sig, siginfo_t *info, void *) {
+    int fd = open(g_crashPath[0] ? g_crashPath : "/dev/null", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        char h[160];
+        int n = snprintf(h, sizeof(h), "signal=%d (%s) addr=%p\nbt: ", sig,
+                         sig == SIGSEGV ? "SEGV" : sig == SIGBUS ? "BUS" : sig == SIGABRT ? "ABRT" : sig == SIGILL ? "ILL" : "?",
+                         info ? info->si_addr : nullptr);
+        if (n > 0) write(fd, h, (size_t) n);
+        BtState st{fd, 0};
+        _Unwind_Backtrace(btCb, &st);
+        write(fd, "\n", 1);
+        close(fd);
+    }
+    _exit(1);
+}
+
+static void installCrashHandler() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    static char altStack[SIGSTKSZ * 4];
+    stack_t ss{};
+    ss.ss_sp = altStack;
+    ss.ss_size = sizeof(altStack);
+    sigaltstack(&ss, nullptr);
+    struct sigaction sa{};
+    sa.sa_sigaction = crashHandler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+    sigaction(SIGABRT, &sa, nullptr);
+    sigaction(SIGILL, &sa, nullptr);
+    sigaction(SIGFPE, &sa, nullptr);
+}
+
 // ---------------- JNI ----------------
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_loadCore(JNIEnv *env, jobject, jstring path) {
@@ -736,7 +798,11 @@ Java_com_luogen_filehub_data_RetroPlayer_setup(JNIEnv *env, jobject, jstring rom
         fclose(rf);
     }
 
-    if (!g_core.load(&gi)) { g_errm = "内核拒绝加载这个文件（格式不支持 / 文件损坏 / 缺少 BIOS）"; return JNI_FALSE; }
+    bool bound = false;
+    if (g_glReady && g_dpy != EGL_NO_DISPLAY) bound = eglMakeCurrent(g_dpy, g_surf, g_surf, g_ctx);
+    bool loadedOk = g_core.load(&gi);
+    if (bound) eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    if (!loadedOk) { g_errm = "内核拒绝加载这个文件（格式不支持 / 文件损坏 / 缺少 BIOS）"; return JNI_FALSE; }
     // 注意：不释放 g_romData —— 内核运行期间会一直引用这块内存
     g_loaded = true;
     if (g_core.setctl) g_core.setctl(0, RETRO_DEVICE_JOYPAD);
@@ -756,6 +822,10 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_setSurface(JNIEnv *env, jobject, jobject surface) {
     ANativeWindow *w = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     std::lock_guard<std::mutex> lk(g_wmtx);
+    if (w && w == g_window && g_glReady) {
+        ANativeWindow_release(w); // 同一个 Surface（surfaceChanged 常见），不重建上下文
+        return;
+    }
     if (g_glReady) glDestroy();
     if (g_window) g_retired.push_back(g_window);
     g_window = w;
@@ -774,7 +844,11 @@ Java_com_luogen_filehub_data_RetroPlayer_start(JNIEnv *, jobject) {
     if (!g_loaded || g_running.load()) return;
     g_running.store(true);
     if (!g_threadOn) {
-        pthread_create(&g_thread, nullptr, runLoop, nullptr);
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 16 * 1024 * 1024); // 老内核递归深，栈给足
+        pthread_create(&g_thread, &attr, runLoop, nullptr);
+        pthread_attr_destroy(&attr);
         g_threadOn = true;
     }
 }
@@ -893,4 +967,12 @@ Java_com_luogen_filehub_data_RetroPlayer_setScanlines(JNIEnv *, jobject, jboolea
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_lastError(JNIEnv *env, jobject) {
     return env->NewStringUTF(g_errm.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_luogen_filehub_data_RetroPlayer_setCrashPath(JNIEnv *env, jobject, jstring path) {
+    const char *p = env->GetStringUTFChars(path, nullptr);
+    snprintf(g_crashPath, sizeof(g_crashPath), "%s", p ? p : "");
+    env->ReleaseStringUTFChars(path, p);
+    installCrashHandler();
 }
