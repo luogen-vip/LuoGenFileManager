@@ -25,6 +25,11 @@ object LocalScan {
     private var docLoaded = false
     private var docBuilding = false
 
+    private var arcAt = 0L
+    private var arcCache: List<FileItem> = emptyList()
+    private var arcLoaded = false
+    private var arcBuilding = false
+
     private var bareAt = 0L
     private var bareCache: Map<Cat, List<FileItem>> = emptyMap()
     private var bareLoaded = false
@@ -33,6 +38,7 @@ object LocalScan {
     fun invalidate() {
         synchronized(lock) {
             docAt = 0L
+            arcAt = 0L
             bareAt = 0L
         }
     }
@@ -122,6 +128,81 @@ object LocalScan {
         }
         walk(root, 0)
         return map.mapValues { (_, v) -> v.sortedByDescending { it.modified } }
+    }
+
+    // ---------------- 压缩包目录（磁盘兜底，补媒体库索引慢半拍的那几条） ----------------
+
+    fun archivesDisk(): List<FileItem> {
+        val now = System.currentTimeMillis()
+        val ready: Boolean
+        val empty: Boolean
+        synchronized(lock) {
+            if (!arcLoaded) {
+                arcLoaded = true
+                arcCache = loadArc()
+                if (arcCache.isNotEmpty()) arcAt = now
+            }
+            ready = arcAt > 0 && now - arcAt < TTL
+            empty = arcCache.isEmpty()
+            if (!ready && !arcBuilding && !empty) {
+                arcBuilding = true
+                startArcRebuild()
+            }
+        }
+        if (ready) return synchronized(lock) { arcCache }
+        if (empty) {
+            val fresh = buildArchives()
+            synchronized(lock) { arcCache = fresh; arcAt = System.currentTimeMillis() }
+            saveArc(fresh)
+            return fresh
+        }
+        return synchronized(lock) { arcCache }
+    }
+
+    private fun startArcRebuild() {
+        Thread {
+            try {
+                val fresh = buildArchives()
+                synchronized(lock) { arcCache = fresh; arcAt = System.currentTimeMillis() }
+                saveArc(fresh)
+                notifyFresh()
+            } catch (_: Throwable) {
+            } finally {
+                synchronized(lock) { arcBuilding = false }
+            }
+        }.start()
+    }
+
+    private fun buildArchives(limit: Int = 400): List<FileItem> {
+        val root = Environment.getExternalStorageDirectory()
+        val out = ArrayList<FileItem>()
+        val skipDirs = setOf("Android", "LOST.DIR", "System Volume Information", ".trash", ".thumbnails", ".cache")
+        var dirs = 0
+        fun walk(d: File, depth: Int) {
+            if (out.size >= limit || dirs > 900) return
+            val list = try { d.listFiles() } catch (_: Throwable) { null } ?: return
+            dirs++
+            for (f in list) {
+                if (out.size >= limit) return
+                if (f.isDirectory) {
+                    val n = f.name
+                    if (depth < 3 && n !in skipDirs && !n.equals("Android", true)) walk(f, depth + 1)
+                } else {
+                    if (f.name.substringAfterLast('.', "").isEmpty()) continue
+                    val isArc = try { TypeDetect.catOf(f.name, "") == Cat.ARCHIVE } catch (_: Throwable) { false }
+                    if (!isArc) continue
+                    out.add(
+                        FileItem(
+                            path = f.absolutePath, name = f.name, size = f.length(),
+                            modified = f.lastModified(), mime = ""
+                        )
+                    )
+                }
+            }
+        }
+        listOf("Download", "Downloads", "Documents", "Desktop", "Bluetooth").forEach { walk(File(root, it), 1) }
+        walk(root, 0)
+        return out
     }
 
     // ---------------- 文档目录 ----------------
@@ -247,6 +328,18 @@ object LocalScan {
             }
         }
         return out
+    }
+
+    private fun saveArc(list: List<FileItem>) {
+        try { cacheFile("ls_arc.txt")?.writeText(encode(list)) } catch (_: Throwable) { }
+    }
+
+    private fun loadArc(): List<FileItem> {
+        return try {
+            val f = cacheFile("ls_arc.txt") ?: return emptyList()
+            if (!f.exists() || f.length() <= 0) return emptyList()
+            decode(f.readText())
+        } catch (_: Throwable) { emptyList() }
     }
 
     private fun saveDocs(list: List<FileItem>) {

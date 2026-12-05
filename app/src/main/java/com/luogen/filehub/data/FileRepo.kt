@@ -221,7 +221,24 @@ class FileRepo(private val ctx: Context) {
         }
     }
 
-    fun archives(): List<FileItem> = withExtless(allMediaFiles().filter(archiveFilter), Cat.ARCHIVE)
+    fun archives(): List<FileItem> {
+        // 媒体库索引常常慢半拍：刚建/刚下载的压缩包还没进库，列表就会少几条，
+        // 这时记下的“第几条”会错位。这里把磁盘扫描结果按路径并进来，保证列表是完整的。
+        val media = allMediaFiles().filter(archiveFilter)
+        val disk = try { LocalScan.archivesDisk() } catch (_: Throwable) { emptyList() }
+        val byPath = LinkedHashMap<String, FileItem>(media.size + disk.size)
+        media.forEach { byPath[it.path] = it }
+        disk.forEach { d ->
+            val cur = byPath[d.path]
+            if (cur == null) byPath[d.path] = d
+            else if (cur.modified <= 0L || cur.size <= 0L)
+                byPath[d.path] = cur.copy(
+                    size = if (cur.size <= 0L) d.size else cur.size,
+                    modified = if (cur.modified <= 0L) d.modified else cur.modified
+                )
+        }
+        return withExtless(existingOnly(byPath.values.toList()), Cat.ARCHIVE)
+    }
 
     /** 只查 .apk，避免每次刷新都把一万多条媒体记录全扫一遍；同时剔除已被删掉的文件 */
     fun apkFiles(): List<FileItem> {
