@@ -108,7 +108,11 @@ fun RomScreen(nav: NavStack, path: String) {
             }
             if (core != null && RetroPlayer.isArm64) {
                 Button(
-                    onClick = { nav.push(Screen.Retro(path)) },
+                    onClick = {
+                        ctx.startActivity(
+                            android.content.Intent(ctx, EmuActivity::class.java).putExtra("rom", path)
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("内置内核直接玩（" + core.engine + (if (core.gpu) " · GPU" else "") + "）") }
                 Spacer(Modifier.height(4.dp))
