@@ -198,6 +198,8 @@ object TypeDetect {
             e == "cue" -> Cat.DOC
             // CloneCD 的 .ccd 也是文本描述
             e == "ccd" -> Cat.DOC
+            // .sub 有两种：MicroDVD 文字字幕（纯文本）与 VobSub 图形字幕（二进制子通道）——都不能当压缩包
+            e == "sub" -> Cat.DOC
             e == "ts" && isTsCode(mime) -> Cat.DOC
             e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || e in TypeDetectWide.VIDEO_EXT || e in TypeDetectUltra.VIDEO_EXT || mime.startsWith("video/") -> Cat.VIDEO
             e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || e in TypeDetectUltra.AUDIO_EXT || mime.startsWith("audio/") -> Cat.AUDIO
@@ -207,7 +209,7 @@ object TypeDetect {
                 e in CodeLangMore.EXT || e in FormatMore.DOC_EXT || e in TypeDetectUltra.DOC_EXT || e in TypeDetectUltra2.DOC_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
                 mime.contains("word") || mime.contains("sheet") || mime.contains("presentation") ||
                 mime.contains("officedocument") -> Cat.DOC
-            else -> Cat.FILE
+            else -> ExtMime.mimeOf(e)?.let { ExtMime.catOfMime(it) } ?: Cat.FILE
         }
     }
 
@@ -218,6 +220,10 @@ object TypeDetect {
         // 是光盘（PS1/PS2/PSP/GC/数据盘）就当镜像，认不出才是图片
         if (byName == Cat.IMAGE && f.name.substringAfterLast('.', "").lowercase() == "img") {
             if (DiscProbe.probe(f).isDisc) return Cat.ARCHIVE
+        }
+        // .dts 既是 DTS 音频也是设备树源码：真去读内容，文本就按代码打开，别甩给播放器
+        if (byName == Cat.AUDIO && f.name.substringAfterLast('.', "").lowercase() == "dts") {
+            try { if (looksText(f)) return Cat.DOC } catch (_: Throwable) {}
         }
         if (byName != Cat.FILE) return byName
         val magic = try { detectByMagic(f) } catch (_: Throwable) { null } ?: return Cat.FILE
@@ -321,6 +327,8 @@ object TypeDetect {
         try { TypeDetectUltra2.magicOf(b) } catch (_: Throwable) { null }?.let { return it }
         try { TypeDetectWide.magicOf(b) } catch (_: Throwable) { null }?.let { return it }
         try { TypeDetectExtra.magicOf(b) } catch (_: Throwable) { null }?.let { return it }
+        // 第三批魔数（视频/音频/字体/可执行/抓包/镜像/归档）
+        try { MagicMore.detect(f) } catch (_: Throwable) { null }?.let { return it }
         // 纯文本：前 64 字节可打印比例
         return if (looksText(f)) "txt" else null
     }
@@ -1155,6 +1163,41 @@ object TypeDetect {
     private fun more7Label(e: String): String? = EXT_LABEL_MORE7[e]
 
     /** 两段/三段组合后缀的完整说明，详情和列表都用这个 */
+    // 一个后缀对应两种以上真实格式时，把两种都写出来（用户要“信息精准、符合逻辑”）
+    private val AMBIGUOUS_LABEL = mapOf(
+        "dts" to "DTS 音频 / 设备树源码（DTS）",
+        "smi" to "SAMI 字幕 / SMILES 分子式",
+        "sub" to "字幕 · SUB（文本字幕或 VobSub 子通道）",
+        "pdb" to "PDB 分子结构 / 调试符号 / Palm 数据库",
+        "pb" to "Protobuf 定义 / TensorFlow 冻结模型",
+        "sav" to "游戏存档 / SPSS 数据文件",
+        "te" to "泰卢固语文本 / SELinux 策略",
+        "am" to "Automake 脚本 / 阿姆哈拉语文本",
+        "pt" to "PyTorch 权重 / 图纸模板",
+        "prt" to "CAD 零件图 / 打印模板",
+        "dat" to "通用数据文件（能认内容就按内容展示）",
+        "ole2" to "OLE2 复合文档（Office 97-2003 / MSI / WPS）",
+        "macho" to "Mach-O 可执行文件（macOS / iOS）",
+        "elf" to "ELF 可执行文件 / 共享库（Linux）",
+        "class" to "Java 字节码",
+        "dex" to "Dalvik 字节码（安卓 DEX）",
+        "riff" to "RIFF 容器（AVI / WAV / WebP）",
+        "iff" to "IFF 交换格式（AIFF / ILBM）",
+        "j2k" to "JPEG 2000 图像",
+        "pcap" to "网络抓包 · PCAP",
+        "pcapng" to "网络抓包 · PCAPNG",
+        "fits" to "FITS 天文数据",
+        "squashfs" to "SquashFS 只读文件系统镜像",
+        "lha" to "LHA / LZH 压缩包",
+        "arj" to "ARJ 压缩包",
+        "torrent" to "BitTorrent 种子",
+        "pem" to "PEM 证书 / 私钥",
+        "asc" to "PGP 公钥 / 签名（ASCII）",
+        "gguf" to "GGUF 大模型权重",
+        "voc" to "Creative VOC 音频",
+        "ani" to "Windows 动态光标",
+    )
+
     private val COMPOUND_LABEL = mapOf(
         "tar.gz" to "TAR.GZ 压缩包", "tar.bz2" to "TAR.BZ2 压缩包", "tar.xz" to "TAR.XZ 压缩包",
         "tar.zst" to "TAR.ZST 压缩包", "tar.lz4" to "TAR.LZ4 压缩包", "tar.lzma" to "TAR.LZMA 压缩包",
@@ -1261,6 +1304,7 @@ object TypeDetect {
         all.addAll(TypeDetectUltra.ARCHIVE_EXT); all.addAll(TypeDetectUltra.DATA_EXT)
         all.addAll(TypeDetectUltra.MISC_EXT)
         all.addAll(TypeDetectUltra2.DOC_EXT); all.addAll(TypeDetectUltra2.MISC_EXT)
+        all.addAll(ExtMime.mimeKeys())
         return all.size
     }
 
@@ -1301,11 +1345,13 @@ object TypeDetect {
         // 后缀有歧义 / 被改名的：先按文件头与包内结构再判断一次
         com.luogen.filehub.data.Ambiguous.label(e, file)?.let { return it }
         COMPOUND_LABEL[e]?.let { return it }
+        AMBIGUOUS_LABEL[e]?.let { return it }
         if (e == "ts" && isTsCode(mime)) return "TypeScript 源码"
         EXT_LABEL[e]?.let { return it }
         SYSTEM_EXT[e]?.let { return it }
         TypeDetectUltra.label(e)?.let { return it }
         TypeDetectUltra2.label(e)?.let { return it }
+        ExtMime.label(e)?.let { return it }
         moreLabel(e)?.let { return it }
         more2Label(e)?.let { return it }
         more3Label(e)?.let { return it }

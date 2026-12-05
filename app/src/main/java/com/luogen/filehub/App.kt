@@ -22,6 +22,8 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
+        // 权威 MIME 扩展表（1716 条）预加载，冷门后缀也能分类+中文说明
+        try { com.luogen.filehub.data.ExtMime.ensure(this) } catch (_: Throwable) {}
         // 记住本应用自己的目录：路径输入时这些地方永远算可读，不能一律当 /data 私有目录拒掉
         try { com.luogen.filehub.ui.PathGuard.registerSelf(this) } catch (_: Throwable) {}
         // 改名成功后立刻让列表里的那一条换成新名字，不用等媒体库重建索引
