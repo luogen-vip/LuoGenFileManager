@@ -163,8 +163,27 @@ fun RomScreen(nav: NavStack, path: String) {
                 }
             }
 
-            // 内核自己的输出（FBNeo 会明说它认不出哪个 romset、缺哪个文件）
+            // 内核说“认得出这个游戏，但缺父包/BIOS”时，直接把要补的包名列出来
             val ct = coreLogTail
+            val needParents = remember(ct, f.name) { parseParentSets(ct, f) }
+            if (needParents.isNotEmpty()) {
+                Spacer(Modifier.height(10.dp))
+                Card2 {
+                    Text("还缺父 romset / BIOS", color = Color(0xFFF0B96B), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "这个包本身没问题，内核也认了，但它要借这几个包里的文件：" + needParents.joinToString("、") { "$it.zip" },
+                        color = RomDim, fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "把上面这些 zip 放到和 ${f.name} 同一个文件夹里（或者导入到 BIOS / 父包），再点开玩就行了。",
+                        color = RomDim, fontSize = 11.sp
+                    )
+                }
+            }
+
+            // 内核自己的输出（FBNeo 会明说它认不出哪个 romset、缺哪个文件）
             if (ct != null) {
                 Spacer(Modifier.height(10.dp))
                 Card2 {
@@ -438,6 +457,16 @@ private fun readCoreLog(ctx: android.content.Context): String? = try {
     val lf = File(ctx.filesDir, "core_last.log")
     if (!lf.exists()) null else lf.readLines().takeLast(8).joinToString("\n").ifEmpty { null }
 } catch (_: Throwable) { null }
+
+private fun parseParentSets(log: String?, self: File): List<String> {
+    if (log == null) return emptyList()
+    val me = self.name.substringBeforeLast('.').lowercase()
+    val line = log.lineSequence().firstOrNull { it.contains("Verify the following romsets") } ?: return emptyList()
+    val tail = line.substringAfter("romsets").trim().trimStart(':', '：').trim()
+    return tail.split(Regex("[ ,]+")).map { it.trim().lowercase() }
+        .filter { it.isNotEmpty() && it.matches(Regex("[a-z0-9_]+")) && it != me }
+        .distinct()
+}
 
 private fun hasNonAscii(n: String): Boolean = n.any { it.code > 127 }
 
