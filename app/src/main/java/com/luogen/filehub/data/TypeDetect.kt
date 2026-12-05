@@ -194,6 +194,10 @@ object TypeDetect {
             e == "apk" || e == "xapk" || e == "apks" || mime == "application/vnd.android.package-archive" -> Cat.APP
             e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || mime.startsWith("image/") -> Cat.IMAGE
             // .ts 既是 MPEG-TS 视频也是 TypeScript；只有明确视频 MIME 才当视频
+            // CUE 是纯文本索引（FILE/TRACK/INDEX），不是音频；进文本预览才看得懂它指向哪个 bin/img
+            e == "cue" -> Cat.DOC
+            // CloneCD 的 .ccd 也是文本描述
+            e == "ccd" -> Cat.DOC
             e == "ts" && isTsCode(mime) -> Cat.DOC
             e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || e in TypeDetectWide.VIDEO_EXT || mime.startsWith("video/") -> Cat.VIDEO
             e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || mime.startsWith("audio/") -> Cat.AUDIO
@@ -1258,6 +1262,11 @@ object TypeDetect {
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
         splitVolumeLabel(name)?.let { return it }
+        if (e == "cue" && file != null) {
+            val txt = runCatching { file.readText(Charsets.ISO_8859_1).take(2048) }.getOrDefault("")
+            val data = Regex("FILE\\s+\"([^\"]+)\"").find(txt)?.groupValues?.get(1)
+            return if (!data.isNullOrBlank()) "光盘索引 · CUE（文本，指向 $data）" else "光盘索引 · CUE（文本）"
+        }
         // .sub 在 CloneCD 光盘旁边是子通道数据，不是字幕
         if (e == "sub" && file != null) {
             val base = file.name.substringBeforeLast('.', file.name)
@@ -1304,6 +1313,8 @@ object TypeDetect {
         TypeDetectExtra.labelOf(e)?.let { return it }
         // 兜底字典：前面所有专门模块都不认识的后缀，这里给一个准确的中文名字（几百种）
         ExtNames.labelOf(e)?.let { return it }
+        // 游戏光盘 / 主机固件 / 掌机包 / 音游音频这类后缀，单独一本字典
+        GameFormats.labelOf(e)?.let { return it }
         val known = when {
             e == "apk" || e == "xapk" -> "APK 安装包"
             e == "apks" -> "APKS 安装包"
