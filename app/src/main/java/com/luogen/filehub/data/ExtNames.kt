@@ -509,6 +509,72 @@ object ExtNames {
     )
 
 
+    // ---------- 第五批：补齐冷门格式（约 190 条） ----------
+    private val MAP5: Map<String, String> = mapOf(
+        // 图像补充（相机原片厂商细分 / 其它编码）
+        "sr2" to "索尼相机原片", "arw2" to "索尼相机原片", "erf" to "爱普生相机原片", "mrw" to "美能达相机原片",
+        "dcr" to "柯达相机原片", "kdc" to "柯达相机原片", "crw" to "佳能相机原片", "srf" to "索尼相机原片",
+        "fff" to "哈苏相机原片", "bay" to "卡西欧相机原片", "cap2" to "尼康相机原片", "iiq2" to "飞思原片",
+        "wdp" to "JPEG XR 图片", "hdp" to "JPEG XR 图片", "jxr" to "JPEG XR 图片", "pic2" to "PC Paintbrush 图片",
+        "pfa" to "PostScript 字体", "cff" to "CFF 字体", "t42" to "Type42 字体", "vfb" to "FontLab 字体",
+        // 视频补充（专业 / 摄像机 / 流）
+        "avs2" to "AVS2 视频", "vpy" to "VapourSynth 脚本", "dgi" to "DGIndex 工程", "r3d" to "RED 摄影机素材",
+        "braw" to "Blackmagic RAW 素材", "crm" to "佳能 Cinema RAW", "m2t" to "MPEG-2 传输流",
+        "m2p" to "MPEG-2 节目流", "tp" to "MPEG 传输流", "trp" to "MPEG 传输流", "pvr" to "PVR 录像",
+        "sdr2" to "SDR 录像", "cpi" to "AVCHD 片段", "moff" to "Sony 片段元数据", "mod2" to "JVC 录像",
+        // 音频补充
+        "w64" to "Sony Wave64 音频", "rf64" to "RF64 音频", "bwf" to "广播 WAV", "sd2" to "Sound Designer II",
+        "sdii" to "Sound Designer II", "cda" to "CD 音轨", "oma" to "Sony OMA 音频", "aa3" to "ATRAC3 音频",
+        "at3" to "ATRAC3 音频", "at9" to "ATRAC9 音频", "mka3" to "Matroska 音频", "mp3pro" to "MP3 Pro 音频",
+        // 办公 / 排版补充
+        "wri" to "Windows 写字板文档", "wps2" to "WPS 文档", "sxw2" to "OpenOffice 文档",
+        "qxb" to "QuarkXPress 文档", "qxl" to "QuarkXPress 图书", "fm" to "FrameMaker 文档",
+        "book" to "FrameMaker 图书", "indt" to "InDesign 模板", "inx" to "InDesign 交换文档",
+        "pmd" to "PageMaker 文档", "pm6" to "PageMaker 文档", "mif" to "FrameMaker 交换文档",
+        // 数据库补充
+        "fmp12" to "FileMaker 数据库", "accde" to "Access 编译数据库", "accdr" to "Access 运行时",
+        "mde" to "Access 编译数据库", "ade" to "Access 项目", "adp" to "Access 项目",
+        "sqlitedb" to "SQLite 数据库", "sqlite3-journal" to "SQLite 回滚日志",
+        "db-wal" to "数据库预写日志", "db-shm" to "数据库共享内存", "gdb" to "GDB 调试数据库",
+        // 气象 / 地球科学
+        "grib" to "GRIB 气象数据", "grib2" to "GRIB2 气象数据", "bufr" to "BUFR 观测数据",
+        "hdf4" to "HDF4 科学数据", "sav2" to "SPSS 数据", "zsav" to "SPSS 压缩数据", "por" to "SPSS 便携数据",
+        "grb" to "GRIB 气象数据", "nc4" to "NetCDF-4 数据", "ncx" to "NetCDF 索引",
+        // 压缩 / 校验 / 分卷补充
+        "zpaq" to "ZPAQ 压缩包", "paq8" to "PAQ8 压缩包", "par2" to "PAR2 校验文件", "rcl" to "RAR 恢复记录",
+        "rct" to "RAR 恢复卷", "z03" to "ZIP 分卷", "z05" to "ZIP 分卷", "r01" to "RAR 分卷",
+        "s00" to "自解压分卷", "sqz" to "SQZ 压缩包", "yz1" to "Yamazaki 压缩包",
+        // 安装 / 打包补充
+        "appimage2" to "AppImage 程序", "flatpak2" to "Flatpak 包", "snap2" to "Snap 包",
+        "pkg2" to "macOS 安装包", "mpkg" to "macOS 组件包", "msix2" to "MSIX 安装包",
+        "air" to "Adobe AIR 安装包", "jad" to "JAD 描述文件", "cod" to "COD 描述文件",
+        "bar" to "BlackBerry 归档", "sis" to "Symbian 安装包", "sisx" to "Symbian 安装包",
+        "cab3" to "CAB 压缩包", "xap" to "Silverlight 安装包", "appxupload" to "Windows 商店上传包",
+        // 设计 / 素材补充
+        "abr" to "Photoshop 笔刷", "asl" to "Photoshop 样式", "atn" to "Photoshop 动作",
+        "pat" to "Photoshop 图案", "grd" to "Photoshop 渐变", "csh" to "Photoshop 自定义形状",
+        "8bf" to "Photoshop 插件", "8bi" to "Photoshop 插件", "acb" to "ACB 色板", "aco" to "Photoshop 色板",
+        "ase2" to "Adobe 色板", "swatches" to "色板文件", "brushset" to "Procreate 笔刷集",
+        "procreate2" to "Procreate 画稿", "afassets" to "Affinity 素材",
+        // 音乐 / 工程
+        "als" to "Ableton Live 工程", "flp" to "FL Studio 工程", "cpr" to "Cubase 工程",
+        "ptx" to "Pro Tools 工程", "ptf" to "Pro Tools 工程", "rpp" to "REAPER 工程",
+        "aup" to "Audacity 工程", "aup3" to "Audacity 工程", "sesx" to "Audition 会话",
+        "logicx" to "Logic Pro 工程", "band" to "GarageBand 工程", "mus" to "MuseScore 工程",
+        "mscz" to "MuseScore 压缩工程", "dorico" to "Dorico 工程", "sib" to "Sibelius 工程",
+        "npr" to "Nuendo 工程", "veg" to "Vegas 工程", "fcpxml" to "Final Cut 工程交换",
+        // 视频剪辑工程
+        "prproj" to "Premiere 工程", "aep" to "After Effects 工程", "aet" to "After Effects 模板",
+        "drp" to "DaVinci Resolve 工程", "kdenlive" to "Kdenlive 工程", "mlt" to "MLT 工程",
+        "osp" to "OpenShot 工程", "imovieproj" to "iMovie 工程",
+        // 其它专业
+        "map2" to "地图数据", "mpk" to "地图包", "mpkx" to "ArcGIS 地图包", "lpk" to "图层包",
+        "tpk" to "瓦片包", "vtpk" to "矢量瓦片包", "mmpk" to "移动地图包", "nmf" to "导航数据",
+        "e00" to "ArcInfo 交换格式", "gml" to "GML 地理标记", "kml2" to "KML 地标",
+        "sdc" to "Smart Data Compression", "dgn2" to "MicroStation 图纸"
+    )
+
+
     private val LONGER: List<Pair<String, String>> by lazy {
         MAP.entries.filter { it.key.contains('.') }.map { it.key to it.value }
     }
@@ -521,10 +587,11 @@ object ExtNames {
         MAP2[e]?.let { return it }
         MAP3[e]?.let { return it }
         MAP4[e]?.let { return it }
+        MAP5[e]?.let { return it }
         // 复合后缀（cue/bin 之类）：先看整段，再看最后一段
         LONGER.firstOrNull { e.endsWith("." + it.first) || e == it.first }?.let { return it.second }
         return null
     }
 
-    val count: Int get() = MAP.size + MAP2.size + MAP3.size + MAP4.size
+    val count: Int get() = MAP.size + MAP2.size + MAP3.size + MAP4.size + MAP5.size
 }
