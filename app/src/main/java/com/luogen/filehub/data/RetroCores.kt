@@ -18,7 +18,8 @@ data class RetroCore(
 object RetroCores {
 
     val cores: List<RetroCore> = listOf(
-        RetroCore("fceumm", "libcore_fceumm.so", "FC / 红白机", "FCEUltra", setOf("nes", "unf", "unif", "fds")),
+        RetroCore("nestopia", "libcore_nestopia.so", "FC / 红白机", "Nestopia", setOf("nes", "unf", "unif", "fds")),
+        RetroCore("fceumm", "libcore_fceumm.so", "FC / 红白机", "FCEUltra", setOf()),
         RetroCore("snes9x", "libcore_snes9x.so", "SFC / 超级任天堂", "Snes9x", setOf("sfc", "smc", "swc", "fig", "bs")),
         RetroCore("gambatte", "libcore_gambatte.so", "Game Boy / GBC", "Gambatte", setOf("gb", "gbc")),
         RetroCore("mgba", "libcore_mgba.so", "GBA 掌机", "mGBA", setOf("gba")),
@@ -40,7 +41,8 @@ object RetroCores {
         RetroCore("mupen", "libcore_mupen64plus_next_gles2.so", "N64", "Mupen64Plus-Next", setOf("n64", "z64", "v64", "ndd"), gpu = true),
         RetroCore("flycast", "libcore_flycast.so", "Dreamcast / Naomi", "Flycast", setOf("gdi", "cdi", "chd"), gpu = true),
         RetroCore("ppsspp", "libcore_ppsspp.so", "PSP", "PPSSPP", setOf("cso", "iso"), gpu = true),
-        RetroCore("mame", "libcore_mame2003_plus.so", "街机（MAME）", "MAME 2003-Plus", setOf("zip", "fba", "mame")),
+        RetroCore("mame2010", "libcore_mame2010.so", "街机（MAME）", "MAME 2010", setOf("zip", "fba", "mame")),
+        RetroCore("mame", "libcore_mame2003_plus.so", "街机（MAME 2003+）", "MAME 2003-Plus", setOf()),
         RetroCore("citra", "libcore_citra.so", "3DS", "Citra", setOf("3ds", "cci", "cxi", "3dsx"), gpu = true),
         RetroCore("dolphin", "libcore_dolphin.so", "GameCube / Wii", "Dolphin", setOf("wbfs", "wia", "rvz", "gcm", "wad"), gpu = true),
         RetroCore("pcsx2", "libcore_pcsx2.so", "PS2", "PCSX2", emptySet(), gpu = true),
@@ -64,7 +66,7 @@ object RetroCores {
     fun coreForSystem(short: String, ext: String): RetroCore? {
         val e = ext.lowercase()
         when (short) {
-            "NES" -> return byId["fceumm"]
+            "NES" -> return byId["nestopia"] ?: byId["fceumm"]
             "SNES" -> return byId["snes9x"]
             "GB", "GBC" -> return byId["gambatte"]
             "GBA" -> return byId["mgba"]
@@ -84,7 +86,7 @@ object RetroCores {
             "GC/Wii" -> return byId["dolphin"]
             "PSP" -> return byId["ppsspp"]
             "DISC" -> return byId["pcsx"]
-            "ARCADE" -> return byId["mame"]
+            "ARCADE" -> return byId["mame2010"] ?: byId["mame"]
         }
         return null
     }
