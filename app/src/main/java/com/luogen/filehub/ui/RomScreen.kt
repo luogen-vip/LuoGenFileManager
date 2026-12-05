@@ -16,7 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -75,6 +78,8 @@ fun RomScreen(nav: NavStack, path: String) {
     }
     val emus = remember(path) { GameRom.installedEmulators(ctx, sys) }
     var note by remember { mutableStateOf<String?>(null) }
+    var coreLogTail by remember { mutableStateOf(readCoreLog(ctx)) }
+    var renameTo by remember { mutableStateOf<String?>(null) }
 
     fun toast(m: String) = Toast.makeText(ctx, m, Toast.LENGTH_LONG).show()
 
@@ -140,13 +145,40 @@ fun RomScreen(nav: NavStack, path: String) {
                 }
             }
 
+            // 内核自己的输出（FBNeo 会明说它认不出哪个 romset、缺哪个文件）
+            val ct = coreLogTail
+            if (ct != null) {
+                Spacer(Modifier.height(10.dp))
+                Card2 {
+                    Text("内核原始输出（FBNeo / 内核自己打的字）", color = RomDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(ct, color = RomDim, fontSize = 10.sp)
+                    if (ext0 in setOf("zip", "7z", "fba", "mame") && looksLikeNameError(ct)) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "FBNeo 靠“压缩包文件名”认游戏：数字名或改过的名字（像 3000528.zip）它不认。" +
+                                "把包改回标准 setname（wof.zip / kovsh.zip / mshvsf.zip 这种）就能进。",
+                            color = Color(0xFFF0B96B), fontSize = 11.sp
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "按标准名重命名…",
+                            color = Color(0xFF8AB4F8), fontSize = 12.sp,
+                            modifier = Modifier.clickable { renameTo = f.name }
+                        )
+                    }
+                }
+            }
+
             // 上一次的运行日志（加载到哪一步、出没出帧），黑屏时最有用
             var runLog by remember { mutableStateOf(com.luogen.filehub.data.EmuLog.tail(ctx, 10)) }
             val lcOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
             DisposableEffect(lcOwner) {
                 val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
-                    if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME)
+                    if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                         runLog = com.luogen.filehub.data.EmuLog.tail(ctx, 16)
+                        coreLogTail = readCoreLog(ctx)
+                    }
                 }
                 lcOwner.lifecycle.addObserver(obs)
                 onDispose { lcOwner.lifecycle.removeObserver(obs) }
@@ -341,11 +373,60 @@ fun RomScreen(nav: NavStack, path: String) {
                 Text("这些由模拟器读写：.sav/.srm 是存档，.cht 是金手指，.ips/.bps 是 ROM 补丁。", color = RomDim, fontSize = 11.sp)
             }
 
+            val rn = renameTo
+            if (rn != null) {
+                var input by remember(rn) { mutableStateOf(guessSetName(ctx, f)) }
+                AlertDialog(
+                    onDismissRequest = { renameTo = null },
+                    title = { Text("改成 FBNeo 认的标准名") },
+                    text = {
+                        Column {
+                            Text("只改文件名，内容不动。改完回来重新点这个游戏。", color = RomDim, fontSize = 12.sp)
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedTextField(value = input, onValueChange = { input = it }, singleLine = true)
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val target = input.trim()
+                            val dst = File(f.parentFile, if (target.endsWith(".zip", true)) target else "$target.zip")
+                            val ok = runCatching {
+                                if (dst.exists()) dst.delete()
+                                f.renameTo(dst)
+                            }.getOrDefault(false)
+                            renameTo = null
+                            if (ok) {
+                                toast("已改名为 " + dst.name + "，重新点这个游戏")
+                                nav.pop()
+                            } else toast("改名失败（可能没有写权限）")
+                        }) { Text("改") }
+                    },
+                    dismissButton = { TextButton(onClick = { renameTo = null }) { Text("取消") } }
+                )
+            }
+
             Spacer(Modifier.height(14.dp))
             Text("路径：$path", color = RomDim, fontSize = 11.sp)
             Spacer(Modifier.height(28.dp))
         }
     }
+}
+
+private fun readCoreLog(ctx: android.content.Context): String? = try {
+    val lf = File(ctx.filesDir, "core_last.log")
+    if (!lf.exists()) null else lf.readLines().takeLast(8).joinToString("\n").ifEmpty { null }
+} catch (_: Throwable) { null }
+
+private fun looksLikeNameError(t: String): Boolean {
+    val low = t.lowercase()
+    return low.contains("romset") || low.contains("not found") || low.contains("unknown") ||
+        low.contains("missing") || low.contains("no driver")
+}
+
+/** 猜一个候选名：包里第一个文件名里带字母的，取它的前缀当提示（猜不中也能手改） */
+private fun guessSetName(ctx: android.content.Context, f: File): String {
+    val base = f.name.substringBeforeLast('.', f.name)
+    return base
 }
 
 @Composable

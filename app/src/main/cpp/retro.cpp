@@ -5,6 +5,7 @@
 #include <android/log.h>
 #include <android/native_window.h>
 #include <android/native_window_jni.h>
+#include <cstdarg>
 #include <EGL/egl.h>
 #include <GLES2/gl2.h>
 #include <dlfcn.h>
@@ -225,6 +226,21 @@ static ANativeWindow *g_window = nullptr;
 static ANativeWindow *g_glWindow = nullptr;
 static std::vector<ANativeWindow *> g_retired;
 static bool g_glReady = false;
+static std::string g_logPath;   // 内核自己的输出（FBNeo 会说 romset 名、缺哪个文件）
+
+static void coreLog(int level, const char *fmt, ...) {
+    if (g_logPath.empty()) return;
+    char buf[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    FILE *f = fopen(g_logPath.c_str(), "a");
+    if (!f) return;
+    fprintf(f, "%s\n", buf);
+    fclose(f);
+}
+
 static EGLDisplay g_dpy = EGL_NO_DISPLAY;
 static EGLSurface g_surf = EGL_NO_SURFACE;
 static EGLContext g_ctx = EGL_NO_CONTEXT;
@@ -338,8 +354,8 @@ static bool envCb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_GET_LOG_INTERFACE: {
             retro_log_callback *cb = (retro_log_callback *) data;
             if (!cb) return false;
-            cb->log = nullptr;
-            return false;
+            cb->log = coreLog;
+            return true;
         }
         case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
         case RETRO_ENVIRONMENT_SET_GEOMETRY: {
@@ -971,6 +987,13 @@ static void applySurfaceLocked(ANativeWindow *w) {
     // 宽高一并传 0：让缓冲尺寸跟随 Surface 当前尺寸（转屏后不会保持旧尺寸被拉伸）
     ANativeWindow_setBuffersGeometry(w, 0, 0, WINDOW_FORMAT_RGBX_8888);
     LOGI("soft surface %dx%d", ANativeWindow_getWidth(w), ANativeWindow_getHeight(w));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_luogen_filehub_data_RetroPlayer_setCoreLogPath(JNIEnv *env, jobject, jstring path) {
+    if (!path) { g_logPath.clear(); return; }
+    const char *p = env->GetStringUTFChars(path, nullptr);
+    if (p) { g_logPath = p; env->ReleaseStringUTFChars(path, p); }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
