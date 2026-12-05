@@ -210,6 +210,12 @@ object TypeDetect {
     /** 结合文件头判断真实类型：没有后缀、后缀被改过的文件也能识别 */
     fun catOfFile(f: File, mime: String = ""): Cat {
         val byName = catOf(f.name, mime)
+        // .img 两种身份：光盘/磁盘镜像 vs 图片。旁边有 .cue/.ccd/.sub 或体积像光盘，就按镜像处理
+        if (byName == Cat.IMAGE && f.name.substringAfterLast('.', "").lowercase() == "img") {
+            val base = f.name.substringBeforeLast('.', f.name)
+            val sibling = listOf("cue", "ccd", "sub", "bin").any { File(f.parentFile, "$base.$it").exists() }
+            if (sibling || f.length() > 20L * 1024 * 1024) return Cat.ARCHIVE
+        }
         if (byName != Cat.FILE) return byName
         val magic = try { detectByMagic(f) } catch (_: Throwable) { null } ?: return Cat.FILE
         if (magic == "txt") return Cat.DOC

@@ -186,6 +186,7 @@ static bool g_inited = false;
 static bool g_loaded = false;
 static std::atomic<bool> g_running{false};
 static std::atomic<bool> g_ff{false};
+static std::atomic<bool> g_pause{false};
 static pthread_t g_thread{};
 static bool g_threadOn = false;
 
@@ -692,7 +693,7 @@ static void *runLoop(void *) {
     double next = nowSec();
     while (g_running.load()) {
         snprintf(g_phase, sizeof(g_phase), "run");
-        if (g_core.run) g_core.run();
+        if (!g_pause.load() && g_core.run) g_core.run();
         {
             std::lock_guard<std::mutex> lk(g_wmtx);
             if (!g_hwRender) {
@@ -1073,6 +1074,9 @@ Java_com_luogen_filehub_data_RetroPlayer_stateSize(JNIEnv *, jobject) {
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_saveState(JNIEnv *env, jobject, jstring path) {
     if (!g_core.ssize || !g_core.ser) { g_errm = "这个内核不支持即时存档"; return JNI_FALSE; }
+    // 先让运行线程停一帧，避免内核在序列化时被 retro_run 并发改内存
+    g_pause.store(true);
+    usleep(40000);
     size_t n = g_core.ssize();
     if (!n) { g_errm = "这个内核不支持即时存档"; return JNI_FALSE; }
     std::vector<uint8_t> buf(n);
@@ -1081,21 +1085,25 @@ Java_com_luogen_filehub_data_RetroPlayer_saveState(JNIEnv *env, jobject, jstring
     bool ok = writeFile(p, buf.data(), n);
     env->ReleaseStringUTFChars(path, p);
     if (!ok) g_errm = "写不进存档文件";
+    g_pause.store(false);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_loadState(JNIEnv *env, jobject, jstring path) {
     if (!g_core.ssize || !g_core.unser) { g_errm = "这个内核不支持即时存档"; return JNI_FALSE; }
+    g_pause.store(true);
+    usleep(40000);
     size_t n = g_core.ssize();
     if (!n) return JNI_FALSE;
     std::vector<uint8_t> buf(n);
     const char *p = env->GetStringUTFChars(path, nullptr);
     bool ok = readFile(p, buf.data(), n);
     env->ReleaseStringUTFChars(path, p);
-    if (!ok) { g_errm = "存档文件不存在"; return JNI_FALSE; }
+    if (!ok) { g_errm = "存档文件不存在"; g_pause.store(false); return JNI_FALSE; }
     bool r = g_core.unser(buf.data(), n);
     if (!r) g_errm = "读档被内核拒绝（存档不匹配）";
+    g_pause.store(false);
     return r ? JNI_TRUE : JNI_FALSE;
 }
 

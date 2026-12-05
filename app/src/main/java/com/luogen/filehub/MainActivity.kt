@@ -970,9 +970,11 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 }
 
             }
-            // 游戏 ROM 先看机型与文件头，能交给模拟器就直接给入口；普通压缩包照旧进压缩包浏览
-            if (com.luogen.filehub.data.GameRom.isRomPath(item.path, item.name) &&
-                item.name.substringAfterLast('.', "").lowercase() in ROM_DIRECT_EXT
+            // 有内置内核能读的（iso/cso/img/cue/pbp…）先给 ROM 页；普通压缩包照旧进压缩包浏览
+            val hasCore = com.luogen.filehub.data.RetroCores.coreFor(item.path) != null
+            if (hasCore ||
+                (com.luogen.filehub.data.GameRom.isRomPath(item.path, item.name) &&
+                    item.name.substringAfterLast('.', "").lowercase() in ROM_DIRECT_EXT)
             ) nav.push(Screen.Rom(item.path))
             else nav.push(Screen.ArchiveView(item.path))
         }
