@@ -20,7 +20,15 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
 
     private val stateDir: File by lazy { File(ctx.filesDir, "states").apply { mkdirs() } }
 
-    fun start(): Boolean {
+    fun start(): Boolean = try {
+        doStart()
+    } catch (t: Throwable) {
+        EmuLog.log(ctx, "exception: ${t.javaClass.simpleName}: ${t.message}")
+        error = "启动异常：" + (t.message ?: t.javaClass.simpleName)
+        false
+    }
+
+    private fun doStart(): Boolean {
         EmuLog.log(ctx, "start ${core.id} rom=${romPath.substringAfterLast('/')}")
         // 不再在启动时清空崩溃记录：只有正常退出（stop）才清，崩溃了要留给用户看
         val crash = File(ctx.filesDir, "crash_last.txt")
@@ -35,6 +43,7 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
             EmuLog.log(ctx, "fail: core missing ${core.lib}")
             return false
         }
+        EmuLog.log(ctx, "lib=$lib gpu=${core.gpu}")
         try { RetroPlayer.setGpuCore(core.gpu) } catch (_: Throwable) { }
         if (!RetroPlayer.loadCore(lib)) {
             error = RetroPlayer.lastError()

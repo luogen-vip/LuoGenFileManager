@@ -57,8 +57,9 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
     val ctx = LocalContext.current
     val view = LocalView.current
     val core: RetroCore? = remember(path) {
+        val f = java.io.File(path)
         val sys = GameRom.sysOf(path)
-        RetroCores.coreFor(path) ?: sys?.let {
+        RetroCores.coreForDisc(f) ?: sys?.let {
             RetroCores.coreForSystem(it.short, path.substringAfterLast('.', "").lowercase())
         }
     }
@@ -79,8 +80,13 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
     LaunchedEffect(surfaceReady) {
         if (surfaceReady && !started && session != null) {
             started = true
-            val ok = session.start()
-            if (!ok) error = session.error
+            com.luogen.filehub.data.EmuLog.log(ctx, "surface ready, starting ${core?.id}")
+            val ok = runCatching { session.start() }.getOrElse {
+                com.luogen.filehub.data.EmuLog.log(ctx, "exception in start: ${it.javaClass.simpleName}: ${it.message}")
+                error = "启动失败：" + (it.message ?: it.javaClass.simpleName)
+                false
+            }
+            if (!ok && error == null) error = session.error
         }
     }
 

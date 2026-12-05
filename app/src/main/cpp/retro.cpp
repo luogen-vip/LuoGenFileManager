@@ -919,6 +919,10 @@ Java_com_luogen_filehub_data_RetroPlayer_setup(JNIEnv *env, jobject, jstring rom
             ANativeWindow_acquire(g_window);
             applySurfaceLocked(g_window);
         }
+        if (!g_glReady) {
+            g_errm = "这个内核必须用 GPU（OpenGL ES），但这台机器没建起 GL 上下文，所以进不去";
+            return JNI_FALSE;
+        }
     }
     bool bound = false;
     if (g_glReady && g_dpy != EGL_NO_DISPLAY) bound = eglMakeCurrent(g_dpy, g_surf, g_surf, g_ctx);
