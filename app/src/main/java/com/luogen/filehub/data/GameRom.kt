@@ -90,42 +90,69 @@ object GameRom {
         }
     }
 
-    /** 街机 ROM 包：里面全是 bin/rom/pal/gfx 这类数据文件，MAME 内核能直接吃整个 zip */
-    private val ARCADE_INNER = setOf("bin", "rom", "pal", "gfx", "sld", "dat")
+    /**
+     * 街机 ROM 包判定：MAME/FBA 的 romset 就是一堆数据文件，常见形态有
+     *  - kovsh.zip 里 a0600.rom / b0600.rom …
+     *  - mshvsf.zip 里一堆目录，目录里是编号文件（没有后缀）
+     *  - 直接 bin/pal/gfx/sld 混放
+     * 只要“里面没有文档/图片/光盘索引”且至少有一个数据文件，就当街机包，整个 zip 交给 MAME。
+     */
+    private val ARCADE_INNER = setOf("bin", "rom", "pal", "gfx", "sld", "dat", "data", "prg", "chr", "mcu", "snd")
+    private val NOT_ARCADE = setOf(
+        "txt", "md", "nfo", "pdf", "jpg", "jpeg", "png", "gif", "webp", "bmp",
+        "mp4", "mkv", "mp3", "flac", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+        "zip", "7z", "rar", "cue", "gdi", "iso", "cso", "chd", "toc", "ccd", "mds", "mdf"
+    )
 
     fun isArcadeZip(zip: File): Boolean {
         if (!zip.exists() || !zip.isFile || zip.length() <= 0) return false
         return try {
             java.util.zip.ZipFile(zip).use { z ->
-                val list = z.entries().asSequence()
+                val files = z.entries().asSequence()
                     .filter { !it.isDirectory }
                     .filter { !it.name.startsWith("__MACOSX") }
+                    .filter { !it.name.substringAfterLast('/').startsWith(".") }
                     .toList()
-                if (list.isEmpty()) return false
-                val exts = list.map { it.name.substringAfterLast('.', "").lowercase() }
-                exts.all { it in ARCADE_INNER }
+                if (files.isEmpty()) return false
+                var dataHit = 0
+                for (f in files) {
+                    val e = f.name.substringAfterLast('.', "").lowercase()
+                    if (e in NOT_ARCADE) return false
+                    if (e in ARCADE_INNER || e.isEmpty()) dataHit++
+                }
+                dataHit > 0
             }
         } catch (_: Throwable) {
             false
         }
     }
 
-    /** 把压缩包里最大的那个 ROM 抽到缓存目录，返回可直接交给内核的文件 */
+    /**
+     * 把压缩包里的 ROM 抽到缓存目录。全部条目都解（.cue/.bin 要成对才能读光盘），
+     * 返回给内核用的入口文件：有 .cue/.m3u/.gdi 优先，其次最大的那个。
+     */
     fun extractRom(ctx: Context, zip: File, entries: List<String>): File? {
         if (entries.isEmpty()) return null
         return try {
             val dir = File(ctx.cacheDir, "romcache").apply { mkdirs() }
+            var main: File? = null
+            var mainSize = -1L
             java.util.zip.ZipFile(zip).use { z ->
-                val pick = entries.maxByOrNull { e -> z.getEntry(e)?.size ?: 0L } ?: entries.first()
-                val ent = z.getEntry(pick) ?: return null
-                val safe = pick.substringAfterLast('/').replace(Regex("[^\\p{L}\\p{N}._-]"), "_")
-                val out = File(dir, safe)
-                if (out.exists() && out.length() == ent.size) return out
-                z.getInputStream(ent).use { ins ->
-                    out.outputStream().use { os -> ins.copyTo(os, 1 shl 16) }
+                for (e in entries) {
+                    val ent = z.getEntry(e) ?: continue
+                    val safe = e.substringAfterLast('/').replace(Regex("[^\\p{L}\\p{N}._-]"), "_")
+                    val out = File(dir, safe)
+                    if (!out.exists() || out.length() != ent.size) {
+                        z.getInputStream(ent).use { ins ->
+                            out.outputStream().use { os -> ins.copyTo(os, 1 shl 16) }
+                        }
+                    }
+                    val ext = safe.substringAfterLast('.', "").lowercase()
+                    if (ext == "cue" || ext == "m3u" || ext == "gdi") return out
+                    if (ent.size > mainSize) { mainSize = ent.size; main = out }
                 }
-                out
             }
+            main
         } catch (_: Throwable) {
             null
         }

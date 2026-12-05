@@ -49,6 +49,9 @@ object RetroPlayer {
 
     external fun lastError(): String
 
+    /** 崩溃现场文件路径：内核 SIGSEGV 时会把信号和回溯写进去 */
+    external fun setCrashPath(path: String)
+
     fun coreLibPath(ctx: android.content.Context, lib: String): String =
         File(ctx.applicationInfo.nativeLibraryDir, lib).absolutePath
 
