@@ -1253,6 +1253,10 @@ object TypeDetect {
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
         splitVolumeLabel(name)?.let { return it }
+        // 多语言资源（values-zh/…、zh-Hans.lproj/…、xxx_zh.po）：直接标出是哪种语言，方便一眼认出
+        try {
+            com.luogen.filehub.data.LocLang.label(name, file?.absolutePath ?: name)?.let { return it }
+        } catch (_: Throwable) {}
         // 后缀有歧义 / 被改名的：先按文件头与包内结构再判断一次
         com.luogen.filehub.data.Ambiguous.label(e, file)?.let { return it }
         COMPOUND_LABEL[e]?.let { return it }
