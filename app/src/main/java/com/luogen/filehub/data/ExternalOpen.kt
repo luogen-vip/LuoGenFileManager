@@ -104,29 +104,6 @@ object ExternalOpen {
     }
 
     /** 同步版本：小文件直接在调用线程复制，保证一进来就能打开，不依赖任何界面/协程时序 */
-    fun materializeNow(ctx: Context, uri: Uri, name: String, mime: String): FileItem? {
-        return try {
-            if (uri.scheme == "file") {
-                val f = File(uri.path ?: return null)
-                if (!f.exists() || !f.isFile) return null
-                return FileItem(
-                    path = f.absolutePath, name = f.name, size = f.length(),
-                    modified = f.lastModified(), mime = guessMime(f.name, mime)
-                )
-            }
-            val safeName = name.replace('/', '_').replace('\\', '_').ifBlank { "外部文件" }
-            val target = unique(dir(ctx), safeName)
-            if (!copyTo(ctx, uri, target)) return null
-            rememberSource(ctx, target.absolutePath, uri)
-            FileItem(
-                path = target.absolutePath, name = target.name, size = target.length(),
-                modified = target.lastModified(), mime = guessMime(target.name, mime)
-            )
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
     suspend fun materialize(ctx: Context, uriString: String, name: String, mime: String): FileItem? =
         withContext(Dispatchers.IO) {
             try {

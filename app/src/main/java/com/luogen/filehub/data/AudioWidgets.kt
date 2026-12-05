@@ -246,11 +246,4 @@ object AudioWidgets {
     }
 
     /** 从后台/别的进程叫醒小组件刷新（前台服务里也能用） */
-    fun requestSync(ctx: Context) {
-        try {
-            ctx.sendBroadcast(Intent(ctx, AudioWidgetProvider::class.java).setAction(ACTION_SYNC))
-            ctx.sendBroadcast(Intent(ctx, AudioWidgetSmallProvider::class.java).setAction(ACTION_SYNC))
-        } catch (_: Throwable) {
-        }
-    }
 }

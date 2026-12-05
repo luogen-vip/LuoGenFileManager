@@ -149,19 +149,8 @@ object Prefs {
     }
 
     /** 全部恢复成按时间（设置里的“重置排序”用） */
-    fun resetAllSorts() {
-        val obj = sp.all.keys.filter { it.startsWith("sort_") && it.endsWith("_mode") || it.startsWith("sort_") && it.endsWith("_asc") }
-        commit {
-            obj.forEach { remove(it) }
-            putString("sort_mode", SortMode.TIME.name)
-            putBoolean("sort_asc", false)
-        }
-    }
-
     // ---------- 显示隐藏文件 ----------
     fun showHidden(): Boolean = sp.getBoolean("show_hidden", true)
-    fun setShowHidden(v: Boolean) = commit { putBoolean("show_hidden", v) }
-
     // ---------- 扩展名警告 ----------
     fun extWarnMuted(): Boolean = sp.getBoolean("ext_warn_muted", false)
     fun muteExtWarn() = commit { putBoolean("ext_warn_muted", true) }
@@ -270,20 +259,10 @@ object Prefs {
     // ---------- 保险箱 ----------
     fun vaultCredsRaw(): String = sp.getString(KEY_VAULT_CREDS, "[]") ?: "[]"
     fun setVaultCreds(raw: String) = commit { putString(KEY_VAULT_CREDS, raw) }
-    fun vaultConfigured(): Boolean = vaultCredsRaw().let { it.length > 6 && it != "[]" }
-
-    fun vaultEnabled(): Boolean = sp.getBoolean("vault_enabled", true)
-    fun setVaultEnabled(v: Boolean) {
-        commit { putBoolean("vault_enabled", v) }
-    }
-
     fun failedAttempts(): Int = sp.getInt("vault_fails", 0)
     fun setFailedAttempts(n: Int) = commit { putInt("vault_fails", n) }
     fun lockUntil(): Long = sp.getLong("vault_lock_until", 0L)
     fun setLockUntil(t: Long) = commit { putLong("vault_lock_until", t) }
-
-    fun lastVaultList(): String = sp.getString("vault_layout", "list") ?: "list"
-    fun setVaultLayout(v: String) = commit { putString("vault_layout", v) }
 
     // ---------- 首页统计缓存（重启也不用等扫描） ----------
     fun countsCache(): Map<com.luogen.filehub.model.Cat, Int> {

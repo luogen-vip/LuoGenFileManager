@@ -177,8 +177,6 @@ object VaultManager {
 
     fun hasCreds(): Boolean = creds().isNotEmpty()
 
-    fun hasType(type: String): Boolean = creds().any { it.type == type }
-
     fun types(): List<String> = creds().map { it.type }.distinct()
 
     /** 用指定类型 + 作答内容尝试解锁，成功返回主密钥 */
@@ -190,8 +188,6 @@ object VaultManager {
         }
         return null
     }
-
-    fun unlockCred(c: Cred, payload: String): SecretKey? = unwrap(c, payload)
 
     private fun unwrap(c: Cred, payload: String): SecretKey? = try {
         val salt = Crypto.unb64(c.salt)
@@ -242,10 +238,6 @@ object VaultManager {
         } catch (_: Throwable) {
             false
         }
-    }
-
-    fun removeCred(credId: String) {
-        save(creds().filterNot { it.id == credId })
     }
 
     fun clearAll() {

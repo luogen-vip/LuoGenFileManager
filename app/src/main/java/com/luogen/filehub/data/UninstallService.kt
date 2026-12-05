@@ -53,7 +53,6 @@ class UninstallService : AccessibilityService() {
     private var installLoop: Runnable? = null
     private var installWin = -1
     private var installTyped = false
-    private var installSig = ""
     private var installAt = 0L
     private var installBoxClicks = 0
     private var installStall = 0

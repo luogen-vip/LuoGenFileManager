@@ -329,20 +329,6 @@ object FileOps {
         return if (dir.mkdirs() || f.mkdirs()) f else null
     }
 
-    fun createFile(dir: File, name: String, content: String = ""): File? {
-        val clean = name.trim()
-        if (clean.isEmpty()) return null
-        val f = File(dir, clean)
-        if (f.exists()) return null
-        return try {
-            dir.mkdirs()
-            f.writeText(content)
-            f
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
     fun share(ctx: Context, items: List<FileItem>) {
         val uris = ArrayList<Uri>()
         items.forEach { item ->

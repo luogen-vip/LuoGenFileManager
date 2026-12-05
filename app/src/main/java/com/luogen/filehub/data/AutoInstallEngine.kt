@@ -25,8 +25,6 @@ import android.view.accessibility.AccessibilityWindowInfo
  */
 object AutoInstallEngine {
 
-    private const val TAG = "AIE"
-
     // ---------------- 状态 ----------------
     private var jobKey = ""
     private var winId = -1
@@ -366,28 +364,6 @@ object AutoInstallEngine {
      * 兜底补刀：主逻辑两秒动不了的时候，只做「勾选」和「点继续安装/安装」两件事。
      * 绝不按返回 —— 返回在安装页上等于取消安装。
      */
-    fun assist(svc: AccessibilityService) {
-        if (!InstallCenter.autoRunning || InstallCenter.closing || InstallCenter.tidy) return
-        val (pkg, nodes) = scan(svc)
-        if (nodes.isEmpty()) return
-        val texts = nodes.map { it.label }.filter { it.isNotBlank() }
-        if (texts.isEmpty()) return
-        val low = texts.joinToString("\n").lowercase()
-        val hasCheck = containsAny(low, CHECK_CONTEXT_KEYS)
-        if (!isInstallerPkg(pkg) && installScore(low) < 2 && !hasCheck) return
-        if (containsAny(low, WAIT_KEYS)) return
-        if (containsAny(low, DONE_KEYS) || containsAny(low, FAIL_KEYS)) return
-
-        if (hasCheck && tapCheckbox(svc, nodes, texts, low)) return
-
-        val pos = findButton(nodes, listOf(listOf("继续安装")))
-            ?: findButton(nodes, listOf(listOf("安装", "install")))
-        if (pos != null) {
-            lastPositiveAt = System.currentTimeMillis()
-            act("兜底点「${labelOf(pos).ifBlank { "安装" }}」") { tapNode(svc, pos) }
-        }
-    }
-
     // ---------------- 勾选 ----------------
 
     private fun tapCheckbox(

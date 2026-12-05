@@ -29,7 +29,6 @@ import java.io.FileNotFoundException
 class FileHubProvider : DocumentsProvider() {
 
     companion object {
-        const val AUTHORITY = "com.luogen.filehub.documents"
         private const val ROOT_ID = "luogen"
         private const val DOC_ROOT = "root"
         private val DEFAULT_PROJECTION = arrayOf(

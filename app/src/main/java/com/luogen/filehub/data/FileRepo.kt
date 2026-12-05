@@ -187,8 +187,6 @@ class FileRepo(private val ctx: Context) {
      * 刚新建/刚改名的文档，媒体库往往还没索引到（甚至一直是 0 字节），
      * 所以文档分类除了媒体库，再直接扫一遍文档相关的几个目录，按磁盘真实时间/大小补齐。
      */
-    fun localDocs(limit: Int = 600): List<FileItem> = LocalScan.docs(limit)
-
     fun docs(): List<FileItem> {
         // 先只查文档类 MIME，避免每次都把上万条媒体记录全读一遍；查不到再退回全量过滤
         val fast = try {

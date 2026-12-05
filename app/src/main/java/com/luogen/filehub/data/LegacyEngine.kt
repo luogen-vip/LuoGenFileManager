@@ -35,7 +35,6 @@ object LegacyEngine {
     private var lastGestureKey = ""
     private var lastGestureTime = 0L
     private var lastBackTime = 0L
-    private var lastDiag = 0L
     /** 按完返回后的静默期：弹窗是渐隐的，这一两秒里再扫一次还能扫到它，会连着按第二下把安装页退掉 */
     private var quietUntil = 0L
     private var lastBackSig = ""
@@ -879,11 +878,6 @@ object LegacyEngine {
             "仍要安装", "我仍要安装", "仍然安装", "无视风险", "坚持安装", "继续安装",
             "风险自负", "install anyway", "install regardless"
         )
-    )
-    private val POSITIVE_KEYS_GROUPS = listOf(
-        listOf("安装", "install"),
-        listOf("继续", "下一步", "continue", "next"),
-        listOf("确定", "允许", "同意", "ok")
     )
     private val RECO_KEYS = listOf(
         "也安装了", "还安装了", "也在安装", "推荐", "猜你", "猜您", "喜欢", "大家都在",

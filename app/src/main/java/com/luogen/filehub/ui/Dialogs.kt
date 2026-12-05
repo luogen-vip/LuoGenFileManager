@@ -327,39 +327,6 @@ fun ConfirmDialog(
 
 /** 通用单选对话框（例如压缩格式） */
 @Composable
-fun SelectDialog(
-    title: String,
-    message: String,
-    options: List<Pair<String, String>>,
-    onDismiss: () -> Unit,
-    onPick: (String) -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(22.dp),
-        title = { Text(title) },
-        text = {
-            Column {
-                Text(message, color = TextDim, fontSize = 13.sp)
-                Spacer(Modifier.height(10.dp))
-                options.forEach { (label, value) ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { onPick(value) }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(label, fontSize = 14.sp)
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
-}
-
-@Composable
 fun ProgressDialog(title: String, progress: Float?, message: String) {
     AlertDialog(
         onDismissRequest = {},

@@ -64,9 +64,6 @@ object RetroPlayer {
     /** 内核自己的日志（FBNeo 会在这里说 romset 名 / 缺哪个文件） */
     external fun setCoreLogPath(path: String)
 
-    fun coreLibPath(ctx: android.content.Context, lib: String): String =
-        File(ctx.applicationInfo.nativeLibraryDir, lib).absolutePath
-
     val isArm64: Boolean
         get() = android.os.Build.SUPPORTED_64_BIT_ABIS.any { it.contains("arm64") }
 }
