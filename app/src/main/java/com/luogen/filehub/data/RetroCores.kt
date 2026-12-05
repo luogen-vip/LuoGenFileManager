@@ -41,7 +41,7 @@ object RetroCores {
         RetroCore("mupen", "libcore_mupen64plus_next_gles2.so", "N64", "Mupen64Plus-Next", setOf("n64", "z64", "v64", "ndd"), gpu = true),
         RetroCore("flycast", "libcore_flycast.so", "Dreamcast / Naomi", "Flycast", setOf("gdi", "cdi", "chd"), gpu = true),
         RetroCore("ppsspp", "libcore_ppsspp.so", "PSP", "PPSSPP", setOf("cso", "iso"), gpu = true),
-        RetroCore("mame2010", "libcore_mame2010.so", "街机（MAME）", "MAME 2010", setOf("zip", "fba", "mame")),
+        RetroCore("fbneo", "libcore_fbneo.so", "街机（FBNeo）", "FBNeo", setOf("zip", "fba", "mame")),
         RetroCore("mame", "libcore_mame2003_plus.so", "街机（MAME 2003+）", "MAME 2003-Plus", setOf()),
         RetroCore("citra", "libcore_citra.so", "3DS", "Citra", setOf("3ds", "cci", "cxi", "3dsx"), gpu = true),
         RetroCore("dolphin", "libcore_dolphin.so", "GameCube / Wii", "Dolphin", setOf("wbfs", "wia", "rvz", "gcm", "wad"), gpu = true),
@@ -86,7 +86,7 @@ object RetroCores {
             "GC/Wii" -> return byId["dolphin"]
             "PSP" -> return byId["ppsspp"]
             "DISC" -> return byId["pcsx"]
-            "ARCADE" -> return byId["mame2010"] ?: byId["mame"]
+            "ARCADE" -> return byId["fbneo"] ?: byId["mame"]
         }
         return null
     }

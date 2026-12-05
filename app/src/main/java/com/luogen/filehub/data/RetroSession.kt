@@ -21,6 +21,7 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
     private val stateDir: File by lazy { File(ctx.filesDir, "states").apply { mkdirs() } }
 
     fun start(): Boolean {
+        EmuLog.log(ctx, "start ${core.id} rom=${romPath.substringAfterLast('/')}")
         // 不再在启动时清空崩溃记录：只有正常退出（stop）才清，崩溃了要留给用户看
         val crash = File(ctx.filesDir, "crash_last.txt")
         try { RetroPlayer.setCrashPath(crash.absolutePath) } catch (_: Throwable) { }
@@ -31,21 +32,27 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
         val lib = resolveCore(ctx, core.lib)
         if (lib == null) {
             error = "内核 ${core.lib} 不在安装包里"
+            EmuLog.log(ctx, "fail: core missing ${core.lib}")
             return false
         }
         try { RetroPlayer.setGpuCore(core.gpu) } catch (_: Throwable) { }
         if (!RetroPlayer.loadCore(lib)) {
             error = RetroPlayer.lastError()
+            EmuLog.log(ctx, "fail: loadCore ${RetroPlayer.lastError()}")
             return false
         }
+        EmuLog.log(ctx, "core loaded ok")
         val sys = File(ctx.filesDir, "system").apply { mkdirs() }
         val sav = File(ctx.filesDir, "saves").apply { mkdirs() }
         if (!RetroPlayer.setup(romPath, sys.absolutePath, sav.absolutePath)) {
             error = RetroPlayer.lastError()
+            EmuLog.log(ctx, "fail: setup ${RetroPlayer.lastError()}")
             return false
         }
+        EmuLog.log(ctx, "load_game ok")
         startAudio()
         RetroPlayer.start()
+        EmuLog.log(ctx, "run thread started")
         return true
     }
 
