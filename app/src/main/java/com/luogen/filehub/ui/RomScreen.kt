@@ -55,7 +55,7 @@ fun RomScreen(nav: NavStack, path: String) {
     val disc = remember(path) { DiscProbe.probe(f) }
     val sys = remember(path) {
         when (disc.kind) {
-            DiscProbe.Kind.PSP -> GameRom.Sys("PSP 游戏光盘（PPSSPP）", "PSP", true)
+            DiscProbe.Kind.PSP -> GameRom.Sys("PSP 游戏光盘（PPSSPP）", "PSP", false)
             DiscProbe.Kind.PS1 -> GameRom.Sys("PS1 游戏光盘（PCSX）", "DISC", true)
             DiscProbe.Kind.PS2 -> GameRom.Sys("PS2 游戏光盘（PCSX2）", "PS2", true)
             DiscProbe.Kind.GC -> GameRom.Sys("GameCube 光盘（Dolphin）", "GC/Wii", false)
@@ -141,13 +141,23 @@ fun RomScreen(nav: NavStack, path: String) {
             }
 
             // 上一次的运行日志（加载到哪一步、出没出帧），黑屏时最有用
-            val runLog = remember { com.luogen.filehub.data.EmuLog.tail(ctx, 10) }
-            if (runLog != null) {
+            var runLog by remember { mutableStateOf(com.luogen.filehub.data.EmuLog.tail(ctx, 10)) }
+            val lcOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+            DisposableEffect(lcOwner) {
+                val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+                    if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME)
+                        runLog = com.luogen.filehub.data.EmuLog.tail(ctx, 16)
+                }
+                lcOwner.lifecycle.addObserver(obs)
+                onDispose { lcOwner.lifecycle.removeObserver(obs) }
+            }
+            val lg = runLog
+            if (lg != null) {
                 Spacer(Modifier.height(10.dp))
                 Card2 {
                     Text("上次运行日志", color = RomDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
-                    Text(runLog, color = RomDim, fontSize = 10.sp)
+                    Text(lg, color = RomDim, fontSize = 10.sp)
                 }
             }
 
@@ -208,6 +218,20 @@ fun RomScreen(nav: NavStack, path: String) {
             // —— 内置内核：直接把 ROM 交给内置 libretro 前端 ——
 
             // PS1 必须有 BIOS（scph1001.bin）。没放就明说，并给一个"选文件"的入口
+            if (core?.id == "ppsspp") {
+                Spacer(Modifier.height(10.dp))
+                Card2 {
+                    Text("PSP 不需要 BIOS", color = RomDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "PPSSPP 直接读 ISO/CSO，不用放 BIOS。它唯一的要求是 GPU（OpenGL ES）：" +
+                            "这台机器要是建不起 GL 上下文，会直接告诉你原因，不会闷着返回。" +
+                            "另外 1GB 以上的 ISO 载入要十几秒，别以为卡住了。",
+                        color = RomDim, fontSize = 11.sp
+                    )
+                }
+            }
+
             if (core?.id == "pcsx") {
                 val biosFile = remember { File(ctx.filesDir, "system/scph1001.bin") }
                 var biosOk by remember { mutableStateOf(biosFile.exists() && biosFile.length() > 0) }

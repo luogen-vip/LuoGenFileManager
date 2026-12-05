@@ -43,7 +43,7 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
             EmuLog.log(ctx, "fail: core missing ${core.lib}")
             return false
         }
-        EmuLog.log(ctx, "lib=$lib gpu=${core.gpu}")
+        EmuLog.log(ctx, "lib=$lib gpu=${core.gpu} gl=" + runCatching { RetroPlayer.glReady() }.getOrDefault(false))
         try { RetroPlayer.setGpuCore(core.gpu) } catch (_: Throwable) { }
         if (!RetroPlayer.loadCore(lib)) {
             error = RetroPlayer.lastError()

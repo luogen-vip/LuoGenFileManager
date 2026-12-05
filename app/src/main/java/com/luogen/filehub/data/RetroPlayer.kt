@@ -58,6 +58,9 @@ object RetroPlayer {
     /** 运行诊断：frames= audio= 分辨率 fps 像素格式 hw 内核名 */
     external fun diag(): String
 
+    /** GPU 内核要的 GL 上下文到底建起来没有（建不起来 PPSSPP 这类就跑不了） */
+    external fun glReady(): Boolean
+
     fun coreLibPath(ctx: android.content.Context, lib: String): String =
         File(ctx.applicationInfo.nativeLibraryDir, lib).absolutePath
 
