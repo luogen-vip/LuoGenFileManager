@@ -17,10 +17,15 @@ object ArcadePrep {
         return try {
             val dir = File(ctx.cacheDir, "arcade/" + src.name.substringBeforeLast('.'))
             dir.mkdirs()
-            val dst = File(dir, src.name)
-            if (!dst.exists() || dst.length() != src.length() || dst.lastModified() < src.lastModified()) {
+
+            // 内容指纹识别：被改成中文/乱名的包，也能还原成 FBNeo 认的标准 setname
+            val id = ArcadeId.identify(ctx, src)
+            val useName = if (id != null && id != src.name.substringBeforeLast('.').lowercase()) "$id.zip" else src.name
+            val dst = File(dir, useName)
+            if (!dst.exists() || dst.length() != src.length()) {
                 src.copyTo(dst, true)
             }
+            if (id != null) EmuLog.log(ctx, "arcade id: ${src.name} -> $id")
 
             fun pull(z: File) {
                 if (!z.isFile || z.length() <= 0 || z.length() > 96L * 1024 * 1024) return
