@@ -94,31 +94,50 @@ object GameRom {
     /** 压缩包里“全是游戏文件”时返回条目名列表；只要掺了别的文件就返回空（照旧按压缩包浏览） */
     private val ROM_KEYS: Set<String> = SYS.keys - setOf("zip", "7z", "fba", "mame")
 
-    fun zipRoms(zip: File): List<String> {
-        if (!zip.exists() || !zip.isFile || zip.length() <= 0) return emptyList()
-        return try {
-            java.util.zip.ZipFile(zip).use { z ->
-                val list = z.entries().asSequence()
-                    .filter { !it.isDirectory }
-                    .filter { !it.name.startsWith("__MACOSX") }
-                    .filter { !it.name.substringAfterLast('/').startsWith(".") }
-                    .toList()
-                if (list.isEmpty()) return emptyList()
-                // 只挑出真正的 ROM 条目：附带的说明/.txt/.jpg 不影响“这包是游戏”
-                val roms = list.filter { it.name.substringAfterLast('.', "").lowercase() in ROM_KEYS }
-                if (roms.isEmpty()) return emptyList()
-                // 照片/视频/文档占多数时，这包更像资料压缩包，不当游戏包
-                val junk = list.count {
-                    it.name.substringAfterLast('.', "").lowercase() in
-                        setOf("jpg", "jpeg", "png", "gif", "webp", "mp4", "mkv", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx")
-                }
-                if (junk > roms.size) return emptyList()
-                roms.map { it.name }
+    /** 一个 zip 只打开一次，街机判定 + ROM 清单一起算好缓存起来（同一个文件不重复解压目录） */
+    private class ZipInfo(val arcade: Boolean, val roms: List<String>)
+
+    private val zipCache = HashMap<String, ZipInfo>()
+    private val zipLock = Any()
+
+    private fun zipInfo(zip: File): ZipInfo {
+        val key = zip.absolutePath + "|" + zip.length() + "|" + zip.lastModified()
+        synchronized(zipLock) { zipCache[key]?.let { return it } }
+        val info = try { scanZip(zip) } catch (_: Throwable) { ZipInfo(false, emptyList()) }
+        synchronized(zipLock) {
+            if (zipCache.size > 120) zipCache.clear()
+            zipCache[key] = info
+        }
+        return info
+    }
+
+    private fun scanZip(zip: File): ZipInfo {
+        if (!zip.exists() || !zip.isFile || zip.length() <= 0) return ZipInfo(false, emptyList())
+        return java.util.zip.ZipFile(zip).use { z ->
+            val files = z.entries().asSequence()
+                .filter { !it.isDirectory }
+                .filter { !it.name.startsWith("__MACOSX") }
+                .filter { !it.name.substringAfterLast('/').startsWith(".") }
+                .toList()
+            if (files.isEmpty()) return@use ZipInfo(false, emptyList())
+            var dataHit = 0
+            var notArcade = false
+            for (f in files) {
+                val e = f.name.substringAfterLast('.', "").lowercase()
+                if (e in NOT_ARCADE) { notArcade = true; break }
+                if (e in ARCADE_INNER || e.isEmpty()) dataHit++
             }
-        } catch (_: Throwable) {
-            emptyList()
+            if (!notArcade && dataHit > 0) return@use ZipInfo(true, emptyList())
+            val roms = files.filter { it.name.substringAfterLast('.', "").lowercase() in ROM_KEYS }.map { it.name }
+            val junk = files.count {
+                it.name.substringAfterLast('.', "").lowercase() in
+                    setOf("jpg", "jpeg", "png", "gif", "webp", "mp4", "mkv", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx")
+            }
+            ZipInfo(false, if (roms.isEmpty() || junk > roms.size) emptyList() else roms)
         }
     }
+
+    fun zipRoms(zip: File): List<String> = zipInfo(zip).roms
 
     /**
      * 街机 ROM 包判定：MAME/FBA 的 romset 就是一堆数据文件，常见形态有
@@ -134,7 +153,10 @@ object GameRom {
         "zip", "7z", "rar", "cue", "gdi", "iso", "cso", "chd", "toc", "ccd", "mds", "mdf"
     )
 
-    fun isArcadeZip(zip: File): Boolean {
+    fun isArcadeZip(zip: File): Boolean = zipInfo(zip).arcade
+
+    @Suppress("unused")
+    private fun isArcadeZipOld(zip: File): Boolean {
         if (!zip.exists() || !zip.isFile || zip.length() <= 0) return false
         return try {
             java.util.zip.ZipFile(zip).use { z ->

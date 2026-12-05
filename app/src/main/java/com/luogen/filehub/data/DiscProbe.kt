@@ -38,8 +38,12 @@ object DiscProbe {
 
     private val cache = HashMap<String, Result>()
 
+    /** 只有这些后缀才可能是光盘镜像；其他（zip/图片/视频）直接返回，绝不能去扫文件头，否则列表会卡 */
+    private val DISC_EXT = setOf("iso", "img", "bin", "cue", "ccd", "sub", "mdf", "mds", "nrg", "toc", "gdi", "chd", "cso", "pbp")
+
     fun probe(f: File?): Result {
         if (f == null || !f.exists() || !f.isFile || f.length() <= 0) return Result()
+        if (extOf(f) !in DISC_EXT) return Result()
         val key = f.absolutePath + "|" + f.length() + "|" + f.lastModified()
         synchronized(cache) { cache[key]?.let { return it } }
         val r = try { doProbe(f) } catch (_: Throwable) { Result() }
@@ -173,17 +177,22 @@ object DiscProbe {
     fun isoBase(f: File): Long? {
         val len = f.length()
         if (len < 17L * 2048) return null
-        val probe = readAt(f, 0x8001L, 5)
-        if (probe.size >= 5 && String(probe, Charsets.US_ASCII) == "CD001") return 0L
-        // 扫前 16MB 里每个 2048 边界
-        var off = 2048L
-        val limit = minOf(len - 17L * 2048, 16L * 1024 * 1024)
-        while (off <= limit) {
-            val p = readAt(f, off + 0x8001L, 5)
-            if (p.size >= 5 && String(p, Charsets.US_ASCII) == "CD001") return off
-            off += 2048L
-        }
-        return null
+        // 只开一次文件：先看标准位置，再逐个 2048 边界跳着看，不再每跳一次开一个 RandomAccessFile
+        return try {
+            RandomAccessFile(f, "r").use { raf ->
+                val b = ByteArray(5)
+                raf.seek(0x8001L)
+                if (raf.read(b) == 5 && String(b, Charsets.US_ASCII) == "CD001") return 0L
+                var off = 2048L
+                val limit = minOf(len - 17L * 2048, 32L * 1024 * 1024)
+                while (off <= limit) {
+                    raf.seek(off + 0x8001L)
+                    if (raf.read(b) == 5 && String(b, Charsets.US_ASCII) == "CD001") return off
+                    off += 2048L
+                }
+                null
+            }
+        } catch (_: Throwable) { null }
     }
 
     private fun u32le(b: ByteArray, off: Int): Long {
