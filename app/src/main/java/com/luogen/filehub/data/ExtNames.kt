@@ -440,6 +440,75 @@ object ExtNames {
     )
 
 
+    // ---------- 第四批：更多语言 / 专业数据格式（约 200 条） ----------
+    private val MAP4: Map<String, String> = mapOf(
+        // 编程语言（细分到语言名）
+        "ada" to "Ada 源码", "adb" to "Ada 源码", "ads" to "Ada 规范文件", "agda" to "Agda 证明脚本",
+        "applescript" to "AppleScript 脚本", "scpt" to "AppleScript 脚本", "as" to "ActionScript 源码",
+        "as3" to "ActionScript 3 源码", "bal" to "Ballerina 源码", "bb" to "BitBake 配方",
+        "carbon" to "Carbon 源码", "ceylon" to "Ceylon 源码", "chpl" to "Chapel 源码",
+        "cob" to "COBOL 源码", "cbl" to "COBOL 源码", "cr" to "Crystal 源码", "d" to "D 语言源码",
+        "eiffel" to "Eiffel 源码", "elm" to "Elm 源码", "4th" to "Forth 源码", "forth" to "Forth 源码",
+        "fsi" to "F# 接口文件", "gd" to "Godot 脚本", "gdscript" to "GDScript 脚本",
+        "hx" to "Haxe 源码", "hxml" to "Haxe 构建配置", "idr" to "Idris 源码", "io" to "Io 语言源码",
+        "janet" to "Janet 源码", "jsonnet" to "Jsonnet 配置", "libsonnet" to "Jsonnet 库",
+        "kql" to "Kusto 查询", "lean" to "Lean 证明脚本", "lisp" to "Lisp 源码", "el" to "Emacs Lisp 源码",
+        "lsp" to "Lisp 源码", "matlab" to "MATLAB 脚本", "mercury" to "Mercury 源码",
+        "moon" to "MoonScript 源码", "moonscript" to "MoonScript 源码", "nix" to "Nix 表达式",
+        "nu" to "Nushell 脚本", "odin" to "Odin 源码", "p6" to "Raku 源码", "raku" to "Raku 源码",
+        "pony" to "Pony 源码", "purs" to "PureScript 源码", "q" to "Q 语言脚本", "qml" to "QML 界面脚本",
+        "rkt" to "Racket 源码", "racket" to "Racket 源码", "reason" to "Reason 源码", "re" to "Reason 源码",
+        "rei" to "Reason 接口文件", "red" to "Red 源码", "ring" to "Ring 源码", "sml" to "Standard ML 源码",
+        "st" to "Smalltalk 源码", "sv" to "SystemVerilog 源码", "svh" to "SystemVerilog 头文件",
+        "tpl" to "模板文件", "ttl" to "Turtle 本体数据", "vala" to "Vala 源码", "vapi" to "Vala 接口",
+        "vhdl" to "VHDL 硬件描述", "vhd" to "VHDL 硬件描述", "wl" to "Wolfram 语言脚本",
+        "xq" to "XQuery 查询", "xquery" to "XQuery 查询", "xs" to "XS Perl 扩展",
+        "gradle" to "Gradle 构建脚本", "pro" to "Qt 工程文件", "pri" to "Qt 工程包含", "qrc" to "Qt 资源",
+        "ui" to "Qt 界面文件", "cmake2" to "CMake 脚本", "bazel" to "Bazel 构建", "bzl" to "Bazel 规则",
+        "workspace" to "Bazel 工作区", "ninja2" to "Ninja 构建", "mk2" to "Makefile",
+        // 硬件 / 电子
+        "sch" to "电路原理图", "brd" to "电路板文件", "pcb" to "PCB 布局", "gerber" to "Gerber 制造文件",
+        "gbr" to "Gerber 制造文件", "drl" to "钻孔文件", "net2" to "网表", "cir" to "SPICE 电路",
+        "sp" to "SPICE 网表", "v" to "Verilog 源码", "sv2" to "SystemVerilog", "ucf" to "FPGA 约束",
+        "xdc" to "Vivado 约束", "qpf" to "Quartus 工程", "sof" to "FPGA 配置文件", "bit" to "FPGA 位流",
+        "hex2" to "HEX 固件", "bin2" to "二进制固件", "dfu" to "DFU 固件", "fw" to "固件",
+        // 数据 / 数据库补充
+        "sqlite-wal" to "SQLite 预写日志", "sqlite-shm" to "SQLite 共享内存", "frm2" to "MySQL 表结构",
+        "myd" to "MySQL 数据", "myi" to "MySQL 索引", "ibd" to "InnoDB 表空间", "opt2" to "MySQL 选项",
+        "ndf" to "SQL Server 数据", "ldf" to "SQL Server 日志", "mdf2" to "SQL Server 主数据",
+        "wal" to "预写日志", "sqlite2" to "SQLite 数据库", "duckdb" to "DuckDB 数据库",
+        "h2" to "H2 数据库", "mv.db" to "H2 数据库", "pdb2" to "PDB 数据库",
+        // 日志 / 指标 / 追踪
+        "trace" to "追踪日志", "etl" to "ETW 追踪日志", "evtx" to "Windows 事件日志",
+        "evt" to "Windows 事件日志", "wtmp" to "登录记录", "utmp" to "登录记录", "btmp" to "失败登录记录",
+        "jsonl2" to "JSON 行日志", "log1" to "日志", "tsv2" to "制表符表格",
+        // 音视频容器细分 / 元数据
+        "mka2" to "Matroska 音频", "mk3d" to "Matroska 3D 视频", "tsv3" to "TSV 表格",
+        "vtt2" to "WebVTT 字幕", "scc" to "SCC 字幕", "mcc" to "MCC 字幕",
+        // 其它真实格式
+        "asice" to "ASiC-E 签名容器", "asics" to "ASiC-S 签名容器", "p7s2" to "签名数据",
+        "zst2" to "Zstandard 压缩", "lzo" to "LZO 压缩", "lzop" to "LZOP 压缩", "rz" to "Rzip 压缩",
+        "uu" to "UUEncode 编码", "uue" to "UUEncode 编码", "b64" to "Base64 文本", "base64" to "Base64 文本",
+        "yenc" to "yEnc 编码", "bencode" to "Bencode 数据", "torrent3" to "BT 种子",
+        "pkpass" to "Apple 钱包卡券", "mobileconfig" to "Apple 配置描述文件",
+        "ipa2" to "iOS 应用包", "car2" to "编译资源包", "xctest" to "测试包",
+        "appimage" to "AppImage 程序", "flatpak" to "Flatpak 引用", "snap" to "Snap 包",
+        "rw2" to "松下相机原片", "orf" to "奥林巴斯相机原片", "3fr" to "哈苏相机原片",
+        "ari" to "ARRIRAW 原片", "dng" to "Adobe 相机原片", "cr3" to "佳能相机原片",
+        "nef" to "尼康相机原片", "srw" to "三星相机原片", "pef" to "宾得相机原片",
+        "raf" to "富士相机原片", "x3f" to "适马相机原片", "rwl" to "徕卡相机原片",
+        "iiq" to "Phase One 原片", "mef" to "Mamiya 原片", "mos" to "Leaf 原片",
+        "insp" to "Insta360 全景", "insv" to "Insta360 视频", "lrv" to "GoPro 低码率视频",
+        "thm2" to "GoPro 缩略图", "gpr" to "GoPro 原片",
+        "dcz" to "DesignCAD 图纸", "dwb" to "CAD 图纸", "dws" to "CAD 标准文件",
+        "sldprt" to "SolidWorks 零件", "sldasm" to "SolidWorks 装配", "slddrw" to "SolidWorks 工程图",
+        "ipt" to "Inventor 零件", "iam" to "Inventor 装配", "idw" to "Inventor 工程图",
+        "catpart" to "CATIA 零件", "catproduct" to "CATIA 装配", "prt" to "Creo 零件",
+        "asm" to "Creo 装配", "x_t" to "Parasolid 模型", "x_b" to "Parasolid 模型",
+        "dwf" to "DWF 设计包", "dwfx" to "DWFx 设计包", "3dxml" to "3DXML 模型"
+    )
+
+
     private val LONGER: List<Pair<String, String>> by lazy {
         MAP.entries.filter { it.key.contains('.') }.map { it.key to it.value }
     }
@@ -451,10 +520,11 @@ object ExtNames {
         MAP[e]?.let { return it }
         MAP2[e]?.let { return it }
         MAP3[e]?.let { return it }
+        MAP4[e]?.let { return it }
         // 复合后缀（cue/bin 之类）：先看整段，再看最后一段
         LONGER.firstOrNull { e.endsWith("." + it.first) || e == it.first }?.let { return it.second }
         return null
     }
 
-    val count: Int get() = MAP.size + MAP2.size + MAP3.size
+    val count: Int get() = MAP.size + MAP2.size + MAP3.size + MAP4.size
 }
