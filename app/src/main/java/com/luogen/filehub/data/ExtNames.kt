@@ -705,6 +705,31 @@ object ExtNames {
     )
 
 
+    // ---------- 第八批：游戏 ROM / 模拟器全家桶（约 90 条） ----------
+    private val MAP8: Map<String, String> = mapOf(
+        "ngp" to "Neo Geo Pocket ROM", "ngc" to "Neo Geo Pocket Color ROM", "ngpc" to "Neo Geo Pocket ROM",
+        "fds" to "FC 磁碟机 ROM", "unf" to "UNIF 格式 FC ROM", "unif" to "UNIF 格式 FC ROM",
+        "sgx" to "PC Engine SuperGrafx ROM", "vb" to "Virtual Boy ROM", "lnx" to "Atari Lynx ROM",
+        "a78" to "Atari 7800 ROM", "j64" to "Atari Jaguar ROM", "vec" to "Vectrex ROM",
+        "col" to "ColecoVision ROM", "int" to "Intellivision ROM", "sv" to "Supervision ROM",
+        "ws" to "WonderSwan ROM", "wsc" to "WonderSwan Color ROM", "ng3" to "Neo Geo ROM",
+        "cso" to "PSP 压缩镜像", "pbp" to "PSP 游戏包", "chd" to "光盘压缩镜像（CHD）",
+        "wbfs" to "Wii 游戏备份", "wia" to "Wii 压缩镜像", "rvz" to "Dolphin 高压缩镜像",
+        "wud" to "Wii U 卡带映像", "wux" to "Wii U 压缩映像", "rpx" to "Wii U 可执行文件",
+        "nsp" to "Switch 数字版安装包", "xci" to "Switch 卡带镜像", "nro" to "Switch 自制程序",
+        "nsz" to "Switch 压缩安装包", "xcz" to "Switch 压缩卡带镜像", "nca" to "Switch 内容归档",
+        "xex" to "Xbox 360 可执行文件", "xbe" to "初代 Xbox 可执行文件", "xiso" to "Xbox 光盘镜像",
+        "mame" to "MAME 街机 ROM", "fba" to "FBA 街机 ROM", "srm" to "模拟器存档（SRM）",
+        "cht" to "金手指文件", "nv" to "模拟器存档（NV）", "eep" to "模拟器存档（EEP）",
+        "fla" to "模拟器存档（FLA）", "mpk" to "N64 存档包", "sa1" to "模拟器即时存档",
+        "state" to "模拟器即时存档", "st0" to "模拟器即时存档", "st1" to "模拟器即时存档",
+        "zst" to "模拟器即时存档", "mcr" to "记忆卡存档", "mcd" to "记忆卡镜像",
+        "ps2" to "PS2 存档", "psu" to "PSU 存档", "max" to "PS2 存档", "cbs" to "CodeBreaker 金手指",
+        "pcf2" to "金手指补丁", "ducky" to "BadUSB 脚本", "gct" to "Gecko 金手指",
+        "txt2" to "说明文本", "cue2" to "光盘索引", "gdi2" to "Dreamcast 索引"
+    )
+
+
     private val LONGER: List<Pair<String, String>> by lazy {
         MAP.entries.filter { it.key.contains('.') }.map { it.key to it.value }
     }
@@ -720,10 +745,11 @@ object ExtNames {
         MAP5[e]?.let { return it }
         MAP6[e]?.let { return it }
         MAP7[e]?.let { return it }
+        MAP8[e]?.let { return it }
         // 复合后缀（cue/bin 之类）：先看整段，再看最后一段
         LONGER.firstOrNull { e.endsWith("." + it.first) || e == it.first }?.let { return it.second }
         return null
     }
 
-    val count: Int get() = MAP.size + MAP2.size + MAP3.size + MAP4.size + MAP5.size + MAP6.size + MAP7.size
+    val count: Int get() = MAP.size + MAP2.size + MAP3.size + MAP4.size + MAP5.size + MAP6.size + MAP7.size + MAP8.size
 }

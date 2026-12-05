@@ -1,0 +1,159 @@
+package com.luogen.filehub.ui
+
+import android.content.Intent
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.GameRom
+import java.io.File
+
+private val RomBg = Color(0xFF12141A)
+private val RomCard = Color(0xFF1C1F27)
+private val RomText = Color(0xFFE6E8EE)
+private val RomDim = Color(0xFF9AA0AE)
+private val RomAccent = Color(0xFF4C8DFF)
+
+@Composable
+fun RomScreen(nav: NavStack, path: String) {
+    val ctx = LocalContext.current
+    val f = remember(path) { File(path) }
+    val sys = remember(path) { GameRom.sysOf(path) }
+    val status = remember(path) { GameRom.inspect(f, sys) }
+    val related = remember(path) { GameRom.related(f) }
+    val emus = remember(path) { GameRom.installedEmulators(ctx, sys) }
+    var note by remember { mutableStateOf<String?>(null) }
+
+    fun toast(m: String) = Toast.makeText(ctx, m, Toast.LENGTH_LONG).show()
+
+    BackHandler { nav.pop() }
+
+    Column(Modifier.fillMaxSize().background(RomBg)) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(onClick = { nav.pop() }) { Text("返回", color = RomText) }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                if (sys != null) sys.name else "游戏文件",
+                color = RomText, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(end = 12.dp)
+            )
+        }
+
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp)
+        ) {
+            Card2 {
+                Text(f.name, color = RomText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                Text("大小：" + fmt(f.length()), color = RomDim, fontSize = 13.sp)
+                if (sys != null) Text("机型：" + sys.name + "（" + sys.short + "）", color = RomText, fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                Text("文件检查：" + status, color = if (status.contains("正常") || status.contains("标准")) Color(0xFF7BD88F) else Color(0xFFF0B96B), fontSize = 13.sp)
+                if (sys?.bios == true) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(GameRom.biosHint, color = RomDim, fontSize = 12.sp)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            Text("怎么玩", color = RomText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "本应用不内置模拟器内核。下面这些是本机已装的模拟器，点一下就把这个 ROM 交给它打开；" +
+                    "存档、金手指、画面设置都在那个模拟器里，本应用不会去改你的 ROM。",
+                color = RomDim, fontSize = 12.sp
+            )
+            Spacer(Modifier.height(10.dp))
+
+            if (emus.isEmpty()) {
+                Text("本机还没装能开这类 ROM 的模拟器。", color = Color(0xFFF0B96B), fontSize = 13.sp)
+                Spacer(Modifier.height(8.dp))
+                Button(onClick = {
+                    try { ctx.startActivity(GameRom.storeIntent(sys?.store)!!) } catch (t: Throwable) { toast("打不开应用商店") }
+                }) { Text("去装一个模拟器（推荐 RetroArch）") }
+            } else {
+                emus.forEach { (pkg, label) ->
+                    Spacer(Modifier.height(8.dp))
+                    Button(onClick = {
+                        val err = GameRom.launch(ctx, f, pkg)
+                        if (err != null) toast(err) else note = "已交给 $label 打开"
+                    }, modifier = Modifier.fillMaxWidth()) { Text("用 $label 打开") }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = {
+                val uri = try {
+                    androidx.core.content.FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+                } catch (t: Throwable) { null }
+                if (uri == null) { toast("无法共享这个文件"); return@OutlinedButton }
+                val i = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "*/*")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                try { ctx.startActivity(Intent.createChooser(i, "选择应用打开")) } catch (t: Throwable) { toast("没有可用的应用") }
+            }, modifier = Modifier.fillMaxWidth()) { Text("用其他应用打开", color = RomText) }
+
+            if (related.isNotEmpty()) {
+                Spacer(Modifier.height(14.dp))
+                Text("同目录的相关文件（存档 / 金手指 / 补丁）", color = RomText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(6.dp))
+                related.forEach { r ->
+                    Text("· " + r.name + "    " + fmt(r.length()), color = RomDim, fontSize = 12.sp)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("这些由模拟器读写：.sav/.srm 是存档，.cht 是金手指，.ips/.bps 是 ROM 补丁。", color = RomDim, fontSize = 11.sp)
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text("路径：$path", color = RomDim, fontSize = 11.sp)
+            Spacer(Modifier.height(28.dp))
+        }
+    }
+}
+
+@Composable
+private fun Card2(content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().background(RomCard).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) { content() }
+}
+
+private fun fmt(n: Long): String {
+    if (n < 1024) return "$n B"
+    val kb = n / 1024.0
+    if (kb < 1024) return String.format("%.2f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024) return String.format("%.2f MB", mb)
+    return String.format("%.2f GB", mb / 1024.0)
+}
