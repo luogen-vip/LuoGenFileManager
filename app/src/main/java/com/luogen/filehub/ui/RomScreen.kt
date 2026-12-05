@@ -63,13 +63,16 @@ fun RomScreen(nav: NavStack, path: String) {
             DiscProbe.Kind.DC -> GameRom.Sys("Dreamcast 光盘（flycast）", "DISC", false)
             DiscProbe.Kind.RAW -> GameRom.Sys("裸光盘镜像", "DISC", true)
             DiscProbe.Kind.DATA -> null
-            else -> GameRom.sysOf(path)
+            else -> GameRom.sysOfSmart(f)
         }
     }
     val status = remember(path) { if (disc.isDisc) disc.detail else GameRom.inspect(f, sys) }
     val related = remember(path) { GameRom.related(f) }
     val ext0 = remember(path) { f.name.substringAfterLast('.', "").lowercase() }
-    val core = remember(path) { RetroCores.coreForDisc(f) ?: sys?.let { RetroCores.coreForSystem(it.short, ext0) } }
+    val core = remember(path) {
+        if (ext0 in setOf("zip", "7z", "fba", "mame")) RetroCores.coreForZip(f)
+        else RetroCores.coreForDisc(f) ?: sys?.let { RetroCores.coreForSystem(it.short, ext0) }
+    }
     val emus = remember(path) { GameRom.installedEmulators(ctx, sys) }
     var note by remember { mutableStateOf<String?>(null) }
 

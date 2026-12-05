@@ -80,6 +80,16 @@ object RetroCores {
         return coreFor(f.absolutePath)
     }
 
+    /** 压缩包：里面是 .gba 就给 mGBA，是街机 romset 才给 FBNeo，看不出就 null */
+    fun coreForZip(zip: java.io.File): RetroCore? {
+        if (GameRom.isArcadeZip(zip)) return byId["fbneo"] ?: byId["mame"]
+        val inner = GameRom.zipRoms(zip).firstOrNull()?.substringAfterLast('.', "")?.lowercase() ?: return null
+        return when (inner) {
+            "nes", "unf", "unif", "fds" -> byId["nestopia"] ?: byId["fceumm"]
+            else -> coreFor("x." + inner)
+        }
+    }
+
     /** 按机型兜底 */
     fun coreForSystem(short: String, ext: String): RetroCore? {
         val e = ext.lowercase()
