@@ -575,6 +575,79 @@ object ExtNames {
     )
 
 
+    // ---------- 第六批：生物信息 / 测绘 / 天文 / 复古游戏 / 追踪器音乐（约 230 条） ----------
+    private val MAP6: Map<String, String> = mapOf(
+        // 生物信息学
+        "fasta" to "FASTA 序列", "fa" to "FASTA 序列", "fna" to "FASTA 核酸序列", "ffn" to "FASTA 蛋白序列",
+        "faa" to "FASTA 氨基酸序列", "frn" to "FASTA RNA 序列", "fastq" to "FASTQ 测序数据",
+        "fq" to "FASTQ 测序数据", "gbk" to "GenBank 序列", "gbff" to "GenBank 序列", "embl" to "EMBL 序列",
+        "genbank" to "GenBank 序列", "vcf" to "VCF 变异数据", "bcf" to "BCF 变异数据",
+        "bed" to "BED 基因组区间", "gff" to "GFF 注释", "gff3" to "GFF3 注释", "gtf" to "GTF 注释",
+        "wig" to "WIG 基因组数据", "bigwig" to "BigWig 数据", "bw" to "BigWig 数据",
+        "bam" to "BAM 比对数据", "sam" to "SAM 比对数据", "cram" to "CRAM 压缩比对",
+        "crai" to "CRAM 索引", "bai" to "BAM 索引", "csi" to "CSI 索引", "tbi" to "Tabix 索引",
+        "fast5" to "Fast5 测序信号", "pod5" to "Pod5 测序信号", "ab1" to "ABI 测序图谱",
+        "phd" to "PHD 测序图谱", "scf" to "SCF 测序图谱", "snapgene" to "SnapGene 质粒文件",
+        "dna" to "DNA 序列", "seq" to "序列文件", "hmm" to "HMMER 模型", "newick" to "Newick 进化树",
+        "nwk" to "Newick 进化树", "treefile" to "进化树文件", "nex" to "Nexus 进化树",
+        "nexus" to "Nexus 进化树", "phyloxml" to "PhyloXML 进化树",
+        // 化学 / 材料
+        "cdx" to "ChemDraw 结构", "cdxml" to "ChemDraw XML 结构", "skc" to "SKC 化学结构",
+        "rxn" to "化学反应文件", "rsmi" to "反应 SMILES", "sdf2" to "结构数据文件",
+        "gpr2" to "材料数据", "vasp" to "VASP 输入", "incar" to "VASP 参数", "kpoints" to "VASP K 点",
+        // 测绘 / 卫星导航 / 天文
+        "sp3" to "SP3 精密星历", "rnx" to "RINEX 观测数据", "obs" to "RINEX 观测文件",
+        "nav" to "RINEX 导航文件", "crx" to "Hatanaka 压缩观测", "clk" to "精密钟差",
+        "ionex" to "电离层图", "sbf" to "Septentrio 原始数据", "ubx" to "u-blox 原始数据",
+        "rtcm" to "RTCM 差分数据", "rcp" to "ReCap 点云工程", "rcs" to "ReCap 点云扫描",
+        "fls" to "Faro 点云扫描", "ptx" to "Leica 点云", "ptg" to "Leica 点云",
+        "vot" to "VOTable 天文表", "votable" to "VOTable 天文表", "spv" to "SPICE 星历",
+        "bsp2" to "SPICE 内核", "tle" to "两行轨道根数", "omm" to "OMM 轨道数据",
+        // 时间序列 / 统计
+        "arff" to "Weka 数据", "names" to "Weka 字段名", "tsf" to "时间序列数据",
+        "mon" to "MON 数据", "dat2" to "数据文件", "rdata2" to "R 数据", "rhistory" to "R 历史记录",
+        // 模型 / 权重
+        "gguf" to "GGUF 模型", "ggml" to "GGML 模型", "onnx2" to "ONNX 模型",
+        "safetensors2" to "Safetensors 权重", "ckpt2" to "模型检查点", "npz2" to "NumPy 压缩数组",
+        "model" to "模型文件", "weights" to "模型权重", "vocab" to "词表文件", "tokenizer" to "分词器配置",
+        "emb" to "词向量", "vec" to "词向量", "bin4" to "二进制权重",
+        // 固件 / 刷机包
+        "pac" to "展讯刷机包", "ftf" to "索尼刷机包", "kdz" to "LG 刷机包", "dz" to "LG 刷机包",
+        "ozip" to "OPPO 刷机包", "ofp" to "OPPO 刷机包", "mbn" to "高通固件", "nb0" to "刷机镜像",
+        "img3" to "Apple 固件", "ipsw" to "iOS 固件", "rpi" to "树莓派镜像", "hex3" to "固件",
+        "dfu2" to "DFU 固件", "fw2" to "固件", "sb3" to "Scratch 工程",
+        // 复古游戏 / 主机
+        "cci" to "3DS 容器", "3dsx" to "3DS 自制程序", "xci" to "Switch 卡带镜像",
+        "nsp" to "Switch 安装包", "nsz" to "Switch 压缩包", "nro" to "Switch 可执行",
+        "nca" to "Switch 内容", "wud" to "Wii U 光盘镜像", "wux" to "Wii U 压缩镜像",
+        "wup" to "Wii U 安装包", "rpx" to "Wii U 程序", "wuhb" to "Wii U 自制程序",
+        "rvz" to "Dolphin 压缩镜像", "gcz" to "GameCube 压缩镜像", "wia" to "Wii 压缩镜像",
+        "dol" to "GameCube 程序", "gcm2" to "GameCube 镜像",
+        // 复古电脑磁盘
+        "d64" to "Commodore 磁盘", "d71" to "Commodore 磁盘", "d81" to "Commodore 磁盘",
+        "t64" to "Commodore 磁带", "prg" to "Commodore 程序", "p00" to "C64 程序",
+        "crt" to "Commodore 卡带", "nib" to "Apple II 磁盘", "woz" to "Apple II 磁盘",
+        "hfe" to "HFE 软盘映像", "ipf" to "IPF 软盘映像", "scp" to "SCP 软盘映像",
+        "msa" to "Atari 磁盘", "stx" to "Atari 磁盘", "st2" to "Atari 磁盘",
+        // 追踪器音乐 / 模块
+        "umx" to "Unreal 音乐模块", "far" to "Farandole 模块", "okt" to "Oktalyzer 模块",
+        "med" to "OctaMED 模块", "669" to "669 音乐模块", "dsm" to "DSMI 模块",
+        "amf" to "AMF 音乐模块", "stm" to "ScreamTracker 模块", "ult" to "UltraTracker 模块",
+        "wow" to "Grave Composer 模块", "ptm" to "PolyTracker 模块", "mt2" to "MadTracker 模块",
+        "sfx2" to "SFX 音乐模块", "gbs" to "GBS 游戏音乐", "nsf2" to "NSF 游戏音乐",
+        "spc" to "SPC 游戏音乐", "vgm" to "VGM 游戏音乐", "vgz" to "压缩 VGM",
+        "psf" to "PSF 游戏音乐", "psf2" to "PSF2 游戏音乐", "usf" to "USF 游戏音乐",
+        "miniusf" to "迷你 USF", "gsf" to "GSF 游戏音乐", "ssf" to "SSF 游戏音乐",
+        "dsf2" to "DSF 游戏音乐", "2sf" to "2SF 游戏音乐", "mus2" to "Doom 音乐",
+        // 其它真实格式
+        "ldb2" to "LevelDB 数据", "pst2" to "Outlook 数据", "ost2" to "Outlook 离线数据",
+        "nsf3" to "Lotus Notes 数据库", "fp7" to "FileMaker 数据库", "fp5" to "FileMaker 数据库",
+        "df1" to "DF1 数据", "dbf2" to "dBase 数据表", "ntf" to "Lotus 数据",
+        "myd2" to "MySQL 数据", "frm3" to "MySQL 表结构", "trn" to "数据库事务日志",
+        "ldf2" to "SQL Server 日志", "mdf3" to "SQL Server 主数据"
+    )
+
+
     private val LONGER: List<Pair<String, String>> by lazy {
         MAP.entries.filter { it.key.contains('.') }.map { it.key to it.value }
     }
@@ -588,10 +661,11 @@ object ExtNames {
         MAP3[e]?.let { return it }
         MAP4[e]?.let { return it }
         MAP5[e]?.let { return it }
+        MAP6[e]?.let { return it }
         // 复合后缀（cue/bin 之类）：先看整段，再看最后一段
         LONGER.firstOrNull { e.endsWith("." + it.first) || e == it.first }?.let { return it.second }
         return null
     }
 
-    val count: Int get() = MAP.size + MAP2.size + MAP3.size + MAP4.size + MAP5.size
+    val count: Int get() = MAP.size + MAP2.size + MAP3.size + MAP4.size + MAP5.size + MAP6.size
 }
