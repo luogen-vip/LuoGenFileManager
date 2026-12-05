@@ -24,9 +24,6 @@ object DocHtml {
 
     fun supports(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in EXT
 
-    fun isOldDoc(name: String): Boolean =
-        name.substringAfterLast('.', "").lowercase() in setOf("doc", "dot")
-
     data class Result(val html: String, val note: String?)
 
     fun build(file: File): Result {

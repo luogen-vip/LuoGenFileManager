@@ -48,8 +48,6 @@ private val RomBg = Color(0xFF12141A)
 private val RomCard = Color(0xFF1C1F27)
 private val RomText = Color(0xFFE6E8EE)
 private val RomDim = Color(0xFF9AA0AE)
-private val RomAccent = Color(0xFF4C8DFF)
-
 @Composable
 fun RomScreen(nav: NavStack, path: String) {
     val ctx = LocalContext.current

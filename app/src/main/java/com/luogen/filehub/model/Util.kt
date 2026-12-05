@@ -97,7 +97,3 @@ fun extOf(name: String): String {
     return if (dot >= 0 && dot < n.length - 1) n.substring(dot + 1).lowercase(Locale.ROOT) else ""
 }
 
-fun parentPathOf(path: String): String {
-    val f = java.io.File(path)
-    return f.parent ?: path
-}

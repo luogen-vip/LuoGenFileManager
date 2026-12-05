@@ -490,28 +490,6 @@ fun AppRoot() {
     }
 }
 
-@Composable
-private fun PermissionScreen(onRequest: () -> Unit, onRecheck: () -> Unit) {
-    Column(
-        modifier = Modifier.fillMaxSize().background(BgDeep).padding(28.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text("罗根文件管家", fontSize = 26.sp, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "需要「所有文件访问权限」才能扫描、预览、复制、移动、重命名、压缩和解压手机里的所有文件。",
-            color = TextDim, fontSize = 15.sp
-        )
-        Spacer(Modifier.height(24.dp))
-        Button(onClick = onRequest, shape = RoundedCornerShape(12.dp)) {
-            Text("去授权")
-        }
-        Spacer(Modifier.height(10.dp))
-        TextButton(onClick = onRecheck) { Text("我已经授权了，重新检测") }
-    }
-}
-
 class NavStack {
     val stack = mutableStateListOf<Screen>(Screen.Home)
 

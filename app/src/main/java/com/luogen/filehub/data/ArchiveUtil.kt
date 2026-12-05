@@ -111,16 +111,6 @@ object ArchiveUtil {
         }
     }
 
-    fun isSupported(file: File): Boolean {
-        if (CrxUnwrap.isCrx(file)) return true
-        if (splitGroupOf(file) != null) return true
-        val e = effExt(file)
-        if (e in ISOCAND && e !in ISOLIKE) return false
-        return e in ZIPLIKE || e in RARLIKE || e in SEVENZ || e in TARLIKE ||
-            e in GZLIKE || e in BZ2LIKE || e in XZLIKE || e in ZSTD || e in LZ4 || e in BROTLI ||
-            e in ISOLIKE || e in CPIO || e in ARLIKE || e in LZMALIKE || e in ZLIKE
-    }
-
     fun formatName(file: File): String {
         val g = splitGroupOf(file)
         if (g != null) return "${splitLabel(g)} · ${g.parts.size} 卷"
@@ -246,28 +236,6 @@ object ArchiveUtil {
     }
 
     /** 打开这个压缩包是否需要密码（目录看不了，或有加密条目）。用于进页面就弹密码框 */
-    fun needsPassword(file: File): Boolean {
-        val e = effExt(file)
-        return try {
-            when {
-                e in ZIPLIKE -> zip4jOf(file, null).fileHeaders.any {
-                    try { it.isEncrypted } catch (_: Throwable) { false }
-                }
-                e in SEVENZ -> {
-                    list7z(file, null)
-                    false
-                }
-                e in RARLIKE -> {
-                    listRar(file, null)
-                    false
-                }
-                else -> false
-            }
-        } catch (t: Throwable) {
-            pwdError(t) != null
-        }
-    }
-
     private fun list7z(file: File, password: String?): ArchiveResult {
         val entries = ArrayList<ArchiveEntry>()
         val b = SevenZFile.builder().setFile(file)

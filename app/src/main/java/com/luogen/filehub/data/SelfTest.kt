@@ -224,10 +224,6 @@ object SelfTest {
     private val PNG: ByteArray by lazy { decodeOrEmpty(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
     ) }
-    private val JPG: ByteArray by lazy { decodeOrEmpty(
-        "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwcJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPDs0NDL/wAALCAABAAEBAREA/8QAFAABAQAAAAAAAAAAAAAAAAAAAAv/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACEQMRAD8AmwA/9k=="
-    ) }
-
     /** 解码失败就给空数组，绝不在初始化的路上抛异常 */
     private fun decodeOrEmpty(s: String): ByteArray = try {
         android.util.Base64.decode(s, android.util.Base64.DEFAULT)

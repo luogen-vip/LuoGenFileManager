@@ -193,12 +193,4 @@ object Ambiguous {
     }
 
     /** 供"内容识别"用：把 magic 结果转成更友好的说明 */
-    fun describeMagic(magic: String): String = when (magic) {
-        "zip" -> "ZIP 容器"
-        "apk" -> "APK 安装包"
-        "pdf" -> "PDF 文档"
-        else -> magic.uppercase()
-    }
-
-    fun labelOfNameExt(name: String, file: File?): String? = label(extOf(name), file)
 }

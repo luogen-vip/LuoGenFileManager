@@ -498,11 +498,6 @@ object AudioHub {
         pushState()
     }
 
-    fun setShuffle(on: Boolean) {
-        shuffleOn = on
-        player?.shuffleModeEnabled = on
-    }
-
     /**
      * 统一决定 ExoPlayer 的循环方式。
      * 关键点：顺序播放（0）且队列里只有一首时，一首播完不能停住，

@@ -820,12 +820,3 @@ fun BrowseScreen(
     }
 }
 
-@Composable
-private fun BrowseAction(label: String, onClick: () -> Unit) {
-    Column(
-        Modifier.width(64.dp).clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(label, fontSize = 12.sp, color = BrandBlue)
-    }
-}

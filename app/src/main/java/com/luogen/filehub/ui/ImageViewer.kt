@@ -367,21 +367,6 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
 }
 
 @Composable
-internal fun ViewerAction(label: String, icon: ImageVector, onClick: () -> Unit) {
-    Column(
-        Modifier
-            .clip(RoundedCornerShape(10))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Icon(icon, null, tint = Color.White, modifier = Modifier.size(20.dp))
-        Spacer(Modifier.height(2.dp))
-        Text(label, fontSize = 10.sp, color = Color(0xCCFFFFFF))
-    }
-}
-
-@Composable
 private fun ImagePage(
     path: String,
     bgMode: Int = 0,

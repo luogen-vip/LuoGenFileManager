@@ -217,13 +217,6 @@ fun docColor(ext: String): Color = when (ext.lowercase()) {
     else -> Color(0xFF334155)
 }
 
-fun itemColor(item: FileItem): Color {
-    return if (item.isDir) catColor(Cat.FILE) else when (itemCat(item)) {
-        Cat.DOC -> docColor(item.ext)
-        else -> catColor(itemCat(item))
-    }
-}
-
 object Thumbs {
     // 按“字节”计量的缓存：以前默认每条算 1 个，能塞进几万张大图，翻十几张照片就开始 GC 卡顿
     private val cache = object : LruCache<String, ImageBitmap>(
@@ -659,21 +652,6 @@ fun FastLongPress(content: @Composable () -> Unit) {
         content = content
     )
 }
-
-fun apkLabelOf(ctx: Context, path: String): String {
-    return try {
-        val info = ctx.packageManager.getPackageArchiveInfo(path, 0)
-        info?.applicationInfo?.let { ai ->
-            ai.sourceDir = path
-            ai.publicSourceDir = path
-            ctx.packageManager.getApplicationLabel(ai).toString()
-        } ?: File(path).name
-    } catch (_: Throwable) {
-        File(path).name
-    }
-}
-
-fun fileBaseNoExt(name: String): String = nameNoExt(name)
 
 /** 音频封面：先用户上传的，再歌曲内嵌的；带小容量缓存，列表滑动不重复解码 */
 private val audioCoverCache = android.util.LruCache<String, android.graphics.Bitmap>(40)

@@ -368,12 +368,6 @@ object TypeDetect {
     }
 
     /** 这个文件「实际是什么」：有后缀信后缀（用户故意改成 .txt 就当 txt），没后缀才看内容 */
-    fun effectiveExt(f: File): String {
-        val e = extOf(f.name)
-        if (e.isNotEmpty()) return e
-        return try { detectDeep(f) ?: "" } catch (_: Throwable) { "" }
-    }
-
     fun looksText(f: File): Boolean {
         if (f.length() == 0L) return true
         if (f.length() > 8L * 1024 * 1024) return false
@@ -1490,6 +1484,4 @@ object TypeDetect {
         }
     }
 
-    fun isAudioLike(name: String): Boolean = extOf(name) in AUDIO_EXT
-    fun isVideoLike(name: String): Boolean = extOf(name) in VIDEO_EXT
 }

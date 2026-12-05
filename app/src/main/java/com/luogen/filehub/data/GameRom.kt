@@ -155,30 +155,6 @@ object GameRom {
 
     fun isArcadeZip(zip: File): Boolean = zipInfo(zip).arcade
 
-    @Suppress("unused")
-    private fun isArcadeZipOld(zip: File): Boolean {
-        if (!zip.exists() || !zip.isFile || zip.length() <= 0) return false
-        return try {
-            java.util.zip.ZipFile(zip).use { z ->
-                val files = z.entries().asSequence()
-                    .filter { !it.isDirectory }
-                    .filter { !it.name.startsWith("__MACOSX") }
-                    .filter { !it.name.substringAfterLast('/').startsWith(".") }
-                    .toList()
-                if (files.isEmpty()) return false
-                var dataHit = 0
-                for (f in files) {
-                    val e = f.name.substringAfterLast('.', "").lowercase()
-                    if (e in NOT_ARCADE) return false
-                    if (e in ARCADE_INNER || e.isEmpty()) dataHit++
-                }
-                dataHit > 0
-            }
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
     /**
      * 把压缩包里的 ROM 抽到缓存目录。全部条目都解（.cue/.bin 要成对才能读光盘），
      * 返回给内核用的入口文件：有 .cue/.m3u/.gdi 优先，其次最大的那个。

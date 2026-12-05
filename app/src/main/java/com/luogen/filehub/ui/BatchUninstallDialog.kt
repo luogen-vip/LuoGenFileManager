@@ -61,7 +61,6 @@ fun BatchUninstallDialog(
     val remaining = remember(apps) { androidx.compose.runtime.mutableStateListOf<FileItem>().apply { addAll(apps) } }
 
     // 无障碍状态：UninstallCenter 挂了系统监听 + 这里再补一层 300ms 轮询，开关一动就生效
-    val accOn = UninstallCenter.accEnabled
     LaunchedEffect(step) {
         if (step == Step.PERM) {
             while (true) {
