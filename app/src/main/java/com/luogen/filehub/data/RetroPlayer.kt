@@ -55,6 +55,9 @@ object RetroPlayer {
     /** 该内核是否需要 GL（真 GPU 内核）。软件内核走 Surface 直写，完全不碰 EGL */
     external fun setGpuCore(gpu: Boolean)
 
+    /** 运行诊断：frames= audio= 分辨率 fps 像素格式 hw 内核名 */
+    external fun diag(): String
+
     fun coreLibPath(ctx: android.content.Context, lib: String): String =
         File(ctx.applicationInfo.nativeLibraryDir, lib).absolutePath
 

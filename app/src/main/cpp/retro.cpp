@@ -232,6 +232,10 @@ static GLuint g_tex = 0, g_prog = 0;
 static GLint g_aPos = -1, g_aTex = -1, g_uTex = -1, g_uScan = -1, g_uSwap = -1;
 static int g_texW = 0, g_texH = 0, g_texFmt = -1;
 static std::atomic<bool> g_scan{false};
+static std::atomic<long long> g_frames{0};
+static std::atomic<long long> g_audioSamples{0};
+static char g_phase[64] = "init";
+static std::string g_corePath;
 
 // 软件直写路径（不碰 EGL）：绝大多数内核都是软件渲染，走这条路最稳
 static bool g_gpuCore = false;          // 该内核是否真的需要 GL
@@ -247,6 +251,8 @@ static const char *FS =
         "void main(){vec4 c=texture2D(uTex,vTex);if(uSwap>0.5){c=vec4(c.b,c.g,c.r,c.a);}"
         "float s=1.0;if(uScan>0.5){float f=mod(gl_FragCoord.y,2.0);s=(f<1.0)?1.0:0.72;}"
         "gl_FragColor=vec4(c.rgb*s,1.0);}";
+
+static void applySurfaceLocked(ANativeWindow *w);
 
 // ---------------- 环境回调 ----------------
 static bool envCb(unsigned cmd, void *data) {
@@ -389,6 +395,7 @@ static void videoCb(const void *data, unsigned w, unsigned h, size_t pitch) {
 
 // ---------------- 音频回调 ----------------
 static void audioPush(const int16_t *d, size_t frames) {
+    g_audioSamples.fetch_add((long long) frames);
     std::lock_guard<std::mutex> lk(g_amtx);
     for (size_t i = 0; i < frames; ++i) {
         int16_t l = d[i * 2], r = d[i * 2 + 1];
@@ -575,23 +582,22 @@ static void drawFrame() {
 }
 
 // ---------------- 软件直写（ANativeWindow lock，无需 EGL） ----------------
-static void fillBlack(ANativeWindow_Buffer &buf, int x0, int y0, int w, int h) {
-    uint32_t *base = (uint32_t *) buf.bits;
-    for (int y = y0; y < y0 + h; ++y) {
-        uint32_t *row = base + (size_t) y * buf.stride;
-        for (int x = x0; x < x0 + w; ++x) row[x] = 0xFF000000u;
-    }
+static inline size_t strideBytes(const ANativeWindow_Buffer &b, bool b32) {
+    return (size_t) b.stride * (b32 ? 4 : 2);
 }
 
 static void blitFrame() {
-    if (!g_fbNew.exchange(false)) return;
-    if (!g_fbW || !g_fbH || g_fb.empty()) return;
+    snprintf(g_phase, sizeof(g_phase), "blit");
     ANativeWindow *w = g_softWindow;
-    if (!w) return;
+    if (!w || !g_fbW || !g_fbH || g_fb.empty()) { g_fbNew.store(false); return; }
     ANativeWindow_Buffer buf;
     if (ANativeWindow_lock(w, &buf, nullptr) != 0) return;
+    g_fbNew.store(false);
     int dw = buf.width, dh = buf.height;
     if (dw <= 0 || dh <= 0 || !buf.bits) { ANativeWindow_unlockAndPost(w); return; }
+    bool b32 = buf.format != 4; // 4=RGB_565，其余按 32 位处理
+    size_t sb = strideBytes(buf, b32);
+    uint8_t *base = (uint8_t *) buf.bits;
 
     float srcAsp = (float) g_fbW / (float) g_fbH;
     float dstAsp = (float) dw / (float) dh;
@@ -612,45 +618,66 @@ static void blitFrame() {
         g_xmapSrcW = (int) g_fbW;
     }
 
-    uint32_t *base = (uint32_t *) buf.bits;
-    int stride = buf.stride;
-    // 上下黑边
-    if (oy > 0) fillBlack(buf, 0, 0, dw, oy);
-    if (oy + vh < dh) fillBlack(buf, 0, oy + vh, dw, dh - (oy + vh));
+    // 整屏先涂黑（黑边与画面区域都会被覆盖）
+    for (int y = 0; y < dh; ++y) {
+        uint8_t *row = base + (size_t) y * sb;
+        if (b32) {
+            uint32_t *p32 = (uint32_t *) row;
+            for (int x = 0; x < dw; ++x) p32[x] = 0xFF000000u;
+        } else {
+            memset(row, 0, sb);
+        }
+    }
 
     bool scan = g_scan.load();
     int fmt = g_fbFmt;
     for (int y = 0; y < vh; ++y) {
         int sy = (int) ((long long) y * g_fbH / vh);
         const uint8_t *srow = g_fb.data() + (size_t) sy * g_fbPitch;
-        uint32_t *drow = base + (size_t) (oy + y) * stride + ox;
+        int dy = oy + y;
         bool dim = scan && (y & 1);
-        if (fmt == 1) {
-            const uint32_t *s32 = (const uint32_t *) srow;
-            for (int x = 0; x < vw; ++x) {
-                uint32_t v = s32[g_xmap[x]];
-                uint32_t p = 0xFF000000u | (v & 0x00FFFFFFu);
-                drow[x] = dim ? ((p & 0xFF000000u) | ((p >> 1) & 0x7F7F7Fu)) : p;
-            }
-        } else if (fmt == 2) {
-            const uint16_t *s16 = (const uint16_t *) srow;
-            for (int x = 0; x < vw; ++x) {
-                uint16_t v = s16[g_xmap[x]];
-                uint32_t p = 0xFF000000u | ((uint32_t) ((v >> 11) & 0x1F) << 19) |
-                             ((uint32_t) ((v >> 5) & 0x3F) << 10) | ((uint32_t) (v & 0x1F) << 3);
-                drow[x] = dim ? ((p & 0xFF000000u) | ((p >> 1) & 0x7F7F7Fu)) : p;
+        if (b32) {
+            uint32_t *d = (uint32_t *) (base + (size_t) dy * sb) + ox;
+            if (fmt == 1) {
+                const uint32_t *s32 = (const uint32_t *) srow;
+                for (int x = 0; x < vw; ++x) {
+                    uint32_t p = 0xFF000000u | (s32[g_xmap[x]] & 0x00FFFFFFu);
+                    d[x] = dim ? ((p & 0xFF000000u) | ((p >> 1) & 0x7F7F7Fu)) : p;
+                }
+            } else if (fmt == 2) {
+                const uint16_t *s16 = (const uint16_t *) srow;
+                for (int x = 0; x < vw; ++x) {
+                    uint16_t v = s16[g_xmap[x]];
+                    uint32_t p = 0xFF000000u | ((uint32_t) ((v >> 11) & 0x1F) << 19) |
+                                 ((uint32_t) ((v >> 5) & 0x3F) << 10) | ((uint32_t) (v & 0x1F) << 3);
+                    d[x] = dim ? ((p & 0xFF000000u) | ((p >> 1) & 0x7F7F7Fu)) : p;
+                }
+            } else {
+                const uint16_t *s16 = (const uint16_t *) srow;
+                for (int x = 0; x < vw; ++x) {
+                    uint16_t v = s16[g_xmap[x]];
+                    uint32_t p = 0xFF000000u | ((uint32_t) ((v >> 10) & 0x1F) << 19) |
+                                 ((uint32_t) ((v >> 5) & 0x1F) << 11) | ((uint32_t) (v & 0x1F) << 3);
+                    d[x] = dim ? ((p & 0xFF000000u) | ((p >> 1) & 0x7F7F7Fu)) : p;
+                }
             }
         } else {
-            const uint16_t *s16 = (const uint16_t *) srow;
+            uint16_t *d = (uint16_t *) (base + (size_t) dy * sb) + ox;
             for (int x = 0; x < vw; ++x) {
-                uint16_t v = s16[g_xmap[x]];
-                uint32_t p = 0xFF000000u | ((uint32_t) ((v >> 10) & 0x1F) << 19) |
-                             ((uint32_t) ((v >> 5) & 0x1F) << 11) | ((uint32_t) (v & 0x1F) << 3);
-                drow[x] = dim ? ((p & 0xFF000000u) | ((p >> 1) & 0x7F7F7Fu)) : p;
+                uint16_t v = ((const uint16_t *) srow)[g_xmap[x]];
+                uint16_t p;
+                if (fmt == 1) {
+                    uint32_t c = ((const uint32_t *) srow)[g_xmap[x]];
+                    p = (uint16_t) ((((c >> 19) & 0x1F) << 11) | (((c >> 10) & 0x3F) << 5) | ((c >> 3) & 0x1F));
+                } else {
+                    p = v; // 565 直接搬
+                }
+                d[x] = (dim && p) ? (uint16_t) (p >> 1) : p;
             }
         }
     }
     ANativeWindow_unlockAndPost(w);
+    g_frames.fetch_add(1);
 }
 
 // ---------------- 运行线程 ----------------
@@ -664,18 +691,16 @@ static void *runLoop(void *) {
     double frameDur = 1.0 / (g_fps > 1.0 ? g_fps : 60.0);
     double next = nowSec();
     while (g_running.load()) {
+        snprintf(g_phase, sizeof(g_phase), "run");
         if (g_core.run) g_core.run();
         {
             std::lock_guard<std::mutex> lk(g_wmtx);
-            if (!g_gpuCore) {
+            if (!g_hwRender) {
                 if (g_softWindow && g_softWindow == g_window) blitFrame();
             } else if (g_glReady && g_glWindow == g_window) {
                 eglMakeCurrent(g_dpy, g_surf, g_surf, g_ctx);
-                if (g_hwRender) {
-                    eglSwapBuffers(g_dpy, g_surf);
-                } else {
-                    drawFrame();
-                }
+                eglSwapBuffers(g_dpy, g_surf);
+                g_frames.fetch_add(1);
             }
             for (auto w : g_retired) ANativeWindow_release(w);
             g_retired.clear();
@@ -759,7 +784,7 @@ static void crashHandler(int sig, siginfo_t *info, void *) {
     int fd = open(g_crashPath[0] ? g_crashPath : "/dev/null", O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd >= 0) {
         char h[160];
-        int n = snprintf(h, sizeof(h), "signal=%d (%s) addr=%p\nbt: ", sig,
+        int n = snprintf(h, sizeof(h), "phase=%s core=%s\nsignal=%d (%s) addr=%p\nbt: ", g_phase, g_corePath.empty() ? "?" : g_corePath.c_str(), sig,
                          sig == SIGSEGV ? "SEGV" : sig == SIGBUS ? "BUS" : sig == SIGABRT ? "ABRT" : sig == SIGILL ? "ILL" : "?",
                          info ? info->si_addr : nullptr);
         if (n > 0) write(fd, h, (size_t) n);
@@ -795,6 +820,7 @@ static void installCrashHandler() {
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_loadCore(JNIEnv *env, jobject, jstring path) {
     const char *p = env->GetStringUTFChars(path, nullptr);
+    g_corePath = p ? p : "";
     if (!g_core.handle) {
         g_core.handle = dlopen(p, RTLD_NOW | RTLD_LOCAL);
     }
@@ -886,10 +912,19 @@ Java_com_luogen_filehub_data_RetroPlayer_setup(JNIEnv *env, jobject, jstring rom
         fclose(rf);
     }
 
+    if (g_gpuCore) {
+        std::lock_guard<std::mutex> lk(g_wmtx);
+        if (g_window) {
+            ANativeWindow_acquire(g_window);
+            applySurfaceLocked(g_window);
+        }
+    }
     bool bound = false;
     if (g_glReady && g_dpy != EGL_NO_DISPLAY) bound = eglMakeCurrent(g_dpy, g_surf, g_surf, g_ctx);
+    snprintf(g_phase, sizeof(g_phase), "load");
     bool loadedOk = g_core.load(&gi);
     if (bound) eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    snprintf(g_phase, sizeof(g_phase), "loaded");
     if (!loadedOk) { g_errm = "内核拒绝加载这个文件（格式不支持 / 文件损坏 / 缺少 BIOS）"; return JNI_FALSE; }
     // 注意：不释放 g_romData —— 内核运行期间会一直引用这块内存
     g_loaded = true;
@@ -910,26 +945,23 @@ Java_com_luogen_filehub_data_RetroPlayer_setup(JNIEnv *env, jobject, jstring rom
 static void applySurfaceLocked(ANativeWindow *w) {
     if (g_glReady) glDestroy();
     g_glWindow = nullptr;
-    g_softWindow = nullptr; // 只清引用，g_window 负责真正的 release
+    g_softWindow = nullptr; // 只清引用
     if (g_window && g_window != w) {
-        ANativeWindow_release(g_window);
+        g_retired.push_back(g_window); // 交给运行线程在下一帧之后释放
         g_window = nullptr;
     }
     if (!w) return;
     g_window = w;
-    if (g_gpuCore) {
-        if (glInit(w)) {
-            g_glWindow = w;
-            LOGI("gl ready (gpu core)");
-        } else {
-            LOGE("gl init failed");
-        }
-    } else {
-        g_softWindow = w;
-        int sw = ANativeWindow_getWidth(w), sh = ANativeWindow_getHeight(w);
-        ANativeWindow_setBuffersGeometry(w, sw > 0 ? sw : 0, sh > 0 ? sh : 0, WINDOW_FORMAT_RGBX_8888);
-        LOGI("soft surface %dx%d", sw, sh);
+    if (g_gpuCore && glInit(w)) {
+        g_glWindow = w;
+        LOGI("gl ready (gpu core)");
+        return;
     }
+    if (g_gpuCore) LOGE("gl init failed, fallback to soft blit");
+    g_softWindow = w;
+    // 宽高一并传 0：让缓冲尺寸跟随 Surface 当前尺寸（转屏后不会保持旧尺寸被拉伸）
+    ANativeWindow_setBuffersGeometry(w, 0, 0, WINDOW_FORMAT_RGBX_8888);
+    LOGI("soft surface %dx%d", ANativeWindow_getWidth(w), ANativeWindow_getHeight(w));
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -937,7 +969,14 @@ Java_com_luogen_filehub_data_RetroPlayer_setSurface(JNIEnv *env, jobject, jobjec
     ANativeWindow *w = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     std::lock_guard<std::mutex> lk(g_wmtx);
     bool okMode = g_gpuCore ? g_glReady : (g_softWindow != nullptr);
-    if (w && w == g_window && okMode) { ANativeWindow_release(w); return; }
+    if (w && w == g_window && okMode) {
+        if (!g_gpuCore) {
+            ANativeWindow_setBuffersGeometry(w, 0, 0, WINDOW_FORMAT_RGBX_8888);
+            g_xmapW = g_xmapSrcW = -1; // 尺寸可能变了，重算映射
+        }
+        ANativeWindow_release(w);
+        return;
+    }
     applySurfaceLocked(w);
 }
 
@@ -1093,4 +1132,14 @@ Java_com_luogen_filehub_data_RetroPlayer_setGpuCore(JNIEnv *, jobject, jboolean 
         ANativeWindow_acquire(g_window);
         applySurfaceLocked(g_window); // 用现有 Surface 重建对应模式的呈现器
     }
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_luogen_filehub_data_RetroPlayer_diag(JNIEnv *env, jobject) {
+    char b[256];
+    snprintf(b, sizeof(b), "frames=%lld audio=%lld %ux%u fps=%.1f fmt=%d hw=%d core=%s",
+             (long long) g_frames.load(), (long long) g_audioSamples.load(),
+             g_fbW, g_fbH, g_fps, g_fbFmt, g_hwRender ? 1 : 0,
+             g_corePath.empty() ? "?" : g_corePath.substr(g_corePath.find_last_of('/') + 1).c_str());
+    return env->NewStringUTF(b);
 }

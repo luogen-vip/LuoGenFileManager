@@ -71,6 +71,7 @@ fun RetroScreen(nav: NavStack, path: String) {
     var slot by remember { mutableStateOf(1) }
     var surfaceReady by remember { mutableStateOf(false) }
     var started by remember { mutableStateOf(false) }
+    var hint by remember { mutableStateOf<String?>(null) }
 
     fun tip(m: String) = Toast.makeText(ctx, m, Toast.LENGTH_SHORT).show()
 
@@ -107,6 +108,16 @@ fun RetroScreen(nav: NavStack, path: String) {
         }
     }
 
+    // 3 秒还没出画面就把内核诊断摊在屏幕上，黑屏不用猜
+    LaunchedEffect(started) {
+        if (!started) return@LaunchedEffect
+        kotlinx.coroutines.delay(3000)
+        if (error != null) return@LaunchedEffect
+        val d = runCatching { RetroPlayer.diag() }.getOrNull() ?: return@LaunchedEffect
+        val frames = Regex("frames=(\\d+)").find(d)?.groupValues?.get(1)?.toLongOrNull() ?: -1
+        if (frames <= 0) hint = "内核没出画面 · $d" else hint = null
+    }
+
     BackHandler { nav.pop() }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -132,6 +143,13 @@ fun RetroScreen(nav: NavStack, path: String) {
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        hint?.let { t ->
+            Text(
+                t, color = Color(0xCCFFB86B), fontSize = 10.sp,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp)
+            )
+        }
 
         // 全屏多点触控层：按键矩形来自真实布局，支持多指同按、手指滑动换键
         Box(
