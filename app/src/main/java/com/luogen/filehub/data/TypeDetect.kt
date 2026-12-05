@@ -192,19 +192,19 @@ object TypeDetect {
         return when {
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
             e == "apk" || e == "xapk" || e == "apks" || mime == "application/vnd.android.package-archive" -> Cat.APP
-            e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || mime.startsWith("image/") -> Cat.IMAGE
+            e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || e in TypeDetectUltra.IMAGE_EXT || mime.startsWith("image/") -> Cat.IMAGE
             // .ts 既是 MPEG-TS 视频也是 TypeScript；只有明确视频 MIME 才当视频
             // CUE 是纯文本索引（FILE/TRACK/INDEX），不是音频；进文本预览才看得懂它指向哪个 bin/img
             e == "cue" -> Cat.DOC
             // CloneCD 的 .ccd 也是文本描述
             e == "ccd" -> Cat.DOC
             e == "ts" && isTsCode(mime) -> Cat.DOC
-            e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || e in TypeDetectWide.VIDEO_EXT || mime.startsWith("video/") -> Cat.VIDEO
-            e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || mime.startsWith("audio/") -> Cat.AUDIO
-            e in ARCHIVE_EXT || e in TypeDetectExtra.ARCHIVE_EXT || e in TypeDetectWide.ARCHIVE_EXT || e.matches(Regex("(\\d{3}|r\\d{2}|z\\d{2})")) ||
+            e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || e in TypeDetectWide.VIDEO_EXT || e in TypeDetectUltra.VIDEO_EXT || mime.startsWith("video/") -> Cat.VIDEO
+            e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || e in TypeDetectUltra.AUDIO_EXT || mime.startsWith("audio/") -> Cat.AUDIO
+            e in ARCHIVE_EXT || e in TypeDetectExtra.ARCHIVE_EXT || e in TypeDetectWide.ARCHIVE_EXT || e in TypeDetectUltra.ARCHIVE_EXT || e.matches(Regex("(\\d{3}|r\\d{2}|z\\d{2})")) ||
                 mime.contains("zip") || mime.contains("compressed") || mime.contains("x-7z") -> Cat.ARCHIVE
             e in DOC_EXT || e in TypeDetectExtra.DOC_EXT || e in TypeDetectWide.DOC_EXT || e in TypeDetectExtra.TEXT_EXT || e in TypeDetectWide.TEXT_EXT ||
-                e in CodeLangMore.EXT || e in FormatMore.DOC_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
+                e in CodeLangMore.EXT || e in FormatMore.DOC_EXT || e in TypeDetectUltra.DOC_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
                 mime.contains("word") || mime.contains("sheet") || mime.contains("presentation") ||
                 mime.contains("officedocument") -> Cat.DOC
             else -> Cat.FILE
@@ -252,6 +252,8 @@ object TypeDetect {
         val b = head(f, 16)
         fun m(i: Int) = b[i].toInt() and 0xFF
 
+        // SQLite 数据库（含 WAL 预写日志）
+        if (m(0) == 0x53 && m(1) == 0x51 && m(2) == 0x4C && m(3) == 0x69 && m(4) == 0x74 && m(5) == 0x65) return "sqlite"
         // 图片
         if (m(0) == 0xFF && m(1) == 0xD8 && m(2) == 0xFF) return "jpg"
         if (m(0) == 0x89 && m(1) == 0x50 && m(2) == 0x4E && m(3) == 0x47) return "png"
@@ -1250,6 +1252,10 @@ object TypeDetect {
         all.addAll(CodeLang.EXT)
         all.addAll(CodeLangMore.EXT)
         all.addAll(FormatMore.EXT)
+        all.addAll(TypeDetectUltra.IMAGE_EXT); all.addAll(TypeDetectUltra.VIDEO_EXT)
+        all.addAll(TypeDetectUltra.AUDIO_EXT); all.addAll(TypeDetectUltra.DOC_EXT)
+        all.addAll(TypeDetectUltra.ARCHIVE_EXT); all.addAll(TypeDetectUltra.DATA_EXT)
+        all.addAll(TypeDetectUltra.MISC_EXT)
         return all.size
     }
 
@@ -1293,6 +1299,7 @@ object TypeDetect {
         if (e == "ts" && isTsCode(mime)) return "TypeScript 源码"
         EXT_LABEL[e]?.let { return it }
         SYSTEM_EXT[e]?.let { return it }
+        TypeDetectUltra.label(e)?.let { return it }
         moreLabel(e)?.let { return it }
         more2Label(e)?.let { return it }
         more3Label(e)?.let { return it }
