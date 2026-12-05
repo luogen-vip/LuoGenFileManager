@@ -92,9 +92,10 @@ fun TextViewerScreen(nav: NavStack, path: String) {
                             if (r <= 0) break
                             n += r
                         }
-                        String(buf, 0, n, Charsets.UTF_8)
+                        com.luogen.filehub.data.TextSniff.decode(buf.copyOf(n))
                     }
-                } else if (ok) file.readText() else file.readBytes().toString(Charsets.UTF_8)
+                } else if (ok) com.luogen.filehub.data.TextSniff.decode(file.readBytes())
+                else file.readBytes().toString(Charsets.UTF_8)
             } catch (_: Throwable) {
                 try { file.readBytes().toString(Charsets.ISO_8859_1) } catch (_: Throwable) { "" }
             }

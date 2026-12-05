@@ -204,7 +204,7 @@ object TypeDetect {
             e in ARCHIVE_EXT || e in TypeDetectExtra.ARCHIVE_EXT || e in TypeDetectWide.ARCHIVE_EXT || e in TypeDetectUltra.ARCHIVE_EXT || e.matches(Regex("(\\d{3}|r\\d{2}|z\\d{2})")) ||
                 mime.contains("zip") || mime.contains("compressed") || mime.contains("x-7z") -> Cat.ARCHIVE
             e in DOC_EXT || e in TypeDetectExtra.DOC_EXT || e in TypeDetectWide.DOC_EXT || e in TypeDetectExtra.TEXT_EXT || e in TypeDetectWide.TEXT_EXT ||
-                e in CodeLangMore.EXT || e in FormatMore.DOC_EXT || e in TypeDetectUltra.DOC_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
+                e in CodeLangMore.EXT || e in FormatMore.DOC_EXT || e in TypeDetectUltra.DOC_EXT || e in TypeDetectUltra2.DOC_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
                 mime.contains("word") || mime.contains("sheet") || mime.contains("presentation") ||
                 mime.contains("officedocument") -> Cat.DOC
             else -> Cat.FILE
@@ -318,6 +318,7 @@ object TypeDetect {
         if (m(0) == 0x42 && m(1) == 0x5A && m(2) == 0x68) return "bz2"
         if (m(0) == 0xFD && m(1) == 0x37 && m(2) == 0x7A && m(3) == 0x58 && m(4) == 0x5A && m(5) == 0x00) return "xz"
         // 第二批格式（数据库、字体、安装包、证书镜像等）
+        try { TypeDetectUltra2.magicOf(b) } catch (_: Throwable) { null }?.let { return it }
         try { TypeDetectWide.magicOf(b) } catch (_: Throwable) { null }?.let { return it }
         try { TypeDetectExtra.magicOf(b) } catch (_: Throwable) { null }?.let { return it }
         // 纯文本：前 64 字节可打印比例
@@ -373,6 +374,9 @@ object TypeDetect {
     fun looksText(f: File): Boolean {
         if (f.length() == 0L) return true
         if (f.length() > 8L * 1024 * 1024) return false
+        try {
+            if (TextSniff.isTextFile(f)) return true
+        } catch (_: Throwable) {}
         return try {
             f.bufferedReader().use { r ->
                 val sample = StringBuilder()
@@ -1256,6 +1260,7 @@ object TypeDetect {
         all.addAll(TypeDetectUltra.AUDIO_EXT); all.addAll(TypeDetectUltra.DOC_EXT)
         all.addAll(TypeDetectUltra.ARCHIVE_EXT); all.addAll(TypeDetectUltra.DATA_EXT)
         all.addAll(TypeDetectUltra.MISC_EXT)
+        all.addAll(TypeDetectUltra2.DOC_EXT); all.addAll(TypeDetectUltra2.MISC_EXT)
         return all.size
     }
 
@@ -1300,6 +1305,7 @@ object TypeDetect {
         EXT_LABEL[e]?.let { return it }
         SYSTEM_EXT[e]?.let { return it }
         TypeDetectUltra.label(e)?.let { return it }
+        TypeDetectUltra2.label(e)?.let { return it }
         moreLabel(e)?.let { return it }
         more2Label(e)?.let { return it }
         more3Label(e)?.let { return it }
