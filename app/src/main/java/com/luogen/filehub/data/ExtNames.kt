@@ -648,6 +648,63 @@ object ExtNames {
     )
 
 
+    // ---------- 第七批：游戏全谱系 / 字体 / 印刷色彩 / 芯片 / 航空轨道 / 词库（约 220 条） ----------
+    private val MAP7: Map<String, String> = mapOf(
+        // 现代引擎：Unity / Godot / 虚幻 / Source / Quake / Doom
+        "unity3d" to "Unity 资源包", "assetbundle" to "Unity 资源包", "assets" to "Unity 资源清单",
+        "ress" to "Unity 资源数据", "resource" to "Unity 资源", "pck" to "Godot 资源包",
+        "import" to "Godot 导入配置", "tres" to "Godot 资源", "tscn" to "Godot 场景",
+        "vpk" to "Source 资源包", "vmt" to "Source 材质", "vtf" to "Source 贴图",
+        "vcd" to "Source 动画数据", "vvd" to "Source 顶点数据", "vtx" to "Source 顶点表",
+        "phy" to "Source 碰撞数据", "ani" to "Source 动画", "pcf" to "Source 粒子",
+        "md2" to "Quake II 模型", "md3" to "Quake III 模型", "lmp" to "Quake 数据块",
+        "wad" to "WAD 游戏数据", "deh" to "Doom 补丁", "mus" to "Doom 音乐",
+        "mpq" to "暴雪 MPQ 归档", "casc" to "暴雪 CASC 索引", "blte" to "暴雪数据块",
+        "sga" to "Relic 归档", "big" to "EA BIG 归档", "forge" to "Forge 归档",
+        "fsb" to "FMOD 音频库", "fev" to "FMOD 事件库", "sab" to "Wwise 音频库",
+        "umodel" to "模型查看工程", "gma" to "Garry's Mod 插件包", "vpk2" to "Valve 资源包",
+        "loose" to "散装资源目录标记", "sav" to "游戏存档", "es3" to "Easy Save 存档",
+        // 主机 / 掌机 ROM
+        "vb" to "Virtual Boy ROM", "lnx" to "Atari Lynx ROM", "pce" to "PC Engine ROM",
+        "sms" to "Sega Master System ROM", "gg" to "Game Gear ROM", "md" to "Mega Drive ROM",
+        "32x" to "32X ROM", "sg" to "SG-1000 ROM", "col" to "ColecoVision ROM",
+        "int" to "Intellivision ROM", "a26" to "Atari 2600 ROM", "a52" to "Atari 5200 ROM",
+        "a78" to "Atari 7800 ROM", "j64" to "Jaguar ROM", "jag" to "Jaguar ROM",
+        "vec" to "Vectrex ROM", "pbp" to "PSP 游戏镜像", "gdi" to "Dreamcast 索引",
+        "cdi" to "Dreamcast 镜像", "gcm" to "GameCube 镜像", "dol2" to "GameCube 程序",
+        "nds2" to "NDS ROM", "cia2" to "3DS 安装包", "tmd" to "3DS 元数据",
+        // 补丁 / 差分
+        "xdelta" to "xdelta 差分补丁", "xdelta3" to "xdelta3 差分补丁", "vcdiff" to "VCDIFF 差分补丁",
+        "ips" to "IPS 补丁", "bps" to "BPS 补丁", "ups" to "UPS 补丁", "ppf" to "PPF 补丁",
+        // 字体变体
+        "otb" to "OpenType 位图字体", "psfu" to "Linux 控制台字体", "pfa2" to "PostScript 字体",
+        "ufont" to "UFO 字体源", "glyphs" to "Glyphs 字体工程", "vfb2" to "FontLab 工程",
+        // 印刷 / 色彩管理
+        "icc" to "ICC 色彩配置", "icm" to "ICM 色彩配置", "dcp" to "DNG 相机配置",
+        "lcp" to "镜头校正配置", "ppd" to "打印机描述", "cxf" to "色彩交换格式",
+        "mxf3" to "印刷色彩数据", "cgats" to "CGATS 色彩测量", "ti3" to "色彩测量数据",
+        // 芯片 / EDA / 波形
+        "gds" to "GDSII 版图", "gds2" to "GDSII 版图", "oas" to "OASIS 版图", "oasis" to "OASIS 版图",
+        "lef" to "LEF 布局抽象", "def" to "DEF 布局文件", "spef" to "SPEF 寄生参数",
+        "cdl" to "CDL 网表", "vcd" to "VCD 波形", "fsdb" to "FSDB 波形", "shm" to "SHM 波形",
+        "saif" to "SAIF 功耗交换", "sdf2" to "SDF 时序数据", "lib" to "Liberty 时序库",
+        "svf" to "SVF 综合记录", "pin" to "引脚约束",
+        // 航空 / 轨道 / 交通
+        "fpl" to "飞行计划", "acf" to "X-Plane 机型", "air" to "X-Plane 航空数据",
+        "bgl" to "飞行模拟地景", "apt" to "机场数据", "gtfs" to "GTFS 公交数据",
+        "railml" to "RailML 铁路数据", "sif2" to "交通数据",
+        // 词库 / 输入法 / 词典
+        "scel" to "搜狗细胞词库", "qpyd" to "QQ 拼音词库", "dict" to "词典文件",
+        "dic" to "字典文件", "aff" to "拼写规则", "oxt" to "LibreOffice 扩展",
+        "bgl2" to "巴比伦词典", "kdic" to "KDIC 词典", "mdd" to "MDict 资源库",
+        "mdx" to "MDict 词典",
+        // 其它真实格式
+        "pgp" to "PGP 密钥", "asc3" to "PGP 签名", "sig" to "签名文件",
+        "kml3" to "KML 地标", "gpx2" to "GPX 轨迹", "fit2" to "FIT 运动数据",
+        "tif2" to "TIFF 图片", "jp2" to "JPEG 2000 图片", "j2c" to "JPEG 2000 图片"
+    )
+
+
     private val LONGER: List<Pair<String, String>> by lazy {
         MAP.entries.filter { it.key.contains('.') }.map { it.key to it.value }
     }
@@ -662,10 +719,11 @@ object ExtNames {
         MAP4[e]?.let { return it }
         MAP5[e]?.let { return it }
         MAP6[e]?.let { return it }
+        MAP7[e]?.let { return it }
         // 复合后缀（cue/bin 之类）：先看整段，再看最后一段
         LONGER.firstOrNull { e.endsWith("." + it.first) || e == it.first }?.let { return it.second }
         return null
     }
 
-    val count: Int get() = MAP.size + MAP2.size + MAP3.size + MAP4.size + MAP5.size + MAP6.size
+    val count: Int get() = MAP.size + MAP2.size + MAP3.size + MAP4.size + MAP5.size + MAP6.size + MAP7.size
 }
