@@ -4,6 +4,7 @@ import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
@@ -130,6 +133,46 @@ fun RomScreen(nav: NavStack, path: String) {
             val core = remember(path) {
                 RetroCores.coreFor(path) ?: sys?.let { RetroCores.coreForSystem(it.short, ext) }
             }
+
+            // PS1 必须有 BIOS（scph1001.bin）。没放就明说，并给一个"选文件"的入口
+            if (core?.id == "pcsx") {
+                val biosFile = remember { File(ctx.filesDir, "system/scph1001.bin") }
+                var biosOk by remember { mutableStateOf(biosFile.exists() && biosFile.length() > 0) }
+                val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) {
+                        val okCopy = runCatching {
+                            biosFile.parentFile?.mkdirs()
+                            ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                                biosFile.outputStream().use { os -> ins.copyTo(os) }
+                            }
+                            true
+                        }.getOrDefault(false)
+                        biosOk = okCopy && biosFile.exists() && biosFile.length() > 0
+                        android.widget.Toast.makeText(
+                            ctx,
+                            if (biosOk) "BIOS 已导入" else "BIOS 导入失败",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Card2 {
+                    if (biosOk) {
+                        Text("PS1 BIOS 已就绪", color = RomDim, fontSize = 12.sp)
+                    } else {
+                        Text("PS1 要先放 BIOS", color = Color(0xFFF0B96B), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(4.dp))
+                        Text("没 BIOS 就是黑屏/不进画面。选一个 scph1001.bin（或任意 PS1 BIOS .bin）导进来即可。", color = RomDim, fontSize = 11.sp)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "选择 BIOS 文件",
+                            color = Color(0xFF8AB4F8), fontSize = 12.sp,
+                            modifier = Modifier.clickable { picker.launch(arrayOf("*/*")) }
+                        )
+                    }
+                }
+            }
+
             if (core != null && RetroPlayer.isArm64) {
                 Button(
                     onClick = {
