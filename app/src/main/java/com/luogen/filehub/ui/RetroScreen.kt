@@ -301,9 +301,10 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
             Spacer(Modifier.width(6.dp))
             ToolKey("读档", 50.dp, 30.dp) { session?.let { tip(it.load(slot)) } }
             Spacer(Modifier.width(6.dp))
-            ToolKey(if (ff) "快进·开" else "快进", 62.dp, 30.dp) {
+            ToolKey(if (ff) "快进×4·开" else "快进", 68.dp, 30.dp) {
                 ff = !ff
                 RetroPlayer.setFastForward(ff)
+                tip(if (ff) "快进 ×4 已开" else "快进已关")
             }
             Spacer(Modifier.width(6.dp))
             ToolKey("重置", 50.dp, 30.dp) { RetroPlayer.reset() }
@@ -311,9 +312,14 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
             ToolKey(if (scan) "扫描线·开" else "扫描线", 72.dp, 30.dp) {
                 scan = !scan
                 RetroPlayer.setScanlines(scan)
+                tip(if (scan) "扫描线已开" else "扫描线已关")
             }
             Spacer(Modifier.width(6.dp))
             ToolKey("退出", 50.dp, 30.dp) { onExit() }
+            if (ff) {
+                Spacer(Modifier.width(6.dp))
+                Text("×4", color = Color(0xFFFFD479), fontSize = 12.sp, modifier = Modifier.padding(top = 9.dp))
+            }
             Spacer(Modifier.width(8.dp))
             Text(
                 core?.label ?: "",

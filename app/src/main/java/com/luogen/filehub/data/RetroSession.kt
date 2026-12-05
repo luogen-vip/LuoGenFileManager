@@ -60,6 +60,9 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
             return false
         }
         EmuLog.log(ctx, "load_game ok")
+        // 新一局从“不快进、不开扫描线”开始，避免上局状态带过来
+        try { RetroPlayer.setFastForward(false) } catch (_: Throwable) { }
+        try { RetroPlayer.setScanlines(false) } catch (_: Throwable) { }
         startAudio()
         RetroPlayer.start()
         EmuLog.log(ctx, "run thread started")

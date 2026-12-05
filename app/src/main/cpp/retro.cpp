@@ -693,7 +693,11 @@ static void *runLoop(void *) {
     double next = nowSec();
     while (g_running.load()) {
         snprintf(g_phase, sizeof(g_phase), "run");
-        if (!g_pause.load() && g_core.run) g_core.run();
+        if (!g_pause.load() && g_core.run) {
+            // 快进：一帧的时间片里多跑几步（4 倍），不是只把等待去掉
+            int steps = g_ff.load() ? 4 : 1;
+            for (int i = 0; i < steps; ++i) g_core.run();
+        }
         {
             std::lock_guard<std::mutex> lk(g_wmtx);
             if (!g_hwRender) {
