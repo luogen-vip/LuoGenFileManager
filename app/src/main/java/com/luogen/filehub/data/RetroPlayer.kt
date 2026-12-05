@@ -61,6 +61,9 @@ object RetroPlayer {
     /** GPU 内核要的 GL 上下文到底建起来没有（建不起来 PPSSPP 这类就跑不了） */
     external fun glReady(): Boolean
 
+    /** 内核自己的日志（FBNeo 会在这里说 romset 名 / 缺哪个文件） */
+    external fun setCoreLogPath(path: String)
+
     fun coreLibPath(ctx: android.content.Context, lib: String): String =
         File(ctx.applicationInfo.nativeLibraryDir, lib).absolutePath
 

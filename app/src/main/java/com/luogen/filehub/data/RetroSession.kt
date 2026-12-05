@@ -44,6 +44,9 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
             return false
         }
         EmuLog.log(ctx, "lib=$lib gpu=${core.gpu} gl=" + runCatching { RetroPlayer.glReady() }.getOrDefault(false))
+        val coreLog = File(ctx.filesDir, "core_last.log")
+        runCatching { coreLog.delete() }
+        try { RetroPlayer.setCoreLogPath(coreLog.absolutePath) } catch (_: Throwable) { }
         try { RetroPlayer.setGpuCore(core.gpu) } catch (_: Throwable) { }
         if (!RetroPlayer.loadCore(lib)) {
             error = RetroPlayer.lastError()
