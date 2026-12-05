@@ -145,6 +145,24 @@ fun RomScreen(nav: NavStack, path: String) {
                 }
             }
 
+            // 内容指纹：包名被改过也能认出官方 setname，启动时自动按标准名喂给内核
+            val guess = remember(path) {
+                if (ext0 in setOf("zip", "7z", "fba", "mame"))
+                    runCatching { com.luogen.filehub.data.ArcadeId.suggest(ctx, f) }.getOrNull()
+                else null
+            }
+            if (guess != null) {
+                Spacer(Modifier.height(10.dp))
+                Card2 {
+                    Text("内核认得出这个包", color = Color(0xFF7BD88F), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "内容对得上官方 setname「$guess.zip」。这版会自动按这个名字启动，不用你自己改名，直接开玩。",
+                        color = RomDim, fontSize = 11.sp
+                    )
+                }
+            }
+
             // 内核自己的输出（FBNeo 会明说它认不出哪个 romset、缺哪个文件）
             val ct = coreLogTail
             if (ct != null) {
@@ -153,7 +171,7 @@ fun RomScreen(nav: NavStack, path: String) {
                     Text("内核原始输出（FBNeo / 内核自己打的字）", color = RomDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     Text(ct, color = RomDim, fontSize = 10.sp)
-                    if (ext0 in setOf("zip", "7z", "fba", "mame") && (looksLikeNameError(ct) || hasNonAscii(f.name))) {
+                    if (ext0 in setOf("zip", "7z", "fba", "mame") && guess == null && (looksLikeNameError(ct) || hasNonAscii(f.name))) {
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "FBNeo 只认“英文/数字的标准 setname”：中文名（三国杀.zip）、数字名（3000528.zip）它一律不认。" +
