@@ -25,12 +25,12 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
             error = "这台设备是 32 位，内置内核只提供 arm64 版本"
             return false
         }
-        val lib = File(ctx.applicationInfo.nativeLibraryDir, core.lib)
-        if (!lib.exists()) {
+        val lib = resolveCore(ctx, core.lib)
+        if (lib == null) {
             error = "内核 ${core.lib} 不在安装包里"
             return false
         }
-        if (!RetroPlayer.loadCore(lib.absolutePath)) {
+        if (!RetroPlayer.loadCore(lib)) {
             error = RetroPlayer.lastError()
             return false
         }
@@ -43,6 +43,21 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
         startAudio()
         RetroPlayer.start()
         return true
+    }
+
+    /**
+     * 内核 .so 的位置：优先解压出来的 lib 目录；
+     * 若系统没解压（extractNativeLibs=false），退回 APK 里的 zip 路径（bionic 支持 "apk!/lib/.../x.so"）。
+     */
+    private fun resolveCore(ctx: Context, name: String): String? {
+        val dir = ctx.applicationInfo.nativeLibraryDir
+        if (dir != null) {
+            val f = File(dir, name)
+            if (f.exists() && f.length() > 0) return f.absolutePath
+        }
+        val abis = android.os.Build.SUPPORTED_ABIS
+        val abi = abis.firstOrNull { it == "arm64-v8a" } ?: abis.firstOrNull() ?: return null
+        return ctx.applicationInfo.sourceDir + "!/lib/" + abi + "/" + name
     }
 
     private fun startAudio() {

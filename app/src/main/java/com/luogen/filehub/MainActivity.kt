@@ -951,13 +951,19 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             // 压缩包内如果全是游戏 ROM：不用解压浏览，直接抽出单个 ROM 交给内置内核
             val ext = item.name.substringAfterLast('.', "").lowercase()
             if (ext == "zip") {
-                val roms = com.luogen.filehub.data.GameRom.zipRoms(File(item.path))
+                val zf = File(item.path)
+                val roms = com.luogen.filehub.data.GameRom.zipRoms(zf)
                 if (roms.isNotEmpty()) {
-                    val out = com.luogen.filehub.data.GameRom.extractRom(ctx, File(item.path), roms)
+                    val out = com.luogen.filehub.data.GameRom.extractRom(ctx, zf, roms)
                     if (out != null) {
                         nav.push(Screen.Retro(out.absolutePath))
                         return
                     }
+                }
+                // 街机 ROM 包（zip 里全是 bin/rom/pal/gfx）：整个包交给 MAME 内核
+                if (com.luogen.filehub.data.GameRom.isArcadeZip(zf)) {
+                    nav.push(Screen.Rom(item.path))
+                    return
                 }
             }
             // 游戏 ROM 先看机型与文件头，能交给模拟器就直接给入口；普通压缩包照旧进压缩包浏览

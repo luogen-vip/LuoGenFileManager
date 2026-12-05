@@ -12,8 +12,8 @@ android {
         applicationId = "com.luogen.filehub"
         minSdk = 24
         targetSdk = 34
-        versionCode = 295
-        versionName = "2.16.0"
+        versionCode = 296
+        versionName = "2.16.1"
         ndk {
             // libarchive 只带这两个 ABI 的原生库，避免包体白胖
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -50,6 +50,8 @@ android {
         jniLibs {
             // 模拟器内核是预编译的第三方 .so，别让 AGP 再去 strip，避免改坏 ELF
             keepDebugSymbols += "**/libcore_*.so"
+            // 压缩进 APK、安装时解压到 lib 目录：这样 dlopen 一定能按路径找到内核
+            useLegacyPackaging = true
         }
     }
 }

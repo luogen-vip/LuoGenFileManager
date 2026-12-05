@@ -90,6 +90,26 @@ object GameRom {
         }
     }
 
+    /** 街机 ROM 包：里面全是 bin/rom/pal/gfx 这类数据文件，MAME 内核能直接吃整个 zip */
+    private val ARCADE_INNER = setOf("bin", "rom", "pal", "gfx", "sld", "dat")
+
+    fun isArcadeZip(zip: File): Boolean {
+        if (!zip.exists() || !zip.isFile || zip.length() <= 0) return false
+        return try {
+            java.util.zip.ZipFile(zip).use { z ->
+                val list = z.entries().asSequence()
+                    .filter { !it.isDirectory }
+                    .filter { !it.name.startsWith("__MACOSX") }
+                    .toList()
+                if (list.isEmpty()) return false
+                val exts = list.map { it.name.substringAfterLast('.', "").lowercase() }
+                exts.all { it in ARCADE_INNER }
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /** 把压缩包里最大的那个 ROM 抽到缓存目录，返回可直接交给内核的文件 */
     fun extractRom(ctx: Context, zip: File, entries: List<String>): File? {
         if (entries.isEmpty()) return null
@@ -184,7 +204,9 @@ object GameRom {
                     if (gc) "GameCube 光盘镜像（已验证 magic）" else "没看到 ISO9660/GameCube 头：可能是 UDF 光盘或不是镜像"
                 }
             }
-            "zip", "7z", "fba", "mame" -> "街机 ROM 通常是压缩包，可以直接用压缩包浏览逐条查看"
+            "zip", "7z", "fba", "mame" ->
+                if (isArcadeZip(f)) "街机 ROM 包（内部是 BIN/ROM 数据），可以直接用内置 MAME 内核开玩"
+                else "压缩包：里面还有别的文件，按压缩包浏览逐条看"
             "cue" -> "CUE 是光盘索引，需要和同名 BIN 放在一起"
             else -> "已识别为 ${sys?.name ?: "游戏文件"}"
         }
