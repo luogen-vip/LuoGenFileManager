@@ -1170,7 +1170,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 "大小" to if (isFolder(item)) "文件夹（不统计总大小）" else item.size.toSizeText(),
                 "路径" to item.path,
                 "类型" to if (isFolder(item)) "文件夹" else TypeDetect.labelOf(item.name, item.mime),
-                "分类" to if (isFolder(item)) "文件夹" else TypeDetect.catOf(item.name, item.mime).title
+                "分类" to if (isFolder(item)) "文件夹" else TypeDetect.catOfFile(java.io.File(item.path), item.mime).title
             ),
             onCopy = { clipboard.setText(AnnotatedString(it)); toast = "已复制" },
             onDismiss = { showInfo = null },

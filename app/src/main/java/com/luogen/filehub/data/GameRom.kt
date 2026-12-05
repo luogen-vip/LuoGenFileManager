@@ -69,6 +69,28 @@ object GameRom {
 
     fun isRomPath(path: String, name: String = File(path).name): Boolean = sysOf(path, name) != null
 
+    /**
+     * 压缩包不能一律叫“街机”：拆开看里面是 .gba/.nes/.sfc 还是街机 romset，
+     * 是哪种就给哪种机型；看不出是游戏就返回 null（按压缩包浏览）。
+     */
+    fun sysOfZip(zip: File): Sys? {
+        val e = zip.name.substringAfterLast('.', "").lowercase()
+        if (e !in setOf("zip", "7z", "fba", "mame")) return null
+        if (isArcadeZip(zip)) return SYS["zip"]
+        val roms = zipRoms(zip)
+        val inner = roms.firstOrNull()?.substringAfterLast('.', "")?.lowercase() ?: return null
+        return SYS[inner]
+    }
+
+    /** 页面统一入口：光盘按内容、压缩包按内容、其余按后缀 */
+    fun sysOfSmart(f: File): Sys? {
+        val d = DiscProbe.probe(f)
+        if (d.isDisc) return null // 光盘由 DiscProbe 的 kind 决定，调用方自己映射
+        val e = f.name.substringAfterLast('.', "").lowercase()
+        if (e in setOf("zip", "7z", "fba", "mame")) return sysOfZip(f)
+        return sysOf(f.name)
+    }
+
     /** 压缩包里“全是游戏文件”时返回条目名列表；只要掺了别的文件就返回空（照旧按压缩包浏览） */
     private val ROM_KEYS: Set<String> = SYS.keys - setOf("zip", "7z", "fba", "mame")
 
@@ -82,8 +104,16 @@ object GameRom {
                     .filter { !it.name.substringAfterLast('/').startsWith(".") }
                     .toList()
                 if (list.isEmpty()) return emptyList()
-                val bad = list.firstOrNull { it.name.substringAfterLast('.', "").lowercase() !in ROM_KEYS }
-                if (bad != null) emptyList() else list.map { it.name }
+                // 只挑出真正的 ROM 条目：附带的说明/.txt/.jpg 不影响“这包是游戏”
+                val roms = list.filter { it.name.substringAfterLast('.', "").lowercase() in ROM_KEYS }
+                if (roms.isEmpty()) return emptyList()
+                // 照片/视频/文档占多数时，这包更像资料压缩包，不当游戏包
+                val junk = list.count {
+                    it.name.substringAfterLast('.', "").lowercase() in
+                        setOf("jpg", "jpeg", "png", "gif", "webp", "mp4", "mkv", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx")
+                }
+                if (junk > roms.size) return emptyList()
+                roms.map { it.name }
             }
         } catch (_: Throwable) {
             emptyList()
@@ -231,9 +261,15 @@ object GameRom {
                     if (gc) "GameCube 光盘镜像（已验证 magic）" else "没看到 ISO9660/GameCube 头：可能是 UDF 光盘或不是镜像"
                 }
             }
-            "zip", "7z", "fba", "mame" ->
-                if (isArcadeZip(f)) "街机 ROM 包（内部是 BIN/ROM 数据），可以直接用内置内核开玩"
-                else "压缩包：里面还有别的文件，按压缩包浏览逐条看"
+            "zip", "7z", "fba", "mame" -> {
+                val roms = zipRoms(f)
+                when {
+                    isArcadeZip(f) -> "街机 ROM 包（内部是 BIN/ROM 数据），可以直接用内置内核开玩"
+                    roms.isNotEmpty() -> "压缩包里有 " + roms.size + " 个游戏 ROM（" +
+                        roms.first().substringAfterLast('.', "").uppercase() + "），抽出来就能用内置内核玩"
+                    else -> "压缩包：里面没有可玩的 ROM，按压缩包浏览逐条看"
+                }
+            }
             "cue" -> "CUE 是光盘索引，需要和同名 BIN 放在一起"
             else -> "已识别为 ${sys?.name ?: "游戏文件"}"
         }

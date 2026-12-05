@@ -968,10 +968,14 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                         return
                     }
                 }
+                // 普通压缩包（说明书/图片/混合内容）：老老实实浏览，别丢给街机内核
+                nav.push(Screen.ArchiveView(item.path))
+                return
 
             }
             // 有内置内核能读的（iso/cso/img/cue/pbp…）先给 ROM 页；普通压缩包照旧进压缩包浏览
             val hasCore = com.luogen.filehub.data.RetroCores.coreForDisc(File(item.path)) != null
+            // zip 已经在上面处理完（街机 / 抽 ROM 直接启动 / 浏览），不再走“有内核就进 ROM 页”
             if (hasCore ||
                 (com.luogen.filehub.data.GameRom.isRomPath(item.path, item.name) &&
                     item.name.substringAfterLast('.', "").lowercase() in ROM_DIRECT_EXT)
