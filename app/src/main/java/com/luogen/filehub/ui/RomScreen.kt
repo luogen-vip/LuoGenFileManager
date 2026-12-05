@@ -153,11 +153,11 @@ fun RomScreen(nav: NavStack, path: String) {
                     Text("内核原始输出（FBNeo / 内核自己打的字）", color = RomDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     Text(ct, color = RomDim, fontSize = 10.sp)
-                    if (ext0 in setOf("zip", "7z", "fba", "mame") && looksLikeNameError(ct)) {
+                    if (ext0 in setOf("zip", "7z", "fba", "mame") && (looksLikeNameError(ct) || hasNonAscii(f.name))) {
                         Spacer(Modifier.height(8.dp))
                         Text(
-                            "FBNeo 靠“压缩包文件名”认游戏：数字名或改过的名字（像 3000528.zip）它不认。" +
-                                "把包改回标准 setname（wof.zip / kovsh.zip / mshvsf.zip 这种）就能进。",
+                            "FBNeo 只认“英文/数字的标准 setname”：中文名（三国杀.zip）、数字名（3000528.zip）它一律不认。" +
+                                "要改成 wof.zip / kovsh.zip / mshvsf.zip 这种名字才能进。",
                             color = Color(0xFFF0B96B), fontSize = 11.sp
                         )
                         Spacer(Modifier.height(6.dp))
@@ -389,6 +389,10 @@ fun RomScreen(nav: NavStack, path: String) {
                     confirmButton = {
                         TextButton(onClick = {
                             val target = input.trim()
+                            if (target.any { it.code > 127 }) {
+                                toast("FBNeo 只认英文/数字名，中文名它不认")
+                                return@TextButton
+                            }
                             val dst = File(f.parentFile, if (target.endsWith(".zip", true)) target else "$target.zip")
                             val ok = runCatching {
                                 if (dst.exists()) dst.delete()
@@ -416,6 +420,8 @@ private fun readCoreLog(ctx: android.content.Context): String? = try {
     val lf = File(ctx.filesDir, "core_last.log")
     if (!lf.exists()) null else lf.readLines().takeLast(8).joinToString("\n").ifEmpty { null }
 } catch (_: Throwable) { null }
+
+private fun hasNonAscii(n: String): Boolean = n.any { it.code > 127 }
 
 private fun looksLikeNameError(t: String): Boolean {
     val low = t.lowercase()
