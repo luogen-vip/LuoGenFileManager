@@ -59,7 +59,7 @@ object GameRom {
         put(listOf("mdf", "mds", "cue", "bin", "ccd", "img"), Sys("光盘镜像（PS1 / PS2 / DC 常见）", "DISC", true, RA + "com.github.stenzek.duckstation", "com.retroarch"))
         put(listOf("xex", "xbe", "xiso"), Sys("Xbox / Xbox 360", "XBOX", false, listOf("com.retroarch"), "com.retroarch"))
         put(listOf("rom"), Sys("通用 ROM", "ROM", false, RA, "com.retroarch"))
-        put(listOf("zip", "7z", "fba", "mame"), Sys("街机 ROM 合集（MAME / FBA）", "ARCADE", false, RA + "com.seleuco.mame4droid", "com.retroarch"))
+        put(listOf("zip", "7z", "fba", "mame"), Sys("街机 ROM 合集（FBNeo）", "ARCADE", false, RA + "com.seleuco.mame4droid", "com.retroarch"))
     }
 
     private val BIOS_HINT = "该机型通常需要 BIOS 文件（放在模拟器的 system/bios 目录），否则可能黑屏或提示缺文件。"
@@ -232,7 +232,7 @@ object GameRom {
                 }
             }
             "zip", "7z", "fba", "mame" ->
-                if (isArcadeZip(f)) "街机 ROM 包（内部是 BIN/ROM 数据），可以直接用内置 MAME 内核开玩"
+                if (isArcadeZip(f)) "街机 ROM 包（内部是 BIN/ROM 数据），可以直接用内置内核开玩"
                 else "压缩包：里面还有别的文件，按压缩包浏览逐条看"
             "cue" -> "CUE 是光盘索引，需要和同名 BIN 放在一起"
             else -> "已识别为 ${sys?.name ?: "游戏文件"}"

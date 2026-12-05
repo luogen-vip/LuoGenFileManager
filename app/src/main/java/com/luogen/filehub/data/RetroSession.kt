@@ -44,7 +44,8 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
         EmuLog.log(ctx, "core loaded ok")
         val sys = File(ctx.filesDir, "system").apply { mkdirs() }
         val sav = File(ctx.filesDir, "saves").apply { mkdirs() }
-        if (!RetroPlayer.setup(romPath, sys.absolutePath, sav.absolutePath)) {
+        val loadPath = DiscHelper.resolve(ctx, romPath)
+        if (!RetroPlayer.setup(loadPath, sys.absolutePath, sav.absolutePath)) {
             error = RetroPlayer.lastError()
             EmuLog.log(ctx, "fail: setup ${RetroPlayer.lastError()}")
             return false

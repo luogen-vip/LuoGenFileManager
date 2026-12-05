@@ -37,7 +37,7 @@ object RetroCores {
         RetroCore("wswan", "libcore_mednafen_wswan.so", "WonderSwan", "Beetle WonderSwan", setOf("ws", "wsc")),
         RetroCore("vecx", "libcore_vecx.so", "Vectrex", "VecX", setOf("vec")),
         RetroCore("intv", "libcore_freeintv.so", "Intellivision", "FreeIntv", setOf("int")),
-        RetroCore("pcsx", "libcore_pcsx_rearmed.so", "PS1 /  PlayStation", "PCSX-ReARMed", setOf("cue", "pbp")),
+        RetroCore("pcsx", "libcore_pcsx_rearmed.so", "PS1 /  PlayStation", "PCSX-ReARMed", setOf("cue", "pbp", "img", "ccd", "mds", "chd", "toc")),
         RetroCore("mupen", "libcore_mupen64plus_next_gles2.so", "N64", "Mupen64Plus-Next", setOf("n64", "z64", "v64", "ndd"), gpu = true),
         RetroCore("flycast", "libcore_flycast.so", "Dreamcast / Naomi", "Flycast", setOf("gdi", "cdi", "chd"), gpu = true),
         RetroCore("ppsspp", "libcore_ppsspp.so", "PSP", "PPSSPP", setOf("cso", "iso"), gpu = true),
@@ -57,7 +57,12 @@ object RetroCores {
 
     /** 按后缀命中（md 有 Markdown 歧义，不自动命中，交给机型判断） */
     fun coreFor(path: String): RetroCore? {
-        val e = path.substringAfterLast('.', "").lowercase()
+        val lower = path.lowercase()
+        val e = lower.substringAfterLast('.', "")
+        // 同样叫 .iso：放在 PSP 目录里的交给 PPSSPP，其余按 PS1/光盘处理
+        if (e == "iso" || e == "cso") {
+            if (lower.contains("/psp/") || lower.contains("psp")) return byId["ppsspp"]
+        }
         if (e == "md") return null
         return exts[e]
     }
