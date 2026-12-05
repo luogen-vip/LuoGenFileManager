@@ -73,6 +73,8 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
     var surfaceReady by remember { mutableStateOf(false) }
     var started by remember { mutableStateOf(false) }
     var hint by remember { mutableStateOf<String?>(null) }
+    // 第一帧出来就收掉“正在启动内核…”的提示（原来它进去就等于永远显示）
+    var booted by remember { mutableStateOf(false) }
 
     fun tip(m: String) = Toast.makeText(ctx, m, Toast.LENGTH_SHORT).show()
 
@@ -118,12 +120,24 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
     // 3 秒还没出画面就把内核诊断摊在屏幕上，黑屏不用猜
     LaunchedEffect(started) {
         if (!started) return@LaunchedEffect
-        kotlinx.coroutines.delay(3000)
-        if (error != null) return@LaunchedEffect
-        val d = runCatching { RetroPlayer.diag() }.getOrNull() ?: return@LaunchedEffect
-        val frames = Regex("frames=(\\d+)").find(d)?.groupValues?.get(1)?.toLongOrNull() ?: -1
-        com.luogen.filehub.data.EmuLog.log(ctx, "diag $d")
-        if (frames <= 0) hint = "内核没出画面 · $d" else hint = null
+        // 每 400ms 看一次，出帧就收提示；10 秒还没帧就把诊断摊出来
+        var waited = 0
+        while (waited < 10000) {
+            kotlinx.coroutines.delay(400)
+            waited += 400
+            if (error != null) return@LaunchedEffect
+            val d = runCatching { RetroPlayer.diag() }.getOrNull() ?: continue
+            val frames = Regex("frames=(\\d+)").find(d)?.groupValues?.get(1)?.toLongOrNull() ?: -1
+            if (frames > 0) {
+                booted = true
+                hint = null
+                com.luogen.filehub.data.EmuLog.log(ctx, "diag $d")
+                return@LaunchedEffect
+            }
+        }
+        val dd = runCatching { RetroPlayer.diag() }.getOrNull()
+        com.luogen.filehub.data.EmuLog.log(ctx, "diag(no frames) $dd")
+        hint = "内核没出画面 · $dd"
     }
 
     BackHandler { onExit() }
@@ -154,7 +168,7 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
             modifier = Modifier.fillMaxSize()
         )
 
-        if (started && error == null && hint == null) {
+        if (started && !booted && error == null && hint == null) {
             Text(
                 "正在启动内核…（大镜像要十几秒）",
                 color = Color(0x99FFFFFF), fontSize = 12.sp,
