@@ -901,6 +901,15 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         nav.push(Screen.SvgView(item.path))
         return
     }
+    // SQLite 家族（.db / .sqlite / .db-wal / .db-shm / .db-journal）：
+    // 真去读库结构，WAL/SHM 连主库的表和几行数据一起展示，不是只给一句“不支持”
+    if (com.luogen.filehub.data.SqliteView.supports(file, item.name)) {
+        val page = try { com.luogen.filehub.data.SqliteView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page.absolutePath))
+            return
+        }
+    }
     val cat = com.luogen.filehub.data.TypeDetect.catOfFile(file, item.mime)
     when (cat) {
         com.luogen.filehub.model.Cat.IMAGE -> {
