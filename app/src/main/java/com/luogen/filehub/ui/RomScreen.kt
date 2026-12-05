@@ -112,6 +112,17 @@ fun RomScreen(nav: NavStack, path: String) {
                 }
             }
 
+            // 上一次的运行日志（加载到哪一步、出没出帧），黑屏时最有用
+            val runLog = remember { com.luogen.filehub.data.EmuLog.tail(ctx, 10) }
+            if (runLog != null) {
+                Spacer(Modifier.height(10.dp))
+                Card2 {
+                    Text("上次运行日志", color = RomDim, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(runLog, color = RomDim, fontSize = 10.sp)
+                }
+            }
+
             Spacer(Modifier.height(12.dp))
 
             // —— 内置内核：直接把 ROM 交给内置 libretro 前端 ——

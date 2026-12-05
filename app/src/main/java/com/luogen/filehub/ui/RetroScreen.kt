@@ -79,7 +79,8 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
     LaunchedEffect(surfaceReady) {
         if (surfaceReady && !started && session != null) {
             started = true
-            if (!session.start()) error = session.error
+            val ok = session.start()
+            if (!ok) error = session.error
         }
     }
 
@@ -115,6 +116,7 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
         if (error != null) return@LaunchedEffect
         val d = runCatching { RetroPlayer.diag() }.getOrNull() ?: return@LaunchedEffect
         val frames = Regex("frames=(\\d+)").find(d)?.groupValues?.get(1)?.toLongOrNull() ?: -1
+        com.luogen.filehub.data.EmuLog.log(ctx, "diag $d")
         if (frames <= 0) hint = "内核没出画面 · $d" else hint = null
     }
 
@@ -126,11 +128,13 @@ fun RetroScreen(path: String, onExit: () -> Unit) {
                 SurfaceView(c).apply {
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(h: SurfaceHolder) {
+                            com.luogen.filehub.data.EmuLog.log(c, "surfaceCreated ${h.surfaceFrame.width()}x${h.surfaceFrame.height()}")
                             RetroPlayer.setSurface(h.surface)
                             surfaceReady = true
                         }
 
                         override fun surfaceChanged(h: SurfaceHolder, format: Int, w: Int, ht: Int) {
+                            com.luogen.filehub.data.EmuLog.log(c, "surfaceChanged ${w}x${ht} fmt=${format}")
                             RetroPlayer.setSurface(h.surface)
                         }
 
