@@ -69,6 +69,48 @@ object GameRom {
 
     fun isRomPath(path: String, name: String = File(path).name): Boolean = sysOf(path, name) != null
 
+    /** 压缩包里“全是游戏文件”时返回条目名列表；只要掺了别的文件就返回空（照旧按压缩包浏览） */
+    private val ROM_KEYS: Set<String> = SYS.keys - setOf("zip", "7z", "fba", "mame")
+
+    fun zipRoms(zip: File): List<String> {
+        if (!zip.exists() || !zip.isFile || zip.length() <= 0) return emptyList()
+        return try {
+            java.util.zip.ZipFile(zip).use { z ->
+                val list = z.entries().asSequence()
+                    .filter { !it.isDirectory }
+                    .filter { !it.name.startsWith("__MACOSX") }
+                    .filter { !it.name.substringAfterLast('/').startsWith(".") }
+                    .toList()
+                if (list.isEmpty()) return emptyList()
+                val bad = list.firstOrNull { it.name.substringAfterLast('.', "").lowercase() !in ROM_KEYS }
+                if (bad != null) emptyList() else list.map { it.name }
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    /** 把压缩包里最大的那个 ROM 抽到缓存目录，返回可直接交给内核的文件 */
+    fun extractRom(ctx: Context, zip: File, entries: List<String>): File? {
+        if (entries.isEmpty()) return null
+        return try {
+            val dir = File(ctx.cacheDir, "romcache").apply { mkdirs() }
+            java.util.zip.ZipFile(zip).use { z ->
+                val pick = entries.maxByOrNull { e -> z.getEntry(e)?.size ?: 0L } ?: entries.first()
+                val ent = z.getEntry(pick) ?: return null
+                val safe = pick.substringAfterLast('/').replace(Regex("[^\\p{L}\\p{N}._-]"), "_")
+                val out = File(dir, safe)
+                if (out.exists() && out.length() == ent.size) return out
+                z.getInputStream(ent).use { ins ->
+                    out.outputStream().use { os -> ins.copyTo(os, 1 shl 16) }
+                }
+                out
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /** 读文件头做一次真正的“像不像”：返回给人看的一句话 */
     fun inspect(f: File, sys: Sys?): String {
         if (!f.exists() || !f.isFile) return "文件不存在或不是普通文件"

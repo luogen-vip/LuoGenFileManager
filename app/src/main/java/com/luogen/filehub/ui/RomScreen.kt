@@ -31,6 +31,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luogen.filehub.data.GameRom
+import com.luogen.filehub.data.RetroCores
+import com.luogen.filehub.data.RetroPlayer
 import java.io.File
 
 private val RomBg = Color(0xFF12141A)
@@ -84,6 +86,28 @@ fun RomScreen(nav: NavStack, path: String) {
             }
 
             Spacer(Modifier.height(12.dp))
+
+            // —— 内置内核：直接把 ROM 交给内置 libretro 前端 ——
+            val ext = f.name.substringAfterLast('.', "").lowercase()
+            val core = remember(path) {
+                RetroCores.coreFor(path) ?: sys?.let { RetroCores.coreForSystem(it.short, ext) }
+            }
+            if (core != null && !core.gpu && RetroPlayer.isArm64) {
+                Button(
+                    onClick = { nav.push(Screen.Retro(path)) },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("内置内核直接玩（" + core.engine + "）") }
+                Spacer(Modifier.height(4.dp))
+                Text("不用装任何模拟器：画面、按键、存档都在本应用里。", color = RomDim, fontSize = 11.sp)
+            } else if (core != null && core.gpu) {
+                Text("这个机型的内核要吃 GPU 上下文，本版内置前端只做软件渲染，先用下面的外部模拟器打开；GPU 前端我在下一版接着做。", color = Color(0xFFF0B96B), fontSize = 12.sp)
+            } else if (core != null) {
+                Text("这台设备是 32 位，内置内核只提供 arm64 版本。", color = Color(0xFFF0B96B), fontSize = 12.sp)
+            } else {
+                Text("这个机型还没有内置内核（3DS/WiiU/Switch/Vita 这类仍需外部模拟器）。", color = Color(0xFFF0B96B), fontSize = 12.sp)
+            }
+
+            Spacer(Modifier.height(14.dp))
 
             Text("怎么玩", color = RomText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))

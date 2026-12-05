@@ -580,6 +580,8 @@ sealed class Screen {
     data class Bytecode(val path: String) : Screen()
     /** 游戏 ROM：识别机型、检查文件头，并交给本机已装模拟器打开 */
     data class Rom(val path: String) : Screen()
+    /** 内置内核直接玩 */
+    data class Retro(val path: String) : Screen()
     /** 乐谱：MIDI 钢琴卷帘（可播放）/ MuseScore / MusicXML */
     data class Score(val path: String) : Screen()
     /** 格式自检：内置样本逐条验证 */
@@ -628,6 +630,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.Model3D -> "model3d|" + enc(path)
     is Screen.Bytecode -> "bytecode|" + enc(path)
     is Screen.Rom -> "rom|" + enc(path)
+    is Screen.Retro -> "retro|" + enc(path)
     is Screen.Score -> "score|" + enc(path)
     is Screen.SelfTest -> "selftest"
     is Screen.CodeView -> "code|" + enc(path)
@@ -681,6 +684,7 @@ private fun routeToScreen(route: String): Screen? {
         "model3d" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Model3D(it.absolutePath) }
         "bytecode" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Bytecode(it.absolutePath) }
         "rom" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Rom(it.absolutePath) }
+        "retro" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Retro(it.absolutePath) }
         "score" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Score(it.absolutePath) }
         "selftest" -> Screen.SelfTest
         "code" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.CodeView(it.absolutePath) }
@@ -944,6 +948,18 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             nav.push(Screen.AudioView(list, idx))
         }
         com.luogen.filehub.model.Cat.ARCHIVE -> {
+            // 压缩包内如果全是游戏 ROM：不用解压浏览，直接抽出单个 ROM 交给内置内核
+            val ext = item.name.substringAfterLast('.', "").lowercase()
+            if (ext == "zip") {
+                val roms = com.luogen.filehub.data.GameRom.zipRoms(File(item.path))
+                if (roms.isNotEmpty()) {
+                    val out = com.luogen.filehub.data.GameRom.extractRom(ctx, File(item.path), roms)
+                    if (out != null) {
+                        nav.push(Screen.Retro(out.absolutePath))
+                        return
+                    }
+                }
+            }
             // 游戏 ROM 先看机型与文件头，能交给模拟器就直接给入口；普通压缩包照旧进压缩包浏览
             if (com.luogen.filehub.data.GameRom.isRomPath(item.path, item.name) &&
                 item.name.substringAfterLast('.', "").lowercase() in ROM_DIRECT_EXT
