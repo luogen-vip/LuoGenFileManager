@@ -19,6 +19,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
@@ -86,16 +87,28 @@ fun RomScreen(nav: NavStack, path: String) {
             }
 
             // 上次内核崩了的话，把现场摊出来（信号 + 回溯），方便定位
-            val crashLog = remember(path) {
-                val f = File(ctx.filesDir, "crash_last.txt")
-                if (f.exists() && f.length() > 0) runCatching { f.readText().take(600) }.getOrNull() else null
+            var crashLog by remember { mutableStateOf<String?>(null) }
+            val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                fun refresh() {
+                    val f = File(ctx.filesDir, "crash_last.txt")
+                    crashLog = if (f.exists() && f.length() > 0) runCatching { f.readText().take(600) }.getOrNull() else null
+                    if (crashLog?.isNotEmpty() == true) android.widget.Toast.makeText(ctx, "上次内核崩了，下面有现场记录", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                refresh()
+                val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+                    if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) refresh()
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
             }
-            if (crashLog != null) {
+            val cl = crashLog
+            if (cl != null) {
                 Spacer(Modifier.height(10.dp))
                 Card2 {
                     Text("上次运行时内核崩了（下面这段发给豆包就能定位）", color = Color(0xFFF0B96B), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
-                    Text(crashLog, color = RomDim, fontSize = 10.sp)
+                    Text(cl, color = RomDim, fontSize = 10.sp)
                 }
             }
 
