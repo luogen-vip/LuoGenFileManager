@@ -233,6 +233,12 @@ static GLint g_aPos = -1, g_aTex = -1, g_uTex = -1, g_uScan = -1, g_uSwap = -1;
 static int g_texW = 0, g_texH = 0, g_texFmt = -1;
 static std::atomic<bool> g_scan{false};
 
+// 软件直写路径（不碰 EGL）：绝大多数内核都是软件渲染，走这条路最稳
+static bool g_gpuCore = false;          // 该内核是否真的需要 GL
+static ANativeWindow *g_softWindow = nullptr;
+static int *g_xmap = nullptr;
+static int g_xmapW = -1, g_xmapSrcW = -1;
+
 static const char *VS =
         "attribute vec2 aPos;attribute vec2 aTex;varying vec2 vTex;"
         "void main(){gl_Position=vec4(aPos,0.0,1.0);vTex=aTex;}";
@@ -278,7 +284,8 @@ static bool envCb(unsigned cmd, void *data) {
             return true;
         case RETRO_ENVIRONMENT_SET_HW_RENDER: {
             retro_hw_render_callback *cb = (retro_hw_render_callback *) data;
-            if (!cb || !g_glReady) return false;
+            if (!cb) return false;
+            if (!g_gpuCore || !g_glReady) return false; // 软件内核就算来问也不给，避免它切成 GL 后黑屏
             if (cb->context_type != 2 && cb->context_type != 3) return false;
             cb->get_current_framebuffer = [](void) -> unsigned { return 0; };
             cb->get_proc_address = [](const char *n) -> void * { return (void *) eglGetProcAddress(n); };
@@ -567,6 +574,85 @@ static void drawFrame() {
     eglSwapBuffers(g_dpy, g_surf);
 }
 
+// ---------------- 软件直写（ANativeWindow lock，无需 EGL） ----------------
+static void fillBlack(ANativeWindow_Buffer &buf, int x0, int y0, int w, int h) {
+    uint32_t *base = (uint32_t *) buf.bits;
+    for (int y = y0; y < y0 + h; ++y) {
+        uint32_t *row = base + (size_t) y * buf.stride;
+        for (int x = x0; x < x0 + w; ++x) row[x] = 0xFF000000u;
+    }
+}
+
+static void blitFrame() {
+    if (!g_fbNew.exchange(false)) return;
+    if (!g_fbW || !g_fbH || g_fb.empty()) return;
+    ANativeWindow *w = g_softWindow;
+    if (!w) return;
+    ANativeWindow_Buffer buf;
+    if (ANativeWindow_lock(w, &buf, nullptr) != 0) return;
+    int dw = buf.width, dh = buf.height;
+    if (dw <= 0 || dh <= 0 || !buf.bits) { ANativeWindow_unlockAndPost(w); return; }
+
+    float srcAsp = (float) g_fbW / (float) g_fbH;
+    float dstAsp = (float) dw / (float) dh;
+    int vw, vh;
+    if (srcAsp > dstAsp) { vw = dw; vh = (int) ((float) dw / srcAsp); }
+    else { vh = dh; vw = (int) ((float) dh * srcAsp); }
+    if (vw < 1) vw = 1;
+    if (vh < 1) vh = 1;
+    if (vw > dw) vw = dw;
+    if (vh > dh) vh = dh;
+    int ox = (dw - vw) / 2, oy = (dh - vh) / 2;
+
+    if (g_xmapW != vw || g_xmapSrcW != (int) g_fbW) {
+        free(g_xmap);
+        g_xmap = (int *) malloc(sizeof(int) * (size_t) vw);
+        for (int x = 0; x < vw; ++x) g_xmap[x] = (int) ((long long) x * g_fbW / vw);
+        g_xmapW = vw;
+        g_xmapSrcW = (int) g_fbW;
+    }
+
+    uint32_t *base = (uint32_t *) buf.bits;
+    int stride = buf.stride;
+    // 上下黑边
+    if (oy > 0) fillBlack(buf, 0, 0, dw, oy);
+    if (oy + vh < dh) fillBlack(buf, 0, oy + vh, dw, dh - (oy + vh));
+
+    bool scan = g_scan.load();
+    int fmt = g_fbFmt;
+    for (int y = 0; y < vh; ++y) {
+        int sy = (int) ((long long) y * g_fbH / vh);
+        const uint8_t *srow = g_fb.data() + (size_t) sy * g_fbPitch;
+        uint32_t *drow = base + (size_t) (oy + y) * stride + ox;
+        bool dim = scan && (y & 1);
+        if (fmt == 1) {
+            const uint32_t *s32 = (const uint32_t *) srow;
+            for (int x = 0; x < vw; ++x) {
+                uint32_t v = s32[g_xmap[x]];
+                uint32_t p = 0xFF000000u | (v & 0x00FFFFFFu);
+                drow[x] = dim ? ((p & 0xFF000000u) | ((p >> 1) & 0x7F7F7Fu)) : p;
+            }
+        } else if (fmt == 2) {
+            const uint16_t *s16 = (const uint16_t *) srow;
+            for (int x = 0; x < vw; ++x) {
+                uint16_t v = s16[g_xmap[x]];
+                uint32_t p = 0xFF000000u | ((uint32_t) ((v >> 11) & 0x1F) << 19) |
+                             ((uint32_t) ((v >> 5) & 0x3F) << 10) | ((uint32_t) (v & 0x1F) << 3);
+                drow[x] = dim ? ((p & 0xFF000000u) | ((p >> 1) & 0x7F7F7Fu)) : p;
+            }
+        } else {
+            const uint16_t *s16 = (const uint16_t *) srow;
+            for (int x = 0; x < vw; ++x) {
+                uint16_t v = s16[g_xmap[x]];
+                uint32_t p = 0xFF000000u | ((uint32_t) ((v >> 10) & 0x1F) << 19) |
+                             ((uint32_t) ((v >> 5) & 0x1F) << 11) | ((uint32_t) (v & 0x1F) << 3);
+                drow[x] = dim ? ((p & 0xFF000000u) | ((p >> 1) & 0x7F7F7Fu)) : p;
+            }
+        }
+    }
+    ANativeWindow_unlockAndPost(w);
+}
+
 // ---------------- 运行线程 ----------------
 static double nowSec() {
     struct timespec ts;
@@ -581,7 +667,9 @@ static void *runLoop(void *) {
         if (g_core.run) g_core.run();
         {
             std::lock_guard<std::mutex> lk(g_wmtx);
-            if (g_glReady && g_glWindow == g_window) {
+            if (!g_gpuCore) {
+                if (g_softWindow && g_softWindow == g_window) blitFrame();
+            } else if (g_glReady && g_glWindow == g_window) {
                 eglMakeCurrent(g_dpy, g_surf, g_surf, g_ctx);
                 if (g_hwRender) {
                     eglSwapBuffers(g_dpy, g_surf);
@@ -818,25 +906,39 @@ Java_com_luogen_filehub_data_RetroPlayer_setup(JNIEnv *env, jobject, jstring rom
     return JNI_TRUE;
 }
 
+// 调用前需持有 g_wmtx；w 是本函数接管的一个引用（可能为 null）
+static void applySurfaceLocked(ANativeWindow *w) {
+    if (g_glReady) glDestroy();
+    g_glWindow = nullptr;
+    g_softWindow = nullptr; // 只清引用，g_window 负责真正的 release
+    if (g_window && g_window != w) {
+        ANativeWindow_release(g_window);
+        g_window = nullptr;
+    }
+    if (!w) return;
+    g_window = w;
+    if (g_gpuCore) {
+        if (glInit(w)) {
+            g_glWindow = w;
+            LOGI("gl ready (gpu core)");
+        } else {
+            LOGE("gl init failed");
+        }
+    } else {
+        g_softWindow = w;
+        int sw = ANativeWindow_getWidth(w), sh = ANativeWindow_getHeight(w);
+        ANativeWindow_setBuffersGeometry(w, sw > 0 ? sw : 0, sh > 0 ? sh : 0, WINDOW_FORMAT_RGBX_8888);
+        LOGI("soft surface %dx%d", sw, sh);
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_setSurface(JNIEnv *env, jobject, jobject surface) {
     ANativeWindow *w = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
     std::lock_guard<std::mutex> lk(g_wmtx);
-    if (w && w == g_window && g_glReady) {
-        ANativeWindow_release(w); // 同一个 Surface（surfaceChanged 常见），不重建上下文
-        return;
-    }
-    if (g_glReady) glDestroy();
-    if (g_window) g_retired.push_back(g_window);
-    g_window = w;
-    if (w) {
-        if (glInit(w)) {
-            g_glWindow = w;
-            LOGI("gl ready %dx%d", 0, 0);
-        } else {
-            LOGE("gl init on setSurface failed");
-        }
-    }
+    bool okMode = g_gpuCore ? g_glReady : (g_softWindow != nullptr);
+    if (w && w == g_window && okMode) { ANativeWindow_release(w); return; }
+    applySurfaceLocked(w);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -865,7 +967,11 @@ Java_com_luogen_filehub_data_RetroPlayer_stop(JNIEnv *, jobject) {
         std::lock_guard<std::mutex> lk(g_wmtx);
         if (g_glReady) glDestroy();
         if (g_window) { ANativeWindow_release(g_window); g_window = nullptr; }
+        g_softWindow = nullptr;
         g_glWindow = nullptr;
+        free(g_xmap);
+        g_xmap = nullptr;
+        g_xmapW = g_xmapSrcW = -1;
         for (auto w : g_retired) ANativeWindow_release(w);
         g_retired.clear();
     }
@@ -975,4 +1081,16 @@ Java_com_luogen_filehub_data_RetroPlayer_setCrashPath(JNIEnv *env, jobject, jstr
     snprintf(g_crashPath, sizeof(g_crashPath), "%s", p ? p : "");
     env->ReleaseStringUTFChars(path, p);
     installCrashHandler();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_luogen_filehub_data_RetroPlayer_setGpuCore(JNIEnv *, jobject, jboolean gpu) {
+    bool want = gpu;
+    if (want == g_gpuCore) return;
+    g_gpuCore = want;
+    std::lock_guard<std::mutex> lk(g_wmtx);
+    if (g_window) {
+        ANativeWindow_acquire(g_window);
+        applySurfaceLocked(g_window); // 用现有 Surface 重建对应模式的呈现器
+    }
 }

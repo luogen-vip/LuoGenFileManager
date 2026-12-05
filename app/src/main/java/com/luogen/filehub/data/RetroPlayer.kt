@@ -52,6 +52,9 @@ object RetroPlayer {
     /** 崩溃现场文件路径：内核 SIGSEGV 时会把信号和回溯写进去 */
     external fun setCrashPath(path: String)
 
+    /** 该内核是否需要 GL（真 GPU 内核）。软件内核走 Surface 直写，完全不碰 EGL */
+    external fun setGpuCore(gpu: Boolean)
+
     fun coreLibPath(ctx: android.content.Context, lib: String): String =
         File(ctx.applicationInfo.nativeLibraryDir, lib).absolutePath
 

@@ -33,6 +33,7 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
             error = "内核 ${core.lib} 不在安装包里"
             return false
         }
+        try { RetroPlayer.setGpuCore(core.gpu) } catch (_: Throwable) { }
         if (!RetroPlayer.loadCore(lib)) {
             error = RetroPlayer.lastError()
             return false
