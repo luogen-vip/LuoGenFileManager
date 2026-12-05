@@ -210,11 +210,10 @@ object TypeDetect {
     /** 结合文件头判断真实类型：没有后缀、后缀被改过的文件也能识别 */
     fun catOfFile(f: File, mime: String = ""): Cat {
         val byName = catOf(f.name, mime)
-        // .img 两种身份：光盘/磁盘镜像 vs 图片。旁边有 .cue/.ccd/.sub 或体积像光盘，就按镜像处理
+        // .img 两种身份：光盘/磁盘镜像 vs 图片。不再只看体积，真去读卷描述符/扇区，
+        // 是光盘（PS1/PS2/PSP/GC/数据盘）就当镜像，认不出才是图片
         if (byName == Cat.IMAGE && f.name.substringAfterLast('.', "").lowercase() == "img") {
-            val base = f.name.substringBeforeLast('.', f.name)
-            val sibling = listOf("cue", "ccd", "sub", "bin").any { File(f.parentFile, "$base.$it").exists() }
-            if (sibling || f.length() > 20L * 1024 * 1024) return Cat.ARCHIVE
+            if (DiscProbe.probe(f).isDisc) return Cat.ARCHIVE
         }
         if (byName != Cat.FILE) return byName
         val magic = try { detectByMagic(f) } catch (_: Throwable) { null } ?: return Cat.FILE
@@ -1259,6 +1258,28 @@ object TypeDetect {
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
         splitVolumeLabel(name)?.let { return it }
+        // .sub 在 CloneCD 光盘旁边是子通道数据，不是字幕
+        if (e == "sub" && file != null) {
+            val base = file.name.substringBeforeLast('.', file.name)
+            val dir = file.parentFile
+            if (dir != null && listOf("img", "ccd", "cue").any { File(dir, "$base.$it").exists() })
+                return "光盘子通道 · SUB"
+        }
+        // 光盘镜像按真实内容命名：PSP 盘就叫 PSP 盘，系统盘就叫数据盘，别一律叫“磁盘镜像/图片”
+        if (file != null && (e == "iso" || e == "img" || e == "mdf" || e == "bin")) {
+            val p = DiscProbe.probe(file)
+            if (p.isDisc) {
+                return when (p.kind) {
+                    DiscProbe.Kind.DATA -> "数据 / 系统光盘镜像 · " + e.uppercase()
+                    DiscProbe.Kind.RAW -> "裸光盘镜像 · " + e.uppercase()
+                    else -> p.kind.label
+                }
+            }
+            if (e == "img") {
+                return if (file.length() < 20L * 1024 * 1024) "图片 · IMG"
+                else "磁盘镜像 · IMG（非光盘，按文件浏览）"
+            }
+        }
         // 多语言资源（values-zh/…、zh-Hans.lproj/…、xxx_zh.po）：直接标出是哪种语言，方便一眼认出
         try {
             com.luogen.filehub.data.LocLang.label(name, file?.absolutePath ?: name)?.let { return it }

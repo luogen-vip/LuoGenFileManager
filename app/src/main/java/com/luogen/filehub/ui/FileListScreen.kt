@@ -1591,7 +1591,7 @@ private fun infoRows(item: FileItem): List<Pair<String, String>> {
             folder -> "文件夹"
             item.ext == "apk" -> "APK 安装包"
             item.ext == "xapk" || item.ext == "apks" -> "APK 安装包（多包）"
-            else -> TypeDetect.labelOf(item.name, item.mime)
+            else -> TypeDetect.labelOf(item.name, item.mime, if (item.path.isNotEmpty()) File(item.path) else null)
         }
     )
     if (item.path.isNotEmpty()) rows.add("完整路径" to item.path)

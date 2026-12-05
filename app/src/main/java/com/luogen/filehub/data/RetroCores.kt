@@ -59,12 +59,25 @@ object RetroCores {
     fun coreFor(path: String): RetroCore? {
         val lower = path.lowercase()
         val e = lower.substringAfterLast('.', "")
-        // 同样叫 .iso：放在 PSP 目录里的交给 PPSSPP，其余按 PS1/光盘处理
-        if (e == "iso" || e == "cso") {
-            if (lower.contains("/psp/") || lower.contains("psp")) return byId["ppsspp"]
-        }
+        // .iso 不再靠“目录里有没有 psp”这种猜测，交给 DiscProbe 读卷描述符判断平台
+        if (e == "cso") return byId["ppsspp"]
         if (e == "md") return null
         return exts[e]
+    }
+
+    /**
+     * 光盘镜像到底该用哪个内核：先读卷描述符/根目录（DiscProbe），
+     * 是 PSP 才给 PPSSPP，是 PS1 给 PCSX，是数据盘就返回 null（只浏览，不启动模拟器）。
+     */
+    fun coreForDisc(f: java.io.File): RetroCore? {
+        val e = f.name.substringAfterLast('.', "").lowercase()
+        if (e in setOf("iso", "img", "cso", "pbp", "ccd", "cue", "mdf", "mds", "chd", "gdi", "bin", "toc")) {
+            val p = DiscProbe.probe(f)
+            if (p.isDisc) return p.coreId?.let { byId[it] }
+            // .img 可能是真图片、.bin 可能是普通二进制：认不出光盘就不进模拟器
+            if (e == "img" || e == "bin") return null
+        }
+        return coreFor(f.absolutePath)
     }
 
     /** 按机型兜底 */

@@ -34,6 +34,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.DiscProbe
+import com.luogen.filehub.data.EmuLog
 import com.luogen.filehub.data.GameRom
 import com.luogen.filehub.data.RetroCores
 import com.luogen.filehub.data.RetroPlayer
@@ -49,11 +51,25 @@ private val RomAccent = Color(0xFF4C8DFF)
 fun RomScreen(nav: NavStack, path: String) {
     val ctx = LocalContext.current
     val f = remember(path) { File(path) }
-    val sys = remember(path) { GameRom.sysOf(path) }
-    val status = remember(path) { GameRom.inspect(f, sys) }
+    // 光盘镜像按真实内容定机型：PSP 盘就是 PSP，系统盘不装成游戏机
+    val disc = remember(path) { DiscProbe.probe(f) }
+    val sys = remember(path) {
+        when (disc.kind) {
+            DiscProbe.Kind.PSP -> GameRom.Sys("PSP 游戏光盘（PPSSPP）", "PSP", true)
+            DiscProbe.Kind.PS1 -> GameRom.Sys("PS1 游戏光盘（PCSX）", "DISC", true)
+            DiscProbe.Kind.PS2 -> GameRom.Sys("PS2 游戏光盘（PCSX2）", "PS2", true)
+            DiscProbe.Kind.GC -> GameRom.Sys("GameCube 光盘（Dolphin）", "GC/Wii", false)
+            DiscProbe.Kind.WII -> GameRom.Sys("Wii 光盘（Dolphin）", "GC/Wii", false)
+            DiscProbe.Kind.DC -> GameRom.Sys("Dreamcast 光盘（flycast）", "DISC", false)
+            DiscProbe.Kind.RAW -> GameRom.Sys("裸光盘镜像", "DISC", true)
+            DiscProbe.Kind.DATA -> null
+            else -> GameRom.sysOf(path)
+        }
+    }
+    val status = remember(path) { if (disc.isDisc) disc.detail else GameRom.inspect(f, sys) }
     val related = remember(path) { GameRom.related(f) }
     val ext0 = remember(path) { f.name.substringAfterLast('.', "").lowercase() }
-    val core = remember(path) { RetroCores.coreFor(path) ?: sys?.let { RetroCores.coreForSystem(it.short, ext0) } }
+    val core = remember(path) { RetroCores.coreForDisc(f) ?: sys?.let { RetroCores.coreForSystem(it.short, ext0) } }
     val emus = remember(path) { GameRom.installedEmulators(ctx, sys) }
     var note by remember { mutableStateOf<String?>(null) }
 
@@ -69,7 +85,11 @@ fun RomScreen(nav: NavStack, path: String) {
             OutlinedButton(onClick = { nav.pop() }) { Text("返回", color = RomText) }
             Spacer(Modifier.width(10.dp))
             Text(
-                if (sys != null) sys.name else "游戏文件",
+                when {
+                    disc.kind == DiscProbe.Kind.DATA -> "光盘镜像（数据盘）"
+                    sys != null -> sys.name
+                    else -> "游戏文件"
+                },
                 color = RomText, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(end = 12.dp)
             )
@@ -128,10 +148,15 @@ fun RomScreen(nav: NavStack, path: String) {
                 }
             }
 
-            // 街机：FBNeo 缺父 romset / BIOS 时会报 Romset is unknown / missing files
-            if (core?.id == "fbneo") {
+            // 街机：只有“这个游戏上一局真的没出画面”才提示缺父 romset / BIOS，正常能玩的不会被误伤
+            val arcadeRun = remember(path) { EmuLog.lastRun(ctx, f.name) }
+            if (core?.id == "fbneo" && arcadeRun.failed) {
                 val sysDir = remember { File(ctx.filesDir, "system").apply { mkdirs() } }
-                var list by remember { mutableStateOf<List<String>>(sysDir.listFiles()?.map { it.name }?.sorted() ?: emptyList()) }
+                val onlyRoms: (File?) -> List<String> = { dir ->
+                    dir?.listFiles()?.filter { it.isFile && it.name.substringAfterLast('.', "").lowercase() in setOf("zip", "bin", "rom") }
+                        ?.map { it.name }?.sorted() ?: emptyList()
+                }
+                var list by remember { mutableStateOf<List<String>>(onlyRoms(sysDir)) }
                 val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                     if (uri != null) {
                         val name = runCatching {
@@ -146,7 +171,7 @@ fun RomScreen(nav: NavStack, path: String) {
                             }
                             true
                         }.getOrDefault(false)
-                        list = sysDir.listFiles()?.map { it.name }?.sorted() ?: emptyList<String>()
+                        list = onlyRoms(sysDir)
                         android.widget.Toast.makeText(
                             ctx, if (okCopy) "已放入 $name" else "导入失败", android.widget.Toast.LENGTH_SHORT
                         ).show()
@@ -154,16 +179,17 @@ fun RomScreen(nav: NavStack, path: String) {
                 }
                 Spacer(Modifier.height(10.dp))
                 Card2 {
-                    Text("街机报 Romset is unknown / missing files 时", color = Color(0xFFF0B96B), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("这个街机游戏上次没进画面", color = Color(0xFFF0B96B), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        "这是 FBNeo 告诉你缺文件，不是程序坏了：① 该游戏要的父 romset（如 pgm.zip、neogeo.zip）" +
-                            "② BIOS 文件。把它们导进来就能进游戏。",
+                        "FBNeo 画面上出现的 Romset is unknown / missing files 是它在报缺文件：" +
+                            "① 这个游戏要的父 romset（如 pgm.zip、neogeo.zip）② BIOS。导进下面就能进游戏。" +
+                            "别的游戏能玩，就不用看这一块。",
                         color = RomDim, fontSize = 11.sp
                     )
                     if (list.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
-                        Text("已导入：" + list.joinToString("、"), color = RomDim, fontSize = 10.sp)
+                        Text("system 目录里已有：" + list.joinToString("、"), color = RomDim, fontSize = 10.sp)
                     }
                     Spacer(Modifier.height(6.dp))
                     Text(

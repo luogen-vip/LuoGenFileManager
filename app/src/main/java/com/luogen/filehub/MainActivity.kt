@@ -971,7 +971,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
 
             }
             // 有内置内核能读的（iso/cso/img/cue/pbp…）先给 ROM 页；普通压缩包照旧进压缩包浏览
-            val hasCore = com.luogen.filehub.data.RetroCores.coreFor(item.path) != null
+            val hasCore = com.luogen.filehub.data.RetroCores.coreForDisc(File(item.path)) != null
             if (hasCore ||
                 (com.luogen.filehub.data.GameRom.isRomPath(item.path, item.name) &&
                     item.name.substringAfterLast('.', "").lowercase() in ROM_DIRECT_EXT)

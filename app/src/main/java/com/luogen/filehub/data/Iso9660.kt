@@ -63,14 +63,17 @@ class Iso9660(private val file: File) {
     private fun parseVolume() {
         var primarySet = false
         var jolietSet = false
-        for (s in 16..32) {
+        for (s in 16..48) {
             val buf = ByteArray(sectorSize)
             raf.seek(base + s.toLong() * sectorSize)
             val n = raf.read(buf)
-            if (n < sectorSize) break
+            if (n < 2048) break
             val type = u8(buf[0])
             val id = String(buf, 1, 5, Charsets.US_ASCII)
-            if (id != "CD001") break
+            if (id != "CD001") {
+                // 少数镜像前面多塞了扇区：继续往后找，找到 255 结束符再停
+                if (s > 16 && primarySet) continue else continue
+            }
             if (type == 1 && !primarySet) {
                 rootLba = u32le(buf, 156 + 2)
                 rootLen = u32le(buf, 156 + 10)
