@@ -52,6 +52,8 @@ fun RomScreen(nav: NavStack, path: String) {
     val sys = remember(path) { GameRom.sysOf(path) }
     val status = remember(path) { GameRom.inspect(f, sys) }
     val related = remember(path) { GameRom.related(f) }
+    val ext0 = remember(path) { f.name.substringAfterLast('.', "").lowercase() }
+    val core = remember(path) { RetroCores.coreFor(path) ?: sys?.let { RetroCores.coreForSystem(it.short, ext0) } }
     val emus = remember(path) { GameRom.installedEmulators(ctx, sys) }
     var note by remember { mutableStateOf<String?>(null) }
 
@@ -126,13 +128,55 @@ fun RomScreen(nav: NavStack, path: String) {
                 }
             }
 
+            // 街机：FBNeo 缺父 romset / BIOS 时会报 Romset is unknown / missing files
+            if (core?.id == "fbneo") {
+                val sysDir = remember { File(ctx.filesDir, "system").apply { mkdirs() } }
+                var list by remember { mutableStateOf<List<String>>(sysDir.listFiles()?.map { it.name }?.sorted() ?: emptyList()) }
+                val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                    if (uri != null) {
+                        val name = runCatching {
+                            ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                                val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                                if (i >= 0 && c.moveToFirst()) c.getString(i) else null
+                            }
+                        }.getOrNull() ?: "arcade_bios.zip"
+                        val okCopy = runCatching {
+                            ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                                File(sysDir, name).outputStream().use { os -> ins.copyTo(os) }
+                            }
+                            true
+                        }.getOrDefault(false)
+                        list = sysDir.listFiles()?.map { it.name }?.sorted() ?: emptyList<String>()
+                        android.widget.Toast.makeText(
+                            ctx, if (okCopy) "已放入 $name" else "导入失败", android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Card2 {
+                    Text("街机报 Romset is unknown / missing files 时", color = Color(0xFFF0B96B), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "这是 FBNeo 告诉你缺文件，不是程序坏了：① 该游戏要的父 romset（如 pgm.zip、neogeo.zip）" +
+                            "② BIOS 文件。把它们导进来就能进游戏。",
+                        color = RomDim, fontSize = 11.sp
+                    )
+                    if (list.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("已导入：" + list.joinToString("、"), color = RomDim, fontSize = 10.sp)
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "导入父 romset / BIOS（.zip）",
+                        color = Color(0xFF8AB4F8), fontSize = 12.sp,
+                        modifier = Modifier.clickable { picker.launch(arrayOf("*/*")) }
+                    )
+                }
+            }
+
             Spacer(Modifier.height(12.dp))
 
             // —— 内置内核：直接把 ROM 交给内置 libretro 前端 ——
-            val ext = f.name.substringAfterLast('.', "").lowercase()
-            val core = remember(path) {
-                RetroCores.coreFor(path) ?: sys?.let { RetroCores.coreForSystem(it.short, ext) }
-            }
 
             // PS1 必须有 BIOS（scph1001.bin）。没放就明说，并给一个"选文件"的入口
             if (core?.id == "pcsx") {
@@ -192,11 +236,14 @@ fun RomScreen(nav: NavStack, path: String) {
 
             Spacer(Modifier.height(14.dp))
 
-            Text("怎么玩", color = RomText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text(if (core != null) "在本应用里直接玩" else "这台机型需要外部模拟器", color = RomText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))
             Text(
-                "本应用不内置模拟器内核。下面这些是本机已装的模拟器，点一下就把这个 ROM 交给它打开；" +
-                    "存档、金手指、画面设置都在那个模拟器里，本应用不会去改你的 ROM。",
+                if (core != null)
+                    "这个机型有内置内核（" + core.engine + "），点上面的「内置内核直接玩」就直接进游戏，不用装任何模拟器；" +
+                        "存档（SRAM）自动存在本应用里，槽位即时存档也在本应用里。下面的外部模拟器是备用，想用也可以。"
+                else
+                    "这台机型没有内置内核（3DS / Wii / PS2 / Switch / Vita 这类），只能用本机已装的模拟器打开。",
                 color = RomDim, fontSize = 12.sp
             )
             Spacer(Modifier.height(10.dp))
