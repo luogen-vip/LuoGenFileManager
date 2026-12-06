@@ -478,6 +478,10 @@ object Lgx {
         }
     }
 
+    /** 这个路径“对外”的身份：解包副本要归到它所属的容器路径，列表高亮/封面都按它对齐 */
+    fun containerOf(path: String): String =
+        provenance(File(path))?.optString("srcPath")?.takeIf { it.isNotBlank() } ?: path
+
     /** 预览副本在界面上该显示的名字：有来源凭证就用容器的名字，别把缓存里的 .jpg 当文件名 */
     fun displayName(f: File): String =
         provenance(f)?.optString("srcName")?.takeIf { it.isNotBlank() } ?: f.name

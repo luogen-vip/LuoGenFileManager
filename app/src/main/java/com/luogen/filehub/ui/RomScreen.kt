@@ -137,7 +137,7 @@ fun RomScreen(nav: NavStack, path: String) {
             if (cl != null) {
                 Spacer(Modifier.height(10.dp))
                 Card2 {
-                    Text("上次运行时内核崩了（下面这段发给豆包就能定位）", color = Color(0xFFF0B96B), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text("上次运行时内核崩了（下面是现场记录）", color = Color(0xFFF0B96B), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(4.dp))
                     Text(cl, color = RomDim, fontSize = 10.sp)
                 }

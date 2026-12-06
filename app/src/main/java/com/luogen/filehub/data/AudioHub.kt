@@ -132,18 +132,27 @@ object AudioHub {
         refreshNotification()
     }
 
-    /** 先取用户自定义封面，再退回歌曲内嵌封面 */
+    /** 先取用户自定义封面，再退回歌曲内嵌封面；罗根容器要解开才能读内嵌封面 */
     fun coverBitmap(ctx: Context, path: String, max: Int = 512): Bitmap? {
-        val custom = Prefs.coverFor(path)
-        if (custom != null && File(custom).exists()) {
-            try {
+        fun readCustom(p: String): Bitmap? {
+            val custom = Prefs.coverFor(p) ?: return null
+            if (!File(custom).exists()) return null
+            return try {
                 val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                return BitmapFactory.decodeFile(custom, opts)
-            } catch (_: Throwable) {}
+                BitmapFactory.decodeFile(custom, opts)
+            } catch (_: Throwable) { null }
+        }
+        readCustom(path)?.let { return it }
+        val lf = File(path)
+        var real = path
+        val isLgx = try { Lgx.isLgx(lf) } catch (_: Throwable) { false }
+        if (isLgx) {
+            Lgx.extract(ctx, lf)?.let { real = it.absolutePath }
+            readCustom(real)?.let { return it }
         }
         return try {
             val mmr = MediaMetadataRetriever()
-            mmr.setDataSource(path)
+            mmr.setDataSource(real)
             val art = mmr.embeddedPicture
             mmr.release()
             if (art != null && art.isNotEmpty()) BitmapFactory.decodeByteArray(art, 0, art.size) else null
@@ -224,8 +233,10 @@ object AudioHub {
         return p
     }
 
-    fun play(list: List<String>, i: Int, ctx: Context) {
-        if (list.isEmpty()) return
+    fun play(rawList: List<String>, i: Int, ctx: Context) {
+        if (rawList.isEmpty()) return
+        // 罗根音频容器不能直接喂给播放器：先解成真实音频文件，队列里也记真实路径
+        val list = resolvePaths(rawList, ctx)
         val p = ensure(ctx)
         val idx = i.coerceIn(0, list.size - 1)
         val sameList = playlist == list
@@ -257,6 +268,13 @@ object AudioHub {
         pushState()
         startForegroundService()
         refreshNotification()
+    }
+
+    private fun resolvePaths(paths: List<String>, ctx: Context): List<String> = paths.map { p ->
+        try {
+            val f = File(p)
+            if (Lgx.isLgx(f)) Lgx.extract(ctx, f)?.absolutePath ?: p else p
+        } catch (_: Throwable) { p }
     }
 
     /** 从头重播当前这首：用户再点一次同一首歌就是想要“重新开始” */
@@ -414,8 +432,8 @@ object AudioHub {
     }
 
     /** 把一批音频追加到当前播放列表；队列为空时直接开始播第一首 */
-    fun enqueue(paths: List<String>, ctx: Context): Int {
-        val valid = paths.filter { it.isNotBlank() }
+    fun enqueue(rawPaths: List<String>, ctx: Context): Int {
+        val valid = resolvePaths(rawPaths, ctx).filter { it.isNotBlank() }
         if (valid.isEmpty()) return 0
         val p = ensure(ctx)
         if (playlist.isEmpty()) {
