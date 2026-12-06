@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -52,6 +53,11 @@ fun ConvertDialog(
     var prog by remember { mutableStateOf<Prog?>(null) }
     var donePath by remember { mutableStateOf<String?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
+    // 音频/视频转音频的专业参数：0 表示“默认（跟源一致）”
+    var bitrate by remember { mutableStateOf(0) }
+    var srate by remember { mutableStateOf(0) }
+    var sch by remember { mutableStateOf(0) }
+    val paramModes = setOf("M4A", "WAV", "FLAC", "V2A_M4A", "V2A_WAV", "V2A_FLAC")
 
     val targets: List<Target> = buildList {
         if (isLgx) {
@@ -67,12 +73,18 @@ fun ConvertDialog(
                     add(Target("MP4 · .mp4", "真转换（换封装）：只把视频/音频轨道搬进 MP4，不重编码，画质不变", "mp4", "REMUX"))
                 add(Target("3GP · .3gp", "真转换（换封装）：为老设备/小体积换容器，画质不变", "3gp", "REMUX3"))
                 add(Target("WebM · .webm", "真转换（换封装）：仅 VP8/VP9 编码可装，其它编码会提示", "webm", "REMUXW"))
+                if (!isLgx) {
+                    add(Target("提取音频 · M4A", "真转码：把视频里的音轨解出来，重新用 AAC 编码成 M4A，可调码率/采样率/声道", "m4a", "V2A_M4A"))
+                    add(Target("提取音频 · WAV", "真转码：把视频里的音轨解成 PCM 写成 WAV，可调采样率/声道", "wav", "V2A_WAV"))
+                    add(Target("提取音频 · FLAC", "真转码：用系统 FLAC 编码器做无损压缩，设备不支持会明确提示", "flac", "V2A_FLAC"))
+                }
             }
             Cat.AUDIO -> {
                 add(Target("罗根音频 · .lgxa", "无损封装：原音频字节不变，带 sha256 校验", "lgxa", "LGX"))
                 if (!isLgx) {
                     add(Target("WAV · .wav", "真转码：解成 PCM 16bit 写标准 WAV，任何播放器都能放", "wav", "WAV"))
                     add(Target("M4A · .m4a", "真转码：重新用 AAC 编码封装成 M4A，体积通常比 WAV 小很多", "m4a", "M4A"))
+                    add(Target("FLAC · .flac", "真转码：无损压缩（体积比 WAV 小），设备不支持会明确提示", "flac", "FLAC"))
                 }
             }
             Cat.ARCHIVE -> {
@@ -94,6 +106,8 @@ fun ConvertDialog(
             add(Target("JPEG · .jpg", "真转码：解码后以质量 95 重新编码", "jpg", "IMG"))
             add(Target("PNG · .png", "真转码：无损重新编码", "png", "IMG"))
             add(Target("WebP · .webp", "真转码：系统编码器（安卓 11+ 为无损）", "webp", "IMG"))
+            add(Target("BMP · .bmp", "真转码：写出 24 位标准位图，任何设备都能开", "bmp", "IMG"))
+            add(Target("TIFF · .tif", "真转码：未压缩 RGB TIFF，印刷/扫描常用", "tif", "IMG"))
         }
     }
 
@@ -121,8 +135,12 @@ fun ConvertDialog(
                     "IMG" -> if (Lgx.imageConvert(f, dest, t.ext)) null else "系统图片编码器不支持重编码成 ${t.ext.uppercase()}"
                     "TXT" -> if (Lgx.textConvert(f, dest, t.ext)) null else "这个文件不是可解码的文本，转不了"
                     "UNPACK" -> if (Lgx.extract(ctx, f, dir) != null) null else "解包失败：容器损坏或存储空间不足"
-                    "WAV" -> com.luogen.filehub.data.MediaConv.toWav(f, dest)
-                    "M4A" -> com.luogen.filehub.data.MediaConv.toM4a(f, dest)
+                    "WAV" -> com.luogen.filehub.data.MediaConv.toWav(f, dest, srate, sch)
+                    "M4A" -> com.luogen.filehub.data.MediaConv.toM4a(f, dest, bitrate, srate, sch)
+                    "FLAC" -> com.luogen.filehub.data.MediaConv.toFlac(f, dest, srate, sch)
+                    "V2A_M4A" -> com.luogen.filehub.data.MediaConv.toM4a(f, dest, bitrate, srate, sch)
+                    "V2A_WAV" -> com.luogen.filehub.data.MediaConv.toWav(f, dest, srate, sch)
+                    "V2A_FLAC" -> com.luogen.filehub.data.MediaConv.toFlac(f, dest, srate, sch)
                     "REMUX" -> com.luogen.filehub.data.MediaConv.remux(f, dest, false)
                     "REMUX3" -> com.luogen.filehub.data.MediaConv.remux(f, dest, true)
                     "REMUXW" -> {
@@ -175,6 +193,21 @@ fun ConvertDialog(
                         if (sel) Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
                     }
                 }
+                if (target?.mode in paramModes) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("转换参数（不改就是默认：跟随源文件）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    if (target?.mode in setOf("M4A", "V2A_M4A")) {
+                        ParamRow("码率", if (bitrate == 0) "默认 128k" else "${bitrate}k", listOf(
+                            0 to "默认", 64 to "64k", 96 to "96k", 128 to "128k", 192 to "192k", 256 to "256k", 320 to "320k"
+                        )) { bitrate = it }
+                    }
+                    ParamRow("采样率", if (srate == 0) "默认（源）" else "${srate}Hz", listOf(
+                        0 to "默认", 22050 to "22.05k", 44100 to "44.1k", 48000 to "48k"
+                    )) { srate = it }
+                    ParamRow("声道", if (sch == 0) "默认（源）" else if (sch == 1) "单声道" else "立体声", listOf(
+                        0 to "默认", 1 to "单声道", 2 to "立体声"
+                    )) { sch = it }
+                }
                 err?.let {
                     Spacer(Modifier.height(8.dp))
                     Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
@@ -208,6 +241,33 @@ fun ConvertDialog(
     }
 
     prog?.let { ProgressDialog(it.title, it.progress, it.msg) }
+}
+
+@Composable
+private fun ParamRow(label: String, cur: String, opts: List<Pair<Int, String>>, onPick: (Int) -> Unit) {
+    Column(Modifier.padding(top = 6.dp)) {
+        Text("$label：$cur", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            opts.forEach { (v, t) ->
+                val sel = cur == t || (v == 0 && cur.startsWith("默认"))
+                Text(
+                    t,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier
+                        .background(
+                            if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            RoundedCornerShape(8.dp)
+                        )
+                        .clickable { onPick(v) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+    }
 }
 
 private fun Long.toSizeText(): String = when {

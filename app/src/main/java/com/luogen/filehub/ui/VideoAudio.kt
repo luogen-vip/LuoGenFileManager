@@ -346,10 +346,15 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
 
     renameFor?.let { p ->
         RenameDialog(
-            initial = File(p).name,
+            initial = com.luogen.filehub.data.Lgx.displayName(File(p)),
             onDismiss = { renameFor = null },
             onConfirm = { newName ->
                 renameFor = null
+                if (com.luogen.filehub.data.Lgx.provenance(File(p)) != null) {
+                    val e2 = com.luogen.filehub.data.Lgx.renamePreview(File(p), newName)
+                    com.luogen.filehub.ui.AppState.markDataChanged()
+                    toast = e2 ?: "已重命名为「$newName」"
+                } else {
                 val err = FileOps.rename(
                     FileItem(path = p, name = File(p).name, size = File(p).length(), mime = TypeDetect.mimeOf(p)),
                     newName
@@ -371,6 +376,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                     toast = "已重命名为「${File(np).name}」"
                 } else {
                     toast = err
+                }
                 }
             }
         )

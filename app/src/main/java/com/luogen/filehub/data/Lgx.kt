@@ -133,7 +133,7 @@ object Lgx {
         val out = File(outDir, name.replace('/', '_'))
         val expect = h.optLong("size")
         if (out.exists() && out.isFile && out.length() > 0 && (expect <= 0 || out.length() == expect)) {
-            writeSidecar(f, out, h, name)
+            writeSidecar(ctx, f, out, h, name)
             return out
         }
         val codec = h.optString("codec")
@@ -173,17 +173,19 @@ object Lgx {
                     }
                 }
             }
-            writeSidecar(f, out, h, name)
+            writeSidecar(ctx, f, out, h, name)
             out
         } catch (_: Throwable) {
             null
         }
     }
 
-    private fun writeSidecar(src: File, out: File, h: JSONObject, name: String) {
+    private fun writeSidecar(ctx: Context?, src: File, out: File, h: JSONObject, name: String) {
         try {
             val side = JSONObject()
-            side.put("srcPath", src.absolutePath)
+            // 从别的应用“用罗根打开”的文件，真正的源头是那个 content:// 地址，不能显示成我们的缓存副本
+            val ext = ctx?.let { c -> runCatching { com.luogen.filehub.data.ExternalOpen.sourceOf(c, src.absolutePath) }.getOrNull() }
+            side.put("srcPath", (ext?.takeIf { it.isNotBlank() } ?: src.absolutePath))
             side.put("srcName", src.name)
             side.put("kind", h.optString("kind"))
             side.put("origName", name)
@@ -337,6 +339,8 @@ object Lgx {
                     "webp" -> if (android.os.Build.VERSION.SDK_INT >= 30)
                         bmp.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, os)
                     else bmp.compress(Bitmap.CompressFormat.WEBP, 95, os)
+                    "bmp" -> writeBmp(bmp, os)
+                    "tif", "tiff" -> writeTiff(bmp, os)
                     else -> false
                 }
             }
@@ -345,6 +349,81 @@ object Lgx {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    /** 24 位 BMP（真写位图头 + 自下而上的 BGR 像素） */
+    private fun writeBmp(b: android.graphics.Bitmap, os: java.io.OutputStream): Boolean {
+        val w = b.width
+        val h = b.height
+        val rowSize = ((w * 3 + 3) / 4) * 4
+        val dataSize = rowSize * h
+        val out = java.io.BufferedOutputStream(os)
+        fun le16(v: Int) { out.write(v and 0xFF); out.write((v shr 8) and 0xFF) }
+        fun le32(v: Int) { out.write(v and 0xFF); out.write((v shr 8) and 0xFF); out.write((v shr 16) and 0xFF); out.write((v shr 24) and 0xFF) }
+        out.write(byteArrayOf(0x42, 0x4D))
+        le32(14 + 40 + dataSize); le16(0); le16(0); le32(54)
+        le32(40); le32(w); le32(h); le16(1); le16(24); le32(0); le32(dataSize)
+        le32(2835); le32(2835); le32(0); le32(0)
+        val px = IntArray(w)
+        val row = ByteArray(rowSize)
+        for (y in h - 1 downTo 0) {
+            b.getPixels(px, 0, w, 0, y, w, 1)
+            var i = 0
+            for (x in 0 until w) {
+                val c = px[x]
+                row[i++] = (c and 0xFF).toByte()
+                row[i++] = ((c shr 8) and 0xFF).toByte()
+                row[i++] = ((c shr 16) and 0xFF).toByte()
+            }
+            while (i < rowSize) row[i++] = 0
+            out.write(row)
+        }
+        out.flush()
+        return true
+    }
+
+    /** 未压缩 TIFF（小端、RGB 8bit、单条带），任何看图软件都能打开 */
+    private fun writeTiff(b: android.graphics.Bitmap, os: java.io.OutputStream): Boolean {
+        val w = b.width
+        val h = b.height
+        val pixels = IntArray(w * h)
+        b.getPixels(pixels, 0, w, 0, 0, w, h)
+        val out = java.io.BufferedOutputStream(os)
+        fun le16(v: Int) { out.write(v and 0xFF); out.write((v shr 8) and 0xFF) }
+        fun le32(v: Int) { out.write(v and 0xFF); out.write((v shr 8) and 0xFF); out.write((v shr 16) and 0xFF); out.write((v shr 24) and 0xFF) }
+        out.write(byteArrayOf(0x49, 0x49)); le16(42)
+        val ifdOffset = 8 + w * h * 3
+        le32(ifdOffset)
+        // 像素数据：RGB
+        val row = ByteArray(w * 3)
+        for (y in 0 until h) {
+            var i = 0
+            for (x in 0 until w) {
+                val c = pixels[y * w + x]
+                row[i++] = ((c shr 16) and 0xFF).toByte()
+                row[i++] = ((c shr 8) and 0xFF).toByte()
+                row[i++] = (c and 0xFF).toByte()
+            }
+            out.write(row)
+        }
+        // IFD：12 个条目
+        val entries = 10
+        le16(entries)
+        fun entry(tag: Int, type: Int, count: Int, value: Int) { le16(tag); le16(type); le32(count); le32(value) }
+        entry(256, 4, 1, w)          // ImageWidth
+        entry(257, 4, 1, h)          // ImageLength
+        entry(258, 3, 3, 8 + w * h * 3 + 2 + entries * 12 + 4) // BitsPerSample -> 偏移（3 个 SHORT）
+        entry(259, 3, 1, 1)          // Compression = none
+        entry(262, 3, 1, 2)          // Photometric = RGB
+        entry(273, 4, 1, 8)          // StripOffsets
+        entry(277, 3, 1, 3)          // SamplesPerPixel
+        entry(278, 4, 1, h)          // RowsPerStrip
+        entry(279, 4, 1, w * h * 3)  // StripByteCounts
+        entry(296, 3, 1, 2)          // ResolutionUnit = inch
+        le32(0)                      // 下一个 IFD = 0
+        le16(8); le16(8); le16(8)    // BitsPerSample 三个值
+        out.flush()
+        return true
     }
 
     /** 真转码：文本类重新按 UTF-8 写出（可换成 txt/md/html 外壳） */
@@ -365,23 +444,38 @@ object Lgx {
     }
 
     /** 读来源凭证（缓存里解出来的文件旁边有 <名字>.lgxsrc） */
-    private val provenanceCache: MutableMap<String, JSONObject?> = java.util.Collections.synchronizedMap(
-        object : LinkedHashMap<String, JSONObject?>(16, 0.75f, true) {
-            override fun removeEldestEntry(e: MutableMap.MutableEntry<String, JSONObject?>?): Boolean = size > 200
-        }
-    )
-
     fun provenance(f: File): JSONObject? {
-        val key = f.absolutePath + "|" + f.length()
-        synchronized(provenanceCache) { provenanceCache[key]?.let { return it } }
         val side = File(f.parentFile, f.name + ".lgxsrc")
-        val obj = try {
+        return try {
             if (side.exists()) JSONObject(side.readText(Charsets.UTF_8)) else null
         } catch (_: Throwable) {
             null
         }
-        synchronized(provenanceCache) { provenanceCache[key] = obj }
-        return obj
+    }
+
+    /**
+     * 在查看器里重命名：改的是容器本体，不是缓存副本。
+     * 缓存里的副本和来源凭证一起更新，标题立刻跟着变。
+     */
+    fun renamePreview(preview: File, newName: String): String? {
+        val prov = provenance(preview) ?: return "这个预览副本没有来源记录"
+        val srcPath = prov.optString("srcPath")
+        val src = File(srcPath)
+        val cleaned = newName.trim()
+        if (cleaned.isEmpty()) return "文件名不能为空"
+        if (cleaned == src.name) return null
+        if (cleaned.contains('/')) return "文件名不能包含 /"
+        val dest = File(src.parentFile, cleaned)
+        if (dest.exists()) return "目标位置已经有同名文件"
+        return try {
+            if (!src.renameTo(dest)) return "重命名失败（可能没有存储权限）"
+            prov.put("srcPath", dest.absolutePath)
+            prov.put("srcName", dest.name)
+            File(preview.parentFile, preview.name + ".lgxsrc").writeText(prov.toString(), Charsets.UTF_8)
+            null
+        } catch (_: Throwable) {
+            "重命名失败"
+        }
     }
 
     /** 预览副本在界面上该显示的名字：有来源凭证就用容器的名字，别把缓存里的 .jpg 当文件名 */

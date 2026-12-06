@@ -339,10 +339,16 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
 
     renameFor?.let { p ->
         RenameDialog(
-            initial = File(p).name,
+            initial = com.luogen.filehub.data.Lgx.displayName(File(p)),
             onDismiss = { renameFor = null },
             onConfirm = { newName ->
                 renameFor = null
+                // 容器解包出来的副本：重命名改的是真正的 .lgx 容器，不是缓存里的临时文件
+                if (com.luogen.filehub.data.Lgx.provenance(File(p)) != null) {
+                    val e2 = com.luogen.filehub.data.Lgx.renamePreview(File(p), newName)
+                    com.luogen.filehub.ui.AppState.markDataChanged()
+                    toast = e2 ?: "已重命名为「$newName」"
+                } else {
                 val err = FileOps.rename(itemOf(p), newName)
                 if (err == null) {
                     val dir = File(p).parentFile
@@ -354,6 +360,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                     toast = "已重命名为「${File(np).name}」"
                 } else {
                     toast = err
+                }
                 }
             }
         )
