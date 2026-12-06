@@ -26,6 +26,8 @@ object AppState {
     /** 我们自己刚写/删了文件时，媒体库回调会误报“变化”，短时间忽略，避免列表闪一下重排 */
     @JvmStatic
     var suppressMediaReloadUntil: Long = 0L
+    /** 从外部应用点链接进来、已经加进下载列表：回到首页时自动把下载面板弹出来 */
+    var downloadsOpenRequested by mutableStateOf(false)
     val nav = NavStack()
 
     /** 每个网页入口最后打开过的地址：返回再进来还原到那个页面，不会又去撞最初的直链 */

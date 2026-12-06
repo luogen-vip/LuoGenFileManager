@@ -404,7 +404,15 @@ object DownloadHub {
             for (i in 0 until n) {
                 val f = File(partsDir, "p$i")
                 if (!f.exists()) throw IllegalStateException("第 ${i + 1} 段没下完")
-                raf.write(f.readBytes())
+                // 分块拷贝，不把整段读进内存（大文件分段后一段也可能几十 MB）
+                java.io.FileInputStream(f).use { ins ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val r = ins.read(buf)
+                        if (r <= 0) break
+                        raf.write(buf, 0, r)
+                    }
+                }
             }
         }
         val size = target.length()

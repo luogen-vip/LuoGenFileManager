@@ -33,6 +33,8 @@ import java.io.File
 
 class MainActivity : ComponentActivity() {
     /** 只用于大文件的后台复制；页面不在也不影响已经发起的一次打开 */
+    /** 外部传进来的「文件直链」：先问一句是下载还是用浏览器看 */
+    private val pendingDirectLink = mutableStateOf<String?>(null)
     /** 已经处理过的外部文件，避免同一个 intent 在 onResume 里被重复打开 */
     private var handledIntentUri: String? = null
     /** 外部传进来的网址（分享/用其他应用打开），只处理一次 */
@@ -126,6 +128,35 @@ class MainActivity : ComponentActivity() {
                 // 全局长按判定统一缩短：列表、网格、保险箱、搜索结果的勾选框都能更早弹出来
                 com.luogen.filehub.ui.FastLongPress {
                     AppRoot()
+                    pendingDirectLink.value?.let { url ->
+                        val name = directNameOf(url)
+                        AlertDialog(
+                            onDismissRequest = { pendingDirectLink.value = null },
+                            title = { Text("这是文件直链") },
+                            text = { Text("$name\n\n可以直接用罗根下载（支持断点续传、GitHub 镜像加速、多线程分段），也可以只用浏览器打开这个链接。") },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    pendingDirectLink.value = null
+                                    try {
+                                        val nm = name.ifBlank { "download_${System.currentTimeMillis()}" }
+                                        com.luogen.filehub.data.DownloadHub.enqueue(
+                                            this@MainActivity, url, nm, "application/octet-stream", null, null
+                                        )
+                                        AppState.nav.popToHome()
+                                        com.luogen.filehub.ui.AppState.downloadsOpenRequested = true
+                                    } catch (t: Throwable) {
+                                        toast("加进下载失败：${t.message ?: "未知原因"}")
+                                    }
+                                }) { Text("下载") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    pendingDirectLink.value = null
+                                    try { AppState.nav.push(Screen.WebUrl(url)) } catch (_: Throwable) {}
+                                }) { Text("用浏览器打开") }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -222,6 +253,13 @@ class MainActivity : ComponentActivity() {
     /** 直接用内置浏览器打开外部传来的网址：不沿用上次那个页面的地址 */
     private fun startExternalWeb(url: String) {
         handledWebUrl = url
+        // 链接直接指向一个文件（.apk/.zip/.mp4…）先问下载还是浏览器，别闷头去渲染
+        if (looksLikeFileLink(url)) {
+            try { AppState.nav.popToHome() } catch (_: Throwable) {}
+            pendingDirectLink.value = url
+            toast("这是文件直链，选下载或浏览器打开")
+            return
+        }
         try {
             AppState.nav.popToHome()
             AppState.nav.push(Screen.WebUrl(url))
@@ -233,6 +271,24 @@ class MainActivity : ComponentActivity() {
                 toast("打不开这个网址")
             }
         }
+    }
+
+    /** 网页扩展名不代表文件；这些就是普通页面，仍然走浏览器 */
+    private val PAGE_EXT = setOf("html", "htm", "xhtml", "shtml", "php", "asp", "aspx", "jsp", "do", "action", "cgi")
+
+    private fun directNameOf(url: String): String {
+        val seg = try { Uri.parse(url).lastPathSegment ?: "" } catch (_: Throwable) { "" }
+        val decoded = try { Uri.decode(seg) } catch (_: Throwable) { seg }
+        return decoded.ifBlank { "下载文件" }
+    }
+
+    /** 判断是不是“点开就是一个文件”的直链：看路径最后一段有没有文件扩展名 */
+    private fun looksLikeFileLink(url: String): Boolean {
+        val seg = try { Uri.parse(url).lastPathSegment ?: return false } catch (_: Throwable) { return false }
+        val ext = seg.substringAfterLast('.', "").lowercase()
+        if (ext.isBlank() || ext.length > 6) return false
+        if (ext in PAGE_EXT) return false
+        return ext.all { it.isLetterOrDigit() }
     }
 
     private data class OpenReq(val uri: Uri, val name: String, val mime: String)
