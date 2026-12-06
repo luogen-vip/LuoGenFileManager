@@ -101,6 +101,7 @@ fun BrowseScreen(
     var showMove by remember { mutableStateOf(false) }
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
     var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    var convertItem by remember { mutableStateOf<FileItem?>(null) }
     var encryptItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var encryptDone by remember { mutableStateOf<Pair<String, String>?>(null) }
     var archiveChoice by remember { mutableStateOf<FileItem?>(null) }
@@ -457,6 +458,10 @@ fun BrowseScreen(
                             if (selItems.size == 1 && isArchiveFile(selItems[0])) archiveChoice = selItems[0]
                             else compressItems = selItems
                         },
+                        ActionSpec("转换 / 打包", Icons.Filled.SwapHoriz) {
+                            if (selItems.size == 1) convertItem = selItems[0]
+                            else toast = "一次转换一个文件；多选请先只选一个"
+                        },
                         ActionSpec("加密文件", Icons.Filled.Lock) { encryptItems = selItems },
                         ActionSpec("详情", Icons.Filled.Info) { if (selItems.size == 1) showInfo = selItems[0] }
                     )
@@ -721,6 +726,21 @@ fun BrowseScreen(
                         "已移动 $ok 项"
                     }
                 }
+            }
+        )
+    }
+
+    convertItem?.let { one ->
+        ConvertDialog(
+            src = one,
+            startDir = dirPath,
+            onDismiss = { convertItem = null },
+            onOpenTarget = { p ->
+                convertItem = null
+                AppState.markDataChanged()
+                AppState.countsDirty = true
+                refresh++
+                openItem(ctx, nav, FileItem(path = p, name = File(p).name, size = File(p).length()), emptyList())
             }
         )
     }

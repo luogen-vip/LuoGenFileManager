@@ -1,0 +1,188 @@
+package com.luogen.filehub.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.Lgx
+import com.luogen.filehub.data.TypeDetect
+import com.luogen.filehub.model.Cat
+import com.luogen.filehub.model.FileItem
+import com.luogen.filehub.model.nameNoExt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/**
+ * 转换 / 打包对话框。
+ *
+ * 原则：
+ * - 能真转码的才叫转码（图片 jpg/png/webp 用系统编解码器重编码；文本重写成 txt/md/html）
+ * - 其余一律“无损封装”成罗根容器：原字节 + sha256 校验，绝不改一个字节，绝不只改后缀
+ * - 目标格式按源文件类别过滤：选的是图片就只列图片相关目标，不混进压缩包/视频
+ */
+private data class Target(val title: String, val desc: String, val ext: String, val mode: String)
+
+@Composable
+fun ConvertDialog(
+    src: FileItem,
+    startDir: String,
+    onDismiss: () -> Unit,
+    onOpenTarget: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val f = File(src.path)
+    val isLgx = Lgx.isLgx(f)
+    val cat = com.luogen.filehub.data.TypeDetect.catOfFile(f, src.mime)
+    var target by remember { mutableStateOf<Target?>(null) }
+    var showDest by remember { mutableStateOf(false) }
+    var prog by remember { mutableStateOf<Prog?>(null) }
+    var donePath by remember { mutableStateOf<String?>(null) }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    val targets: List<Target> = buildList {
+        if (isLgx) {
+            val h = Lgx.header(f)
+            val orig = h?.optString("name").orEmpty().ifBlank { "原始文件" }
+            add(Target("还原原始文件", "按头部记录还原为 $orig（原字节，sha256 校验）", "orig", "UNPACK"))
+        }
+        when (cat) {
+            Cat.IMAGE -> add(Target("罗根图片 · .lgxi", "无损封装：原字节装进 LGX1 容器，不改画质", "lgxi", "LGX"))
+            Cat.VIDEO -> add(Target("罗根视频 · .lgxv", "无损封装：原字节装进 LGX1 容器，不改画质", "lgxv", "LGX"))
+            Cat.AUDIO -> add(Target("罗根音频 · .lgxa", "无损封装：原音频字节不变，带 sha256 校验", "lgxa", "LGX"))
+            Cat.ARCHIVE -> add(Target("罗根压缩包 · .lgxz", "无损封装：整包原样装进容器", "lgxz", "LGX"))
+            Cat.DOC -> {
+                add(Target("罗根文档 · .lgxd", "无损封装：原文原样装进容器", "lgxd", "LGX"))
+                add(Target("纯文本 · .txt", "真转码：按嗅探到的编码解码后写成 UTF-8 文本", "txt", "TXT"))
+                add(Target("Markdown · .md", "真转码：标题 + 正文 UTF-8", "md", "TXT"))
+                add(Target("HTML · .html", "真转码：生成可直接打开的网页", "html", "TXT"))
+            }
+            else -> add(Target("罗根通用容器 · .lgx", "无损封装：原字节 + 头信息", "lgx", "LGX"))
+        }
+        if (cat == Cat.IMAGE) {
+            add(Target("JPEG · .jpg", "真转码：解码后以质量 95 重新编码", "jpg", "IMG"))
+            add(Target("PNG · .png", "真转码：无损重新编码", "png", "IMG"))
+            add(Target("WebP · .webp", "真转码：系统编码器（安卓 11+ 为无损）", "webp", "IMG"))
+        }
+    }
+
+    fun run(destDir: String) {
+        val t = target ?: return
+        val dir = File(destDir)
+        val base = nameNoExt(src.name).ifEmpty { "转换" }
+        val destName = when (t.mode) {
+            "UNPACK" -> Lgx.header(f)?.optString("name").orEmpty().ifBlank { "$base.restored" }
+            else -> "$base.${t.ext}"
+        }
+        val dest = File(dir, destName)
+        if (dest.exists()) {
+            err = "目标位置已经有同名文件：$destName，换一个保存位置或先改名"
+            return
+        }
+        prog = Prog("正在处理", null, t.title)
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                when (t.mode) {
+                    "LGX" -> Lgx.pack(f, when (cat) {
+                        Cat.IMAGE -> "image"; Cat.VIDEO -> "video"; Cat.AUDIO -> "audio"
+                        Cat.ARCHIVE -> "archive"; Cat.DOC -> "document"; else -> "other"
+                    }, dest)
+                    "IMG" -> Lgx.imageConvert(f, dest, t.ext)
+                    "TXT" -> Lgx.textConvert(f, dest, t.ext)
+                    "UNPACK" -> Lgx.extract(ctx, f, dir) != null
+                    else -> false
+                }
+            }
+            prog = null
+            if (result && dest.exists() && dest.length() > 0) donePath = dest.absolutePath
+            else err = "转换失败：可能是格式不受系统解码器支持，或存储空间不足"
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isLgx) "罗根容器 · 还原 / 再封装" else "转换格式", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                Text(src.name, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                Text(
+                    "当前类别：" + when (cat) {
+                        Cat.IMAGE -> "图片"; Cat.VIDEO -> "视频"; Cat.AUDIO -> "音频"
+                        Cat.ARCHIVE -> "压缩包"; Cat.DOC -> "文档"; else -> "其它文件"
+                    } + "　·　" + TypeDetect.labelOf(src.name, src.mime, f),
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                targets.forEach { t ->
+                    val sel = target?.title == t.title
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .background(
+                                if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                RoundedCornerShape(10.dp)
+                            )
+                            .clickable { target = t; err = null }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(t.title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text(t.desc, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (sel) Icon(Icons.Filled.CheckCircle, null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                err?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                }
+                donePath?.let { p ->
+                    Spacer(Modifier.height(10.dp))
+                    Text("已完成：", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text(File(p).name + "（" + File(p).length().toSizeText() + "）", fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            if (donePath != null) {
+                TextButton(onClick = { onOpenTarget(donePath!!); onDismiss() }) { Text("查看文件") }
+            } else {
+                TextButton(enabled = target != null && prog == null, onClick = { showDest = true }) {
+                    Text("选择保存位置")
+                }
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(if (donePath != null) "完成" else "取消") } }
+    )
+
+    if (showDest) {
+        DestPickerDialog(
+            title = "保存到",
+            startDir = startDir,
+            onDismiss = { showDest = false },
+            onPick = { dest -> showDest = false; run(dest) }
+        )
+    }
+
+    prog?.let { ProgressDialog(it.title, it.progress, it.msg) }
+}
+
+private fun Long.toSizeText(): String = when {
+    this >= 1024L * 1024 -> String.format("%.2f MB", this / 1024.0 / 1024.0)
+    this >= 1024 -> String.format("%.1f KB", this / 1024.0)
+    else -> "$this 字节"
+}

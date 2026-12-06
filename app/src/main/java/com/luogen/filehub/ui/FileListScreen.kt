@@ -130,6 +130,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var batchInstall by remember { mutableStateOf<List<FileItem>?>(null) }
     var showInfo by remember { mutableStateOf<FileItem?>(null) }
     var compressItems by remember { mutableStateOf<List<FileItem>?>(null) }
+    // 转换 / 打包：一次只处理一个文件，避免多文件同名冲突
+    var convertItem by remember { mutableStateOf<FileItem?>(null) }
     var encryptItems by remember { mutableStateOf<List<FileItem>?>(null) }
     var encryptDone by remember { mutableStateOf<Pair<String, String>?>(null) }
     var archiveDone by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -724,6 +726,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             if (selItems.size == 1 && isArchiveFile(selItems[0])) archiveChoice = selItems[0]
                             else compressItems = selItems
                         },
+                        ActionSpec("转换 / 打包", Icons.Filled.SwapHoriz) {
+                            if (selItems.size == 1) convertItem = selItems[0]
+                            else toast = "一次转换一个文件；多选请先只选一个"
+                        },
                         ActionSpec("加密文件", Icons.Filled.Lock) { encryptItems = selItems },
                         ActionSpec("恢复默认名", Icons.Filled.SettingsBackupRestore) { showRestoreDefaultConfirm = true },
                         ActionSpec("详情", Icons.Filled.Info) {
@@ -1177,6 +1183,21 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 AppState.countsDirty = true
                 force++
                 encryptDone = msg to dir
+            }
+        )
+    }
+
+    convertItem?.let { one ->
+        ConvertDialog(
+            src = one,
+            startDir = root,
+            onDismiss = { convertItem = null },
+            onOpenTarget = { p ->
+                convertItem = null
+                AppState.markDataChanged()
+                AppState.countsDirty = true
+                force++
+                openItem(ctx, nav, FileItem(path = p, name = File(p).name, size = File(p).length()), emptyList())
             }
         )
     }
