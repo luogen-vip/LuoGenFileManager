@@ -320,13 +320,15 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
         // 从罗根容器解包出来的预览副本：先说明来源，避免“明明是 .lgxi 却显示 JPG”的误解
         val provRows = remember(path) { com.luogen.filehub.data.Lgx.provenanceRows(f) }
         InfoDialog(
-            title = f.name,
+            title = com.luogen.filehub.data.Lgx.displayName(f),
             rows = provRows + listOf(
                 "分辨率" to bounds,
                 "大小" to f.length().toSizeText(),
                 "修改时间" to f.lastModified().toFullTime(),
-                "格式" to com.luogen.filehub.model.extOf(f.name).uppercase(),
-                "文件类型" to TypeDetect.labelOf(f.name),
+                "格式" to com.luogen.filehub.model.extOf(f.name).uppercase() +
+                    (if (provRows.isEmpty()) "" else "（容器内原始格式）"),
+                "文件类型" to (if (provRows.isEmpty()) TypeDetect.labelOf(f.name)
+                    else "容器内文件 · " + TypeDetect.labelOf(f.name)),
                 "动图" to if (com.luogen.filehub.data.ImageAnim.isAnimated(path)) "是（可循环播放）" else "否",
                 "应用版本" to appVersion(ctx)
             ) + exifRows + listOf(if (provRows.isEmpty()) "完整路径" to path else "预览缓存" to path),

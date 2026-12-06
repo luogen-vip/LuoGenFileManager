@@ -205,7 +205,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             ) {
                 IconButton(onClick = { nav.pop() }) { Icon(Icons.Filled.ArrowBack, null, tint = Color.White) }
                 Column(Modifier.weight(1f)) {
-                    Text(File(pages[index]).name, color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(com.luogen.filehub.data.Lgx.displayName(File(pages[index])), color = Color.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("${index + 1} / ${pages.size}", color = Color(0xCCFFFFFF), fontSize = 11.sp)
                 }
                 IconButton(onClick = { load(index - 1) }, enabled = index > 0) {
@@ -330,11 +330,12 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     infoFor?.let { p ->
         val f = File(p)
         InfoDialog(
-            title = f.name,
+            title = com.luogen.filehub.data.Lgx.displayName(f),
             rows = com.luogen.filehub.data.Lgx.provenanceRows(f) + listOf(
                 "大小" to f.length().toSizeText(),
                 "时长" to fmtTime(player.duration.coerceAtLeast(0)),
-                "文件类型" to TypeDetect.labelOf(f.name),
+                "文件类型" to (if (com.luogen.filehub.data.Lgx.provenance(f) != null)
+                    "容器内文件 · " + TypeDetect.labelOf(f.name) else TypeDetect.labelOf(f.name)),
                 "修改时间" to f.lastModified().toFullTime(),
                 (if (com.luogen.filehub.data.Lgx.provenance(f) != null) "预览缓存" else "完整路径") to p
             ),
@@ -526,7 +527,7 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
                 verticalArrangement = Arrangement.Center
             ) {
                 Text(
-                    nameNoExt(File(currentPath).name),
+                    nameNoExt(com.luogen.filehub.data.Lgx.displayName(File(currentPath))),
                     fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     lineHeight = 24.sp,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -534,7 +535,7 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "${extOf(File(currentPath).name).uppercase()} · ${File(currentPath).length().toSizeText()} · ${index + 1}/${queuePaths.size}",
+                    "${com.luogen.filehub.model.extOf(com.luogen.filehub.data.Lgx.displayName(File(currentPath))).uppercase()} · ${File(currentPath).length().toSizeText()} · ${index + 1}/${queuePaths.size}",
                     color = TextDim, fontSize = 12.sp, maxLines = 1,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
@@ -672,10 +673,18 @@ private fun AudioInfoDialog(path: String, onDismiss: () -> Unit) {
         rows = withContext(Dispatchers.IO) {
             val f = File(path)
             val out = ArrayList<Pair<String, String>>()
-            out.add("文件名" to f.name)
-            out.add("格式" to extOf(f.name).uppercase())
+            val prov = com.luogen.filehub.data.Lgx.provenance(f)
+            val innerName = prov?.optString("origName").orEmpty().ifBlank { f.name }
+            val innerExt = extOf(innerName).uppercase()
+            out.add("文件名" to com.luogen.filehub.data.Lgx.displayName(f))
+            if (prov != null) {
+                out.add("来源容器" to "罗根音频（LGX1）")
+                out.add("原始文件" to innerName)
+                prov.optString("sha256").takeIf { it.isNotBlank() }?.let { out.add("SHA-256" to it) }
+            }
+            out.add("格式" to if (prov != null) "$innerExt（容器内原始格式）" else innerExt)
             out.add("大小" to f.length().toSizeText())
-            out.add("位置" to (f.parent ?: ""))
+            out.add("位置" to (prov?.optString("srcPath")?.takeIf { it.isNotBlank() } ?: (f.parent ?: "")))
             val mmr = android.media.MediaMetadataRetriever()
             try {
                 mmr.setDataSource(f.absolutePath)
