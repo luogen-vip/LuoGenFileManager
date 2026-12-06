@@ -131,6 +131,11 @@ object Lgx {
         val name = h.optString("name").ifBlank { "restored.bin" }
         val outDir = dir ?: File(ctx.cacheDir, "lgx/" + (name.hashCode() + f.length())).apply { mkdirs() }
         val out = File(outDir, name.replace('/', '_'))
+        val expect = h.optLong("size")
+        if (out.exists() && out.isFile && out.length() > 0 && (expect <= 0 || out.length() == expect)) {
+            writeSidecar(f, out, h, name)
+            return out
+        }
         val codec = h.optString("codec")
         return try {
             RandomAccessFile(f, "r").use { raf ->
@@ -168,21 +173,62 @@ object Lgx {
                     }
                 }
             }
-            // 写一份来源凭证：详情页靠它说明“这是预览缓存，源文件是哪个容器”
-            try {
-                val side = JSONObject()
-                side.put("srcPath", f.absolutePath)
-                side.put("srcName", f.name)
-                side.put("kind", h.optString("kind"))
-                side.put("origName", name)
-                side.put("sha256", h.optString("sha256"))
-                side.put("origSize", h.optLong("size"))
-                File(out.parentFile, out.name + ".lgxsrc").writeText(side.toString(), Charsets.UTF_8)
-            } catch (_: Throwable) {}
+            writeSidecar(f, out, h, name)
             out
         } catch (_: Throwable) {
             null
         }
+    }
+
+    private fun writeSidecar(src: File, out: File, h: JSONObject, name: String) {
+        try {
+            val side = JSONObject()
+            side.put("srcPath", src.absolutePath)
+            side.put("srcName", src.name)
+            side.put("kind", h.optString("kind"))
+            side.put("origName", name)
+            side.put("sha256", h.optString("sha256"))
+            side.put("origSize", h.optLong("size"))
+            File(out.parentFile, out.name + ".lgxsrc").writeText(side.toString(), Charsets.UTF_8)
+        } catch (_: Throwable) {}
+    }
+
+    /** 分类列表用：磁盘上的罗根容器（MediaStore 不会把自定义扩展名收进图片/视频集合） */
+    private var scanAt = 0L
+    private var scanCache: List<com.luogen.filehub.model.FileItem> = emptyList()
+
+    fun scanContainers(): List<com.luogen.filehub.model.FileItem> {
+        val now = System.currentTimeMillis()
+        synchronized(this) { if (now - scanAt < 20_000L) return scanCache }
+        val root = android.os.Environment.getExternalStorageDirectory()
+        val out = ArrayList<com.luogen.filehub.model.FileItem>(256)
+        val skip = setOf("Android", "LOST.DIR", "System Volume Information", ".trash", ".thumbnails", ".cache", "obb")
+        var dirs = 0
+        fun walk(d: File, depth: Int) {
+            if (dirs > 1200 || out.size > 2500) return
+            val list = try { d.listFiles() } catch (_: Throwable) { null } ?: return
+            dirs++
+            for (f in list) {
+                if (dirs > 1200 || out.size > 2500) return
+                val n = f.name
+                if (f.isDirectory) {
+                    if (depth < 4 && n !in skip) walk(f, depth + 1)
+                    continue
+                }
+                val e = n.substringAfterLast('.', "").lowercase()
+                if (e !in EXTS) continue
+                val len = try { f.length() } catch (_: Throwable) { 0L }
+                if (len <= 0L) continue
+                out.add(com.luogen.filehub.model.FileItem(
+                    path = f.absolutePath, name = n, size = len, modified = f.lastModified(),
+                    mime = "application/vnd.luogen.lgx"
+                ))
+            }
+        }
+        try { walk(root, 0) } catch (_: Throwable) {}
+        val list = out.sortedByDescending { it.modified }
+        synchronized(this) { scanCache = list; scanAt = now }
+        return list
     }
 
     private fun headerLen(f: File): Long = try {

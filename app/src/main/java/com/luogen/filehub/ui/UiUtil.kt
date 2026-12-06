@@ -272,8 +272,16 @@ object Thumbs {
         if (failed.contains(key)) return null
         return withContext(Dispatchers.IO) {
             gate.acquire()
+            // 罗根容器本身不是图片/视频：先解出里面的真实文件，封面才有得显示
+            var real = path
+            try {
+                val lf = File(path)
+                if (com.luogen.filehub.data.Lgx.isLgx(lf) && lf.length() <= 150L * 1024 * 1024) {
+                    com.luogen.filehub.data.Lgx.extract(ctx, lf)?.let { real = it.absolutePath }
+                }
+            } catch (_: Throwable) {}
             val bmp = try {
-                if (isVideo) videoThumb(path, req) else imageThumb(ctx, path, req)
+                if (isVideo) videoThumb(real, req) else imageThumb(ctx, real, req)
             } catch (_: Throwable) {
                 null
             } finally {
