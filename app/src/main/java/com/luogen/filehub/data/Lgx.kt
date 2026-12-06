@@ -168,6 +168,17 @@ object Lgx {
                     }
                 }
             }
+            // 写一份来源凭证：详情页靠它说明“这是预览缓存，源文件是哪个容器”
+            try {
+                val side = JSONObject()
+                side.put("srcPath", f.absolutePath)
+                side.put("srcName", f.name)
+                side.put("kind", h.optString("kind"))
+                side.put("origName", name)
+                side.put("sha256", h.optString("sha256"))
+                side.put("origSize", h.optLong("size"))
+                File(out.parentFile, out.name + ".lgxsrc").writeText(side.toString(), Charsets.UTF_8)
+            } catch (_: Throwable) {}
             out
         } catch (_: Throwable) {
             null
@@ -305,6 +316,44 @@ object Lgx {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    /** 读来源凭证（缓存里解出来的文件旁边有 <名字>.lgxsrc） */
+    private val provenanceCache: MutableMap<String, JSONObject?> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, JSONObject?>(16, 0.75f, true) {
+            override fun removeEldestEntry(e: MutableMap.MutableEntry<String, JSONObject?>?): Boolean = size > 200
+        }
+    )
+
+    fun provenance(f: File): JSONObject? {
+        val key = f.absolutePath + "|" + f.length()
+        synchronized(provenanceCache) { provenanceCache[key]?.let { return it } }
+        val side = File(f.parentFile, f.name + ".lgxsrc")
+        val obj = try {
+            if (side.exists()) JSONObject(side.readText(Charsets.UTF_8)) else null
+        } catch (_: Throwable) {
+            null
+        }
+        synchronized(provenanceCache) { provenanceCache[key] = obj }
+        return obj
+    }
+
+    /** 容器内文件的详情：把“来源容器 / 原始文件 / 原始大小 / SHA-256”放在最前面 */
+    fun provenanceRows(f: File): List<Pair<String, String>> {
+        val p = provenance(f) ?: return emptyList()
+        val kindZh = when (p.optString("kind")) {
+            "image" -> "罗根图片（LGX1）"; "video" -> "罗根视频（LGX1）"
+            "audio" -> "罗根音频（LGX1）"; "document" -> "罗根文档（LGX1）"
+            "archive" -> "罗根压缩包（LGX1）"; else -> "罗根容器（LGX1）"
+        }
+        val rows = ArrayList<Pair<String, String>>()
+        rows.add("来源容器" to kindZh)
+        rows.add("原始文件" to p.optString("origName").ifBlank { f.name })
+        if (p.optLong("origSize") > 0) rows.add("原始大小" to sizeText(p.optLong("origSize")))
+        p.optString("sha256").takeIf { it.isNotBlank() }?.let { rows.add("SHA-256" to it) }
+        p.optString("srcPath").takeIf { it.isNotBlank() }?.let { rows.add("容器路径" to it) }
+        rows.add("说明" to "当前是容器解包后的预览副本，原文件未改动")
+        return rows
     }
 
     private fun sizeText(n: Long): String = when {
