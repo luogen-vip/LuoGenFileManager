@@ -317,9 +317,11 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             "${o.outWidth} × ${o.outHeight}"
         }
         val exifRows = remember(path) { com.luogen.filehub.data.ExifInfo.rows(path) }
+        // 从罗根容器解包出来的预览副本：先说明来源，避免“明明是 .lgxi 却显示 JPG”的误解
+        val provRows = remember(path) { com.luogen.filehub.data.Lgx.provenanceRows(f) }
         InfoDialog(
             title = f.name,
-            rows = listOf(
+            rows = provRows + listOf(
                 "分辨率" to bounds,
                 "大小" to f.length().toSizeText(),
                 "修改时间" to f.lastModified().toFullTime(),
@@ -327,7 +329,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 "文件类型" to TypeDetect.labelOf(f.name),
                 "动图" to if (com.luogen.filehub.data.ImageAnim.isAnimated(path)) "是（可循环播放）" else "否",
                 "应用版本" to appVersion(ctx)
-            ) + exifRows + listOf("完整路径" to path),
+            ) + exifRows + listOf(if (provRows.isEmpty()) "完整路径" to path else "预览缓存" to path),
             onCopy = { clipboard.setText(AnnotatedString(it)); toast = "路径已复制" },
             onDismiss = { infoFor = null }
         )

@@ -112,6 +112,32 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- 罗根 LGX1 容器：让系统和其他应用能“用罗根文件管家打开” -->
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.luogen.lgx" />
+                <data android:mimeType="application/x-luogen-lgx" />
+            </intent-filter>
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="file" android:pathPattern=".*\\.lgx" />
+                <data android:scheme="file" android:pathPattern=".*\\.lgxi" />
+                <data android:scheme="file" android:pathPattern=".*\\.lgxv" />
+                <data android:scheme="file" android:pathPattern=".*\\.lgxa" />
+                <data android:scheme="file" android:pathPattern=".*\\.lgxd" />
+                <data android:scheme="file" android:pathPattern=".*\\.lgxz" />
+            </intent-filter>
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.luogen.lgx" />
+            </intent-filter>
             <intent-filter android:label="@string/app_name">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

@@ -1516,6 +1516,8 @@ object TypeDetect {
 
     fun mimeOf(name: String): String {
         val e = extOf(name)
+        // 罗根容器：统一一个自注册媒体类型，别的应用/系统“用其他应用打开”时能认出是我们
+        if (e in Lgx.EXTS) return "application/vnd.luogen.lgx"
         return when (e) {
             "jpg", "jpeg", "jfif" -> "image/jpeg"
             "png" -> "image/png"

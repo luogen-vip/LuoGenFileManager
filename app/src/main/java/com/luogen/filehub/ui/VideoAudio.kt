@@ -331,12 +331,12 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
         val f = File(p)
         InfoDialog(
             title = f.name,
-            rows = listOf(
+            rows = com.luogen.filehub.data.Lgx.provenanceRows(f) + listOf(
                 "大小" to f.length().toSizeText(),
                 "时长" to fmtTime(player.duration.coerceAtLeast(0)),
                 "文件类型" to TypeDetect.labelOf(f.name),
                 "修改时间" to f.lastModified().toFullTime(),
-                "完整路径" to p
+                (if (com.luogen.filehub.data.Lgx.provenance(f) != null) "预览缓存" else "完整路径") to p
             ),
             onCopy = { clipboard.setText(AnnotatedString(it)); toast = "路径已复制" },
             onDismiss = { infoFor = null }
