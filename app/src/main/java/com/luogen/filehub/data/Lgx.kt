@@ -384,6 +384,10 @@ object Lgx {
         return obj
     }
 
+    /** 预览副本在界面上该显示的名字：有来源凭证就用容器的名字，别把缓存里的 .jpg 当文件名 */
+    fun displayName(f: File): String =
+        provenance(f)?.optString("srcName")?.takeIf { it.isNotBlank() } ?: f.name
+
     /** 容器内文件的详情：把“来源容器 / 原始文件 / 原始大小 / SHA-256”放在最前面 */
     fun provenanceRows(f: File): List<Pair<String, String>> {
         val p = provenance(f) ?: return emptyList()
