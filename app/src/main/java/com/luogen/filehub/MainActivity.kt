@@ -700,6 +700,17 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         nav.push(Screen.Browse(file.absolutePath))
         return
     }
+    // 罗根 LGX1 容器：解包成真实文件，再走它原本的打开方式（画质/音质原样，不二次编码）
+    if (com.luogen.filehub.data.Lgx.isLgx(file)) {
+        val out = try { com.luogen.filehub.data.Lgx.extract(ctx, file) } catch (_: Throwable) { null }
+        if (out != null && out.exists()) {
+            val dm = out.length()
+            openItem(ctx, nav, item.copy(path = out.absolutePath, name = out.name, size = dm, mime = ""), emptyList())
+            return
+        }
+        android.widget.Toast.makeText(ctx, "罗根容器解包失败：文件可能被截断", android.widget.Toast.LENGTH_LONG).show()
+        return
+    }
     // ICO / CUR / ICNS 图标：系统图库不认，这里解成位图再看
     if (com.luogen.filehub.data.IcoDecoder.supports(item.name)) {
         val bmp = try { com.luogen.filehub.data.IcoDecoder.decode(file) } catch (_: Throwable) { null }

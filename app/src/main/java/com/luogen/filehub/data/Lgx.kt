@@ -1,0 +1,316 @@
+package com.luogen.filehub.data
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import com.luogen.filehub.model.Cat
+import org.json.JSONObject
+import java.io.File
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.util.zip.Deflater
+import java.util.zip.Inflater
+
+/**
+ * 罗根格式（LGX1）：本 App 自己的开放容器格式，文件头 4 字节是 “LGX1”。
+ *
+ * 结构（全部小端）：
+ *   0..3     魔数 4C 47 58 31（"LGX1"）
+ *   4..7     uint32 头部 JSON 长度
+ *   8..     头部 JSON（UTF-8，未压缩）
+ *   之后     负载：原文件字节（store），或 raw-deflate 压缩流（deflate）
+ *
+ * 头部字段：v / kind / name / ext / mime / codec / size / sha256 / created
+ * kind 取值 image|video|audio|document|archive|other
+ *
+ * 设计要点：
+ * - 无损：负载就是原始字节，不对画质/音质做任何二次编码；sha256 可校验
+ * - 自描述：不靠后缀也知道里面是什么，别人实现时照这份头部就能读
+ * - 与进程无关：解包后直接交给 App 现有的对应查看器，不新增播放器
+ */
+object Lgx {
+
+    const val MAGIC = "LGX1"
+
+    val EXT_KIND = mapOf(
+        "lgxi" to "image", "lgxv" to "video", "lgxa" to "audio",
+        "lgxd" to "document", "lgxz" to "archive", "lgx" to "other"
+    )
+    val EXTS: Set<String> = EXT_KIND.keys
+
+    fun extFor(kind: String): String = when (kind) {
+        "image" -> "lgxi"; "video" -> "lgxv"; "audio" -> "lgxa"
+        "document" -> "lgxd"; "archive" -> "lgxz"; else -> "lgx"
+    }
+
+    fun kindOfExt(ext: String): String? = EXT_KIND[ext.lowercase()]
+
+    fun catOfExt(ext: String): Cat = when (kindOfExt(ext)) {
+        "image" -> Cat.IMAGE
+        "video" -> Cat.VIDEO
+        "audio" -> Cat.AUDIO
+        "archive" -> Cat.ARCHIVE
+        "document" -> Cat.DOC
+        else -> Cat.FILE
+    }
+
+    fun label(ext: String): String? = when (kindOfExt(ext)) {
+        "image" -> "罗根图片 · LGX1 无损容器"
+        "video" -> "罗根视频 · LGX1 无损容器"
+        "audio" -> "罗根音频 · LGX1 无损容器"
+        "document" -> "罗根文档 · LGX1 无损容器"
+        "archive" -> "罗根压缩包 · LGX1 无损容器"
+        "other" -> "罗根通用容器 · LGX1"
+        else -> null
+    }
+
+    fun isLgx(f: File): Boolean = try {
+        if (f.length() < 12) false else RandomAccessFile(f, "r").use { raf ->
+            val b = ByteArray(4)
+            raf.read(b)
+            String(b, Charsets.ISO_8859_1) == MAGIC
+        }
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun header(f: File): JSONObject? = try {
+        RandomAccessFile(f, "r").use { raf ->
+            val b = ByteArray(8)
+            if (raf.read(b) < 8) return null
+            if (String(b, 0, 4, Charsets.ISO_8859_1) != MAGIC) return null
+            val len = ((b[4].toLong() and 0xFF) or ((b[5].toLong() and 0xFF) shl 8) or
+                ((b[6].toLong() and 0xFF) shl 16) or ((b[7].toLong() and 0xFF) shl 24)).toInt()
+            if (len <= 0 || len > 65536) return null
+            val hb = ByteArray(len)
+            if (raf.read(hb) < len) return null
+            JSONObject(String(hb, Charsets.UTF_8))
+        }
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun catOfFile(f: File): Cat {
+        val h = header(f) ?: return catOfExt(f.name.substringAfterLast('.', ""))
+        return when (h.optString("kind")) {
+            "image" -> Cat.IMAGE
+            "video" -> Cat.VIDEO
+            "audio" -> Cat.AUDIO
+            "archive" -> Cat.ARCHIVE
+            "document" -> Cat.DOC
+            else -> Cat.FILE
+        }
+    }
+
+    fun describe(f: File): String? {
+        val h = header(f) ?: return null
+        val sb = StringBuilder()
+        sb.append("<h3>罗根容器 · LGX1</h3>")
+        sb.append("<table>")
+        fun row(k: String, v: String) {
+            if (v.isNotBlank()) sb.append("<tr><td><b>").append(DocHtml.esc(k)).append("</b></td><td>")
+                .append(DocHtml.esc(v)).append("</td></tr>")
+        }
+        row("格式版本", h.optString("v"))
+        row("内容类型", h.optString("kind"))
+        row("原始文件名", h.optString("name"))
+        row("原始类型", h.optString("mime"))
+        row("压缩方式", if (h.optString("codec") == "deflate") "raw-deflate 压缩" else "原样存放")
+        row("原始大小", sizeText(h.optLong("size")))
+        row("SHA-256", h.optString("sha256"))
+        row("创建时间", h.optString("created"))
+        sb.append("</table>")
+        sb.append("<p class=\"ph\">这是罗根文件管家自己的开放容器：把原文件原样装进带校验的壳里，")
+            .append("不改变画质/音质，双击即可在 App 内直接预览。</p>")
+        return sb.toString()
+    }
+
+    /** 解包到 dir（null 时用 cacheDir/lgx），返回还原出来的真实文件 */
+    fun extract(ctx: Context, f: File, dir: File? = null): File? {
+        val h = header(f) ?: return null
+        val name = h.optString("name").ifBlank { "restored.bin" }
+        val outDir = dir ?: File(ctx.cacheDir, "lgx/" + (name.hashCode() + f.length())).apply { mkdirs() }
+        val out = File(outDir, name.replace('/', '_'))
+        val codec = h.optString("codec")
+        return try {
+            RandomAccessFile(f, "r").use { raf ->
+                // 头部长度以文件里写的为准（8 字节固定头之后就是 JSON）
+                val len = headerLen(f)
+                raf.seek(8L + len)
+                if (codec == "deflate") {
+                    val inflater = Inflater(true)
+                    out.outputStream().use { os ->
+                        val buf = ByteArray(64 * 1024)
+                        val out2 = ByteArray(64 * 1024)
+                        var done = false
+                        while (!done) {
+                            val n = raf.read(buf)
+                            if (n <= 0) break
+                            inflater.setInput(buf, 0, n)
+                            while (!inflater.needsInput() && !inflater.finished()) {
+                                val m = try { inflater.inflate(out2) } catch (_: Throwable) { done = true; break }
+                                if (m > 0) os.write(out2, 0, m) else break
+                            }
+                            if (inflater.finished()) done = true
+                        }
+                        inflater.end()
+                    }
+                } else {
+                    out.outputStream().use { os ->
+                        val buf = ByteArray(256 * 1024)
+                        var left = f.length() - 8L - len
+                        while (left > 0) {
+                            val n = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                            if (n <= 0) break
+                            os.write(buf, 0, n)
+                            left -= n
+                        }
+                    }
+                }
+            }
+            out
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun headerLen(f: File): Long = try {
+        RandomAccessFile(f, "r").use { raf ->
+            val b = ByteArray(8)
+            raf.read(b)
+            ((b[4].toLong() and 0xFF) or ((b[5].toLong() and 0xFF) shl 8) or
+                ((b[6].toLong() and 0xFF) shl 16) or ((b[7].toLong() and 0xFF) shl 24))
+        }
+    } catch (_: Throwable) {
+        0L
+    }
+
+    /** 打包：把 src 原样装进 LGX1。kind 决定后缀；返回是否成功 */
+    fun pack(src: File, kind: String, dest: File): Boolean {
+        return try {
+            val size = src.length()
+            val textish = size <= 4L * 1024 * 1024 && TypeDetect.looksText(src)
+            val codec = if (textish) "deflate" else "store"
+            val sha = if (size <= 64L * 1024 * 1024) sha256(src) else ""
+            val h = JSONObject()
+            h.put("v", 1)
+            h.put("kind", kind)
+            h.put("name", src.name)
+            h.put("ext", src.name.substringAfterLast('.', "").lowercase())
+            h.put("mime", TypeDetect.mimeOf(src.name))
+            h.put("codec", codec)
+            h.put("size", size)
+            h.put("sha256", sha)
+            h.put("created", java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", java.util.Locale.CHINA)
+                .format(java.util.Date()))
+            val hb = h.toString().toByteArray(Charsets.UTF_8)
+            dest.parentFile?.mkdirs()
+            java.io.RandomAccessFile(dest, "rw").use { raf ->
+                raf.setLength(0)
+                raf.write(MAGIC.toByteArray(Charsets.ISO_8859_1))
+                raf.write(byteArrayOf(
+                    (hb.size and 0xFF).toByte(), ((hb.size ushr 8) and 0xFF).toByte(),
+                    ((hb.size ushr 16) and 0xFF).toByte(), ((hb.size ushr 24) and 0xFF).toByte()
+                ))
+                raf.write(hb)
+                if (codec == "deflate") {
+                    val deflater = Deflater(Deflater.BEST_SPEED, true)
+                    src.inputStream().use { ins ->
+                        val buf = ByteArray(64 * 1024)
+                        val out = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            deflater.setInput(buf, 0, n)
+                            while (!deflater.needsInput()) {
+                                val m = deflater.deflate(out)
+                                if (m > 0) raf.write(out, 0, m) else break
+                            }
+                        }
+                        deflater.finish()
+                        while (!deflater.finished()) {
+                            val m = deflater.deflate(out)
+                            if (m > 0) raf.write(out, 0, m) else break
+                        }
+                        deflater.end()
+                    }
+                } else {
+                    src.inputStream().use { ins ->
+                        val buf = ByteArray(256 * 1024)
+                        while (true) {
+                            val n = ins.read(buf)
+                            if (n <= 0) break
+                            raf.write(buf, 0, n)
+                        }
+                    }
+                }
+            }
+            true
+        } catch (_: Throwable) {
+            try { dest.delete() } catch (_: Throwable) {}
+            false
+        }
+    }
+
+    fun sha256(f: File): String = try {
+        val md = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { ins ->
+            val buf = ByteArray(256 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
+    } catch (_: Throwable) {
+        ""
+    }
+
+    /** 真转码：解码成位图再按目标格式重新编码（不是改后缀） */
+    fun imageConvert(src: File, dest: File, format: String): Boolean {
+        return try {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = false }
+            val bmp: Bitmap = BitmapFactory.decodeFile(src.absolutePath, opts) ?: return false
+            dest.parentFile?.mkdirs()
+            val ok = dest.outputStream().use { os ->
+                when (format) {
+                    "jpg" -> bmp.compress(Bitmap.CompressFormat.JPEG, 95, os)
+                    "png" -> bmp.compress(Bitmap.CompressFormat.PNG, 100, os)
+                    "webp" -> if (android.os.Build.VERSION.SDK_INT >= 30)
+                        bmp.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, os)
+                    else bmp.compress(Bitmap.CompressFormat.WEBP, 95, os)
+                    else -> false
+                }
+            }
+            if (!ok) bmp.recycle()
+            ok
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** 真转码：文本类重新按 UTF-8 写出（可换成 txt/md/html 外壳） */
+    fun textConvert(src: File, dest: File, format: String): Boolean {
+        return try {
+            val txt = TextSniff.decode(src.readBytes().take(16 * 1024 * 1024).toByteArray())
+            val body = when (format) {
+                "html" -> DocHtml.htmlShell(src.name, "<pre>" + DocHtml.esc(txt) + "</pre>", null)
+                "md" -> "# " + src.name.substringBeforeLast('.') + "\n\n" + txt
+                else -> txt
+            }
+            dest.parentFile?.mkdirs()
+            dest.writeText(body, Charsets.UTF_8)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun sizeText(n: Long): String = when {
+        n >= 1024L * 1024 * 1024 -> String.format("%.2f GB", n / 1024.0 / 1024.0 / 1024.0)
+        n >= 1024L * 1024 -> String.format("%.2f MB", n / 1024.0 / 1024.0)
+        n >= 1024 -> String.format("%.1f KB", n / 1024.0)
+        else -> "$n 字节"
+    }
+}

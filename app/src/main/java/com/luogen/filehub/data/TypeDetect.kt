@@ -190,6 +190,8 @@ object TypeDetect {
         // 没有后缀但一看名字就知道：Makefile / CMakeLists.txt / Dockerfile / debian/control …
         if (e.isEmpty() && CodeLangMore.isSourceName(fileName)) return Cat.DOC
         return when {
+            // 罗根自己的 LGX1 容器：后缀决定外壳类别（里面是什么由头部 kind 决定）
+            e in Lgx.EXTS -> Lgx.catOfExt(e)
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
             e == "apk" || e == "xapk" || e == "apks" || mime == "application/vnd.android.package-archive" -> Cat.APP
             e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || e in TypeDetectUltra.IMAGE_EXT || e in TypeDetectUltra3.U3_IMAGE || e in TypeDetectUltra4.U4_IMAGE || mime.startsWith("image/") -> Cat.IMAGE
@@ -216,6 +218,10 @@ object TypeDetect {
 
     /** 结合文件头判断真实类型：没有后缀、后缀被改过的文件也能识别 */
     fun catOfFile(f: File, mime: String = ""): Cat {
+        // LGX1 容器：以头部写的 kind 为准，后缀被改也不影响
+        if (f.name.substringAfterLast('.', "").lowercase() in Lgx.EXTS || Lgx.isLgx(f)) {
+            if (Lgx.isLgx(f)) return Lgx.catOfFile(f)
+        }
         val byName = catOf(f.name, mime)
         // .img 两种身份：光盘/磁盘镜像 vs 图片。不再只看体积，真去读卷描述符/扇区，
         // 是光盘（PS1/PS2/PSP/GC/数据盘）就当镜像，认不出才是图片
@@ -267,6 +273,8 @@ object TypeDetect {
         val b = head(f, 16)
         fun m(i: Int) = b[i].toInt() and 0xFF
 
+        // 罗根容器 LGX1
+        if (m(0) == 0x4C && m(1) == 0x47 && m(2) == 0x58 && m(3) == 0x31) return "lgx"
         // SQLite 数据库（含 WAL 预写日志）
         if (m(0) == 0x53 && m(1) == 0x51 && m(2) == 0x4C && m(3) == 0x69 && m(4) == 0x74 && m(5) == 0x65) return "sqlite"
         // 图片
@@ -1322,6 +1330,7 @@ object TypeDetect {
 
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
+        Lgx.label(e)?.let { return it }
         splitVolumeLabel(name)?.let { return it }
         // .bak/.backup/.orig 这类备份副本：剥掉壳按原文件判断，标签注明是备份
         DeepId.backupLabel(name)?.let { return it }
