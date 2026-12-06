@@ -1296,7 +1296,8 @@ private fun emptyText(cat: Cat): String = when (cat) {
  */
 internal fun audioStateFor(path: String): Int {
     val cur = AudioHub.playlist.getOrNull(AudioHub.index) ?: return 0
-    if (cur != path) return 0
+    // 容器的解包副本与容器路径是同一首歌：按容器身份比较，否则返回列表后不会高亮
+    if (com.luogen.filehub.data.Lgx.containerOf(cur) != com.luogen.filehub.data.Lgx.containerOf(path)) return 0
     return if (AudioHub.playing) 1 else 2
 }
 

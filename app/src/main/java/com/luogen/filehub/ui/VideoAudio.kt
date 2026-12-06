@@ -451,6 +451,9 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
                     target.outputStream().use { fos -> ins.copyTo(fos) }
                 }
                 Prefs.setCover(currentPath, target.absolutePath)
+                // 同时给容器本体记一份：列表/搜索里拿到的是 .lgxa 路径，不记就永远显示默认封面
+                val container = com.luogen.filehub.data.Lgx.provenance(File(currentPath))?.optString("srcPath").orEmpty()
+                if (container.isNotBlank()) Prefs.setCover(container, target.absolutePath)
                 scope.launch { cover = Thumbs.load(ctx, target.absolutePath, false, 400) }
                 hub.notifyCoverChanged()
                 toast = "封面已更新（首页和通知栏同步生效）"

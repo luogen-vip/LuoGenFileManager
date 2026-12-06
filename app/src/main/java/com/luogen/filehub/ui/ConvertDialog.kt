@@ -197,15 +197,15 @@ fun ConvertDialog(
                     Spacer(Modifier.height(10.dp))
                     Text("转换参数（不改就是默认：跟随源文件）", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     if (target?.mode in setOf("M4A", "V2A_M4A")) {
-                        ParamRow("码率", if (bitrate == 0) "默认 128k" else "${bitrate}k", listOf(
-                            0 to "默认", 64 to "64k", 96 to "96k", 128 to "128k", 192 to "192k", 256 to "256k", 320 to "320k"
+                        ParamRow("码率", bitrate, listOf(
+                            0 to "默认 128k", 64 to "64k", 96 to "96k", 128 to "128k", 192 to "192k", 256 to "256k", 320 to "320k"
                         )) { bitrate = it }
                     }
-                    ParamRow("采样率", if (srate == 0) "默认（源）" else "${srate}Hz", listOf(
-                        0 to "默认", 22050 to "22.05k", 44100 to "44.1k", 48000 to "48k"
+                    ParamRow("采样率", srate, listOf(
+                        0 to "默认（源）", 22050 to "22.05k", 44100 to "44.1k", 48000 to "48k"
                     )) { srate = it }
-                    ParamRow("声道", if (sch == 0) "默认（源）" else if (sch == 1) "单声道" else "立体声", listOf(
-                        0 to "默认", 1 to "单声道", 2 to "立体声"
+                    ParamRow("声道", sch, listOf(
+                        0 to "默认（源）", 1 to "单声道", 2 to "立体声"
                     )) { sch = it }
                 }
                 err?.let {
@@ -244,15 +244,16 @@ fun ConvertDialog(
 }
 
 @Composable
-private fun ParamRow(label: String, cur: String, opts: List<Pair<Int, String>>, onPick: (Int) -> Unit) {
+private fun ParamRow(label: String, selected: Int, opts: List<Pair<Int, String>>, onPick: (Int) -> Unit) {
     Column(Modifier.padding(top = 6.dp)) {
-        Text("$label：$cur", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val curText = opts.firstOrNull { it.first == selected }?.second ?: opts.first().second
+        Text("$label：$curText", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             opts.forEach { (v, t) ->
-                val sel = cur == t || (v == 0 && cur.startsWith("默认"))
+                val sel = v == selected
                 Text(
                     t,
                     fontSize = 11.5.sp,
