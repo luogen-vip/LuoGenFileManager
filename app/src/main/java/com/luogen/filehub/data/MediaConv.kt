@@ -86,12 +86,25 @@ object MediaConv {
         }
     }
 
+    /** 检查有没有音轨：true=有，false=纯视频无音轨，null=读不出来 */
+    private fun hasAudioTrack(src: File): Boolean? = try {
+        val ex = MediaExtractor()
+        ex.setDataSource(src.absolutePath)
+        var found = false
+        for (i in 0 until ex.trackCount) {
+            if (ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { found = true; break }
+        }
+        ex.release()
+        found
+    } catch (_: Throwable) { null }
+
     /** 任意音频 → 标准 WAV（PCM 16bit），rate=0/ch=0 时沿用源参数 */
     fun toWav(src: File, dest: File, rate: Int = 0, ch: Int = 0): String? {
         val tmp = File(dest.absolutePath + ".pcm")
         val tmp2 = File(dest.absolutePath + ".pcm2")
         try {
-            val r = decodeToPcm(src, tmp) ?: return "系统解码器不支持这个音频的编码，转不了 WAV"
+            if (hasAudioTrack(src) == false) return "这个视频里没有音轨，提取不出音频"
+            val r = decodeToPcm(src, tmp) ?: return "系统解码器不支持这个文件里的音频编码，转不了 WAV"
             var use = tmp
             var rateNow = r.first
             var chNow = r.second
@@ -108,14 +121,20 @@ object MediaConv {
             FileOutputStream(dest).use { os ->
                 val byteRate = compileRate * compileCh * 2
                 val hdr = ByteArray(44)
-                fun str(s: String) { System.arraycopy(s.toByteArray(), 0, hdr, 0, 4) }
-                str("RIFF")
+                // 注意：每个字段必须写到各自的偏移，之前所有 str() 都写在 0 号位，
+                // 结果 "data" 把 "RIFF" 覆盖掉，生成的是坏文件（时长 0、放不出声）
+                val tag = { off: Int, v: String ->
+                    val b = v.toByteArray(Charsets.US_ASCII)
+                    System.arraycopy(b, 0, hdr, off, 4)
+                }
+                tag(0, "RIFF")
                 le32(hdr, 4, (36 + dataLen).toInt())
-                str("WAVE"); str("fmt ")
-                le32(hdr, 16, 16); le16(hdr, 20, 1); le16(hdr, 22, ch)
+                tag(8, "WAVE")
+                tag(12, "fmt ")
+                le32(hdr, 16, 16); le16(hdr, 20, 1); le16(hdr, 22, compileCh)
                 le32(hdr, 24, compileRate); le32(hdr, 28, byteRate)
                 le16(hdr, 32, (compileCh * 2)); le16(hdr, 34, 16)
-                str("data"); le32(hdr, 40, dataLen.toInt())
+                tag(36, "data"); le32(hdr, 40, dataLen.toInt())
                 os.write(hdr)
                 use.inputStream().use { it.copyTo(os, 64 * 1024) }
             }
@@ -134,7 +153,8 @@ object MediaConv {
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         try {
-            val r = decodeToPcm(src, tmp) ?: return "系统解码器不支持这个音频的编码，转不了 M4A"
+            if (hasAudioTrack(src) == false) return "这个视频里没有音轨，提取不出音频"
+            val r = decodeToPcm(src, tmp) ?: return "系统解码器不支持这个文件里的音频编码，转不了 M4A"
             var use = tmp
             var rateNow = r.first
             var chNow = r.second
@@ -212,7 +232,8 @@ object MediaConv {
         val tmp2 = File(dest.absolutePath + ".pcm2")
         var codec: MediaCodec? = null
         try {
-            val r = decodeToPcm(src, tmp) ?: return "系统解码器不支持这个音频的编码，转不了 FLAC"
+            if (hasAudioTrack(src) == false) return "这个视频里没有音轨，提取不出音频"
+            val r = decodeToPcm(src, tmp) ?: return "系统解码器不支持这个文件里的音频编码，转不了 FLAC"
             var use = tmp
             var rateNow = r.first
             var chNow = r.second

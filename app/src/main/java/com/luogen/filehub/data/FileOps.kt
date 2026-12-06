@@ -128,10 +128,19 @@ object FileOps {
         var ok = 0
         var err: String? = null
         items.forEach { item ->
-            val r = TrashStore.moveToTrash(ctx, File(item.path))
+            val src = File(item.path)
+            // 幽灵记录（文件早没了、媒体库还挂着）：直接清索引，不能提示“文件不存在”卡住
+            if (!src.exists()) {
+                purgeIndex(ctx, item.path)
+                ok++
+                Prefs.removeFav(item.path)
+                return@forEach
+            }
+            val r = TrashStore.moveToTrash(ctx, src)
             if (r == null) {
                 ok++
                 Prefs.removeFav(item.path)
+                purgeIndex(ctx, item.path)
             } else if (err == null) {
                 err = r
             }
@@ -148,11 +157,20 @@ object FileOps {
         return ok
     }
 
-    fun deletePermanent(items: List<FileItem>): Int {
+    /** 从系统媒体库删掉这条记录（按绝对路径匹配，只删这一条，不扫全库） */
+    fun purgeIndex(ctx: Context, path: String) {
+        try {
+            val uri = android.provider.MediaStore.Files.getContentUri("external")
+            val where = android.provider.MediaStore.MediaColumns.DATA + "=?"
+            ctx.contentResolver.delete(uri, where, arrayOf(path))
+        } catch (_: Throwable) {}
+    }
+
+    fun deletePermanent(items: List<FileItem>, ctx: Context? = null): Int {
         var ok = 0
         items.forEach { item ->
             val f = File(item.path)
-            if (!f.exists()) return@forEach
+            if (!f.exists()) { ctx?.let { purgeIndex(it, item.path) }; return@forEach }
             if (deleteRecursive(f)) {
                 ok++
                 Prefs.removeFav(item.path)

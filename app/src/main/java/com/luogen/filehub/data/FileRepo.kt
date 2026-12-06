@@ -111,8 +111,10 @@ class FileRepo(private val ctx: Context) {
     }
 
     fun images(): List<FileItem> = mergeLgx(withExtless(query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI), Cat.IMAGE), Cat.IMAGE)
-    fun videos(): List<FileItem> = mergeLgx(withExtless(query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI), Cat.VIDEO), Cat.VIDEO)
-    fun audios(): List<FileItem> = mergeLgx(withExtless(query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI), Cat.AUDIO), Cat.AUDIO)
+    // 音频/视频条目数量有限，逐条核对磁盘真实存在：媒体库删完常留“幽灵记录”，
+    // 点开就报“文件不存在”，删也删不掉，还会过一会儿自己冒出来
+    fun videos(): List<FileItem> = existingOnly(mergeLgx(withExtless(query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI), Cat.VIDEO), Cat.VIDEO))
+    fun audios(): List<FileItem> = existingOnly(mergeLgx(withExtless(query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI), Cat.AUDIO), Cat.AUDIO))
 
     /**
      * 罗根容器（.lgxi/.lgxv/.lgxa/…）的 MIME 是我们自己注册的 vnd 类型，
