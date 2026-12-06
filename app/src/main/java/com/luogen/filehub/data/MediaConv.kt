@@ -86,49 +86,72 @@ object MediaConv {
         }
     }
 
-    /** 任意音频 → 标准 WAV（PCM 16bit） */
-    fun toWav(src: File, dest: File): String? {
+    /** 任意音频 → 标准 WAV（PCM 16bit），rate=0/ch=0 时沿用源参数 */
+    fun toWav(src: File, dest: File, rate: Int = 0, ch: Int = 0): String? {
         val tmp = File(dest.absolutePath + ".pcm")
+        val tmp2 = File(dest.absolutePath + ".pcm2")
         try {
             val r = decodeToPcm(src, tmp) ?: return "系统解码器不支持这个音频的编码，转不了 WAV"
-            val rate = r.first
-            val ch = r.second.coerceIn(1, 2)
-            val dataLen = tmp.length()
+            var use = tmp
+            var rateNow = r.first
+            var chNow = r.second
+            if ((rate in 8000..48000 && rate != r.first) || (ch in 1..2 && ch != r.second)) {
+                val targetRate = if (rate in 8000..48000) rate else r.first
+                val targetCh = if (ch in 1..2) ch else r.second
+                if (!resample(tmp, tmp2, r.first, r.second, targetRate, targetCh))
+                    return "重采样失败：这个音频参数不支持"
+                use = tmp2; rateNow = targetRate; chNow = targetCh
+            }
+            val compileRate = rateNow
+            val compileCh = chNow
+            val dataLen = use.length()
             FileOutputStream(dest).use { os ->
-                val byteRate = rate * ch * 2
+                val byteRate = compileRate * compileCh * 2
                 val hdr = ByteArray(44)
                 fun str(s: String) { System.arraycopy(s.toByteArray(), 0, hdr, 0, 4) }
                 str("RIFF")
                 le32(hdr, 4, (36 + dataLen).toInt())
                 str("WAVE"); str("fmt ")
                 le32(hdr, 16, 16); le16(hdr, 20, 1); le16(hdr, 22, ch)
-                le32(hdr, 24, rate); le32(hdr, 28, byteRate)
-                le16(hdr, 32, (ch * 2)); le16(hdr, 34, 16)
+                le32(hdr, 24, compileRate); le32(hdr, 28, byteRate)
+                le16(hdr, 32, (compileCh * 2)); le16(hdr, 34, 16)
                 str("data"); le32(hdr, 40, dataLen.toInt())
                 os.write(hdr)
-                tmp.inputStream().use { it.copyTo(os, 64 * 1024) }
+                use.inputStream().use { it.copyTo(os, 64 * 1024) }
             }
             return null
         } catch (_: Throwable) {
             return "转 WAV 失败：可能存储空间不足"
         } finally {
-            try { tmp.delete() } catch (_: Throwable) {}
+            try { tmp.delete(); tmp2.delete() } catch (_: Throwable) {}
         }
     }
 
-    /** 任意音频 → M4A（AAC-LC 重新编码） */
-    fun toM4a(src: File, dest: File): String? {
+    /** 任意音频 → M4A（AAC-LC 重新编码）；kbps=0/rate=0/ch=0 时用默认（源参数 + 128k） */
+    fun toM4a(src: File, dest: File, kbps: Int = 0, rate: Int = 0, ch: Int = 0): String? {
         val tmp = File(dest.absolutePath + ".pcm")
+        val tmp2 = File(dest.absolutePath + ".pcm2")
         var codec: MediaCodec? = null
         var muxer: MediaMuxer? = null
         try {
             val r = decodeToPcm(src, tmp) ?: return "系统解码器不支持这个音频的编码，转不了 M4A"
-            val rate = r.first.coerceIn(8000, 48000)
-            val ch = r.second.coerceIn(1, 2)
-            val pcm = tmp.readBytes()
-            val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, r.first, r.second)
+            var use = tmp
+            var rateNow = r.first
+            var chNow = r.second
+            if ((rate in 8000..48000 && rate != r.first) || (ch in 1..2 && ch != r.second)) {
+                val targetRate = if (rate in 8000..48000) rate else r.first
+                val targetCh = if (ch in 1..2) ch else r.second
+                if (!resample(tmp, tmp2, r.first, r.second, targetRate, targetCh))
+                    return "重采样失败：这个音频参数不支持"
+                use = tmp2; rateNow = targetRate; chNow = targetCh
+            }
+            val encRate = rateNow.coerceIn(8000, 48000)
+            val encCh = chNow.coerceIn(1, 2)
+            val bitrate = if (kbps in 32..320) kbps * 1000 else 128_000
+            val pcm = use.readBytes()
+            val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, encRate, encCh)
             fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            fmt.setInteger(MediaFormat.KEY_BIT_RATE, 128_000)
+            fmt.setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
             codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -153,7 +176,7 @@ object MediaConv {
                             val n = minOf(space, pcm.size - pcmPos)
                             buf.put(pcm, pcmPos, n)
                             codec.queueInputBuffer(inIdx, 0, n, pts, 0)
-                            pts += n * 1000L / (rate.toLong() * ch.toLong() * 2L)
+                            pts += n * 1000L / (encRate.toLong() * encCh.toLong() * 2L)
                             pcmPos += n
                         }
                     }
@@ -179,7 +202,123 @@ object MediaConv {
         } finally {
             try { codec?.stop(); codec?.release() } catch (_: Throwable) {}
             try { muxer?.stop(); muxer?.release() } catch (_: Throwable) {}
-            try { tmp.delete() } catch (_: Throwable) {}
+            try { tmp.delete(); tmp2.delete() } catch (_: Throwable) {}
+        }
+    }
+
+    /** 任意音频 → FLAC（用系统 FLAC 编码器；设备没有编码器时明确报错，不假装成功） */
+    fun toFlac(src: File, dest: File, rate: Int = 0, ch: Int = 0): String? {
+        val tmp = File(dest.absolutePath + ".pcm")
+        val tmp2 = File(dest.absolutePath + ".pcm2")
+        var codec: MediaCodec? = null
+        try {
+            val r = decodeToPcm(src, tmp) ?: return "系统解码器不支持这个音频的编码，转不了 FLAC"
+            var use = tmp
+            var rateNow = r.first
+            var chNow = r.second
+            if ((rate in 8000..48000 && rate != r.first) || (ch in 1..2 && ch != r.second)) {
+                val targetRate = if (rate in 8000..48000) rate else r.first
+                val targetCh = if (ch in 1..2) ch else r.second
+                if (!resample(tmp, tmp2, r.first, r.second, targetRate, targetCh))
+                    return "重采样失败：这个音频参数不支持"
+                use = tmp2; rateNow = targetRate; chNow = targetCh
+            }
+            val fmt = try {
+                MediaFormat.createAudioFormat("audio/flac", rateNow, chNow)
+            } catch (_: Throwable) { return "这个设备没有 FLAC 编码器，转不了 FLAC" }
+            codec = try {
+                MediaCodec.createEncoderByType("audio/flac")
+            } catch (_: Throwable) { return "这个设备没有 FLAC 编码器，转不了 FLAC" }
+            codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            val pcm = use.readBytes()
+            java.io.FileOutputStream(dest).use { os ->
+                val info = MediaCodec.BufferInfo()
+                var pos = 0
+                var pts = 0L
+                var inputDone = false
+                var outputDone = false
+                while (!outputDone) {
+                    if (!inputDone) {
+                        val inIdx = codec.dequeueInputBuffer(10_000)
+                        if (inIdx >= 0) {
+                            val buf = codec.getInputBuffer(inIdx)!!
+                            val space = buf.remaining()
+                            if (pos >= pcm.size) {
+                                codec.queueInputBuffer(inIdx, 0, 0, pts, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                inputDone = true
+                            } else {
+                                val n = minOf(space, pcm.size - pos)
+                                buf.put(pcm, pos, n)
+                                codec.queueInputBuffer(inIdx, 0, n, pts, 0)
+                                pts += n * 1000L / (rateNow.toLong() * chNow.toLong() * 2L)
+                                pos += n
+                            }
+                        }
+                    }
+                    val outIdx = codec.dequeueOutputBuffer(info, 10_000)
+                    if (outIdx >= 0) {
+                        val buf = codec.getOutputBuffer(outIdx)!!
+                        if (info.size > 0) {
+                            buf.position(info.offset); buf.limit(info.offset + info.size)
+                            val data = ByteArray(info.size)
+                            buf.get(data)
+                            os.write(data)
+                        }
+                        codec.releaseOutputBuffer(outIdx, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
+                    }
+                }
+            }
+            return null
+        } catch (_: Throwable) {
+            try { dest.delete() } catch (_: Throwable) {}
+            return "转 FLAC 失败：这个设备的 FLAC 编码器不接受该参数"
+        } finally {
+            try { codec?.stop(); codec?.release() } catch (_: Throwable) {}
+            try { tmp.delete(); tmp2.delete() } catch (_: Throwable) {}
+        }
+    }
+
+    /** PCM 重采样 + 声道转换（16bit 小端）；返回 false 表示参数不支持 */
+    private fun resample(src: File, dest: File, inRate: Int, inCh: Int, outRate: Int, outCh: Int): Boolean {
+        return try {
+            if (inRate <= 0 || inCh !in 1..2 || outRate <= 0 || outCh !in 1..2) return false
+            val bytes = src.readBytes()
+            val frames = bytes.size / (2 * inCh)
+            val outFrames = (frames.toLong() * outRate / inRate).toInt()
+            java.io.FileOutputStream(dest).use { os ->
+                val buf = ByteArray(outFrames * outCh * 2)
+                var w = 0
+                for (i in 0 until outFrames) {
+                    val pos = i.toDouble() * inRate / outRate
+                    val i0 = pos.toInt().coerceIn(0, frames - 1)
+                    val i1 = (i0 + 1).coerceIn(0, frames - 1)
+                    val frac = pos - i0
+                    fun sample(f: Int, c: Int): Double {
+                        val idx = (f * inCh + c) * 2
+                        return ((bytes[idx].toInt() and 0xFF) or (bytes[idx + 1].toInt() shl 8)).toDouble()
+                    }
+                    if (outCh == 1) {
+                        val a = if (inCh == 1) sample(i0, 0) else (sample(i0, 0) + sample(i0, 1)) / 2.0
+                        val b = if (inCh == 1) sample(i1, 0) else (sample(i1, 0) + sample(i1, 1)) / 2.0
+                        val v = (a + (b - a) * frac).toInt().coerceIn(-32768, 32767)
+                        buf[w++] = (v and 0xFF).toByte(); buf[w++] = ((v shr 8) and 0xFF).toByte()
+                    } else {
+                        val a0 = sample(i0, 0); val b0 = sample(i1, 0)
+                        val v0 = (a0 + (b0 - a0) * frac).toInt().coerceIn(-32768, 32767)
+                        buf[w++] = (v0 and 0xFF).toByte(); buf[w++] = ((v0 shr 8) and 0xFF).toByte()
+                        val a1 = if (inCh == 1) sample(i0, 0) else sample(i0, 1)
+                        val b1 = if (inCh == 1) sample(i1, 0) else sample(i1, 1)
+                        val v1 = (a1 + (b1 - a1) * frac).toInt().coerceIn(-32768, 32767)
+                        buf[w++] = (v1 and 0xFF).toByte(); buf[w++] = ((v1 shr 8) and 0xFF).toByte()
+                    }
+                }
+                os.write(buf, 0, w)
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
     }
 
