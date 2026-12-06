@@ -110,9 +110,24 @@ class FileRepo(private val ctx: Context) {
         }
     }
 
-    fun images(): List<FileItem> = withExtless(query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI), Cat.IMAGE)
-    fun videos(): List<FileItem> = withExtless(query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI), Cat.VIDEO)
-    fun audios(): List<FileItem> = withExtless(query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI), Cat.AUDIO)
+    fun images(): List<FileItem> = mergeLgx(withExtless(query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI), Cat.IMAGE), Cat.IMAGE)
+    fun videos(): List<FileItem> = mergeLgx(withExtless(query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI), Cat.VIDEO), Cat.VIDEO)
+    fun audios(): List<FileItem> = mergeLgx(withExtless(query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI), Cat.AUDIO), Cat.AUDIO)
+
+    /**
+     * 罗根容器（.lgxi/.lgxv/.lgxa/…）的 MIME 是我们自己注册的 vnd 类型，
+     * 系统的图片/视频/音频集合不会收录它们，这里按磁盘扫描补进来，
+     * 保证「转成罗根格式后仍然出现在对应分类里」。
+     */
+    private fun mergeLgx(base: List<FileItem>, cat: Cat): List<FileItem> {
+        val extra = try {
+            Lgx.scanContainers().filter { Lgx.catOfExt(extOf(it.name)) == cat }
+        } catch (_: Throwable) { emptyList() }
+        if (extra.isEmpty()) return base
+        val seen = HashSet<String>(base.size + extra.size)
+        base.forEach { seen.add(it.path) }
+        return (base + extra.filter { seen.add(it.path) }).sortedByDescending { it.modified }
+    }
 
     /** 按 MIME 前缀取全机文件（选择页分类用），走索引，非常快 */
     fun byMimePrefix(prefix: String, limit: Int = 4000): List<FileItem> = query(
@@ -198,7 +213,7 @@ class FileRepo(private val ctx: Context) {
                 selectionArgs = arrayOf("text/%", "application/pdf", "application/json", "application/xml", "application/rtf", "application/msword")
             )
         } catch (_: Throwable) { emptyList() }
-        val media = (if (fast.isNotEmpty()) fast else allMediaFiles()).filter(docFilter)
+        val media = mergeLgx((if (fast.isNotEmpty()) fast else allMediaFiles()).filter(docFilter), Cat.DOC)
         val local = try { LocalScan.docs() } catch (_: Throwable) { emptyList() }
         val localByPath = local.associateBy { it.path }
         val seen = HashSet<String>(media.size + local.size)
@@ -235,7 +250,7 @@ class FileRepo(private val ctx: Context) {
                     modified = if (cur.modified <= 0L) d.modified else cur.modified
                 )
         }
-        return withExtless(existingOnly(byPath.values.toList()), Cat.ARCHIVE)
+        return mergeLgx(withExtless(existingOnly(byPath.values.toList()), Cat.ARCHIVE), Cat.ARCHIVE)
     }
 
     /** 只查 .apk，避免每次刷新都把一万多条媒体记录全扫一遍；同时剔除已被删掉的文件 */

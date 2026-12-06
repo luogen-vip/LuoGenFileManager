@@ -61,9 +61,27 @@ fun ConvertDialog(
         }
         when (cat) {
             Cat.IMAGE -> add(Target("罗根图片 · .lgxi", "无损封装：原字节装进 LGX1 容器，不改画质", "lgxi", "LGX"))
-            Cat.VIDEO -> add(Target("罗根视频 · .lgxv", "无损封装：原字节装进 LGX1 容器，不改画质", "lgxv", "LGX"))
-            Cat.AUDIO -> add(Target("罗根音频 · .lgxa", "无损封装：原音频字节不变，带 sha256 校验", "lgxa", "LGX"))
-            Cat.ARCHIVE -> add(Target("罗根压缩包 · .lgxz", "无损封装：整包原样装进容器", "lgxz", "LGX"))
+            Cat.VIDEO -> {
+                add(Target("罗根视频 · .lgxv", "无损封装：原字节装进 LGX1 容器，不改画质", "lgxv", "LGX"))
+                if (!isLgx && f.name.substringAfterLast('.', "").lowercase() != "mp4")
+                    add(Target("MP4 · .mp4", "真转换（换封装）：只把视频/音频轨道搬进 MP4，不重编码，画质不变", "mp4", "REMUX"))
+                add(Target("3GP · .3gp", "真转换（换封装）：为老设备/小体积换容器，画质不变", "3gp", "REMUX3"))
+                add(Target("WebM · .webm", "真转换（换封装）：仅 VP8/VP9 编码可装，其它编码会提示", "webm", "REMUXW"))
+            }
+            Cat.AUDIO -> {
+                add(Target("罗根音频 · .lgxa", "无损封装：原音频字节不变，带 sha256 校验", "lgxa", "LGX"))
+                if (!isLgx) {
+                    add(Target("WAV · .wav", "真转码：解成 PCM 16bit 写标准 WAV，任何播放器都能放", "wav", "WAV"))
+                    add(Target("M4A · .m4a", "真转码：重新用 AAC 编码封装成 M4A，体积通常比 WAV 小很多", "m4a", "M4A"))
+                }
+            }
+            Cat.ARCHIVE -> {
+                add(Target("罗根压缩包 · .lgxz", "无损封装：整包原样装进容器", "lgxz", "LGX"))
+                if (!isLgx) {
+                    if (src.name.endsWith(".zip", true)) add(Target("TAR · .tar", "真转换：解包后按 TAR 重新打包，条目内容原样", "tar", "Z2T"))
+                    if (src.name.endsWith(".tar", true)) add(Target("ZIP · .zip", "真转换：解包后按 ZIP 重新打包，条目内容原样", "zip", "T2Z"))
+                }
+            }
             Cat.DOC -> {
                 add(Target("罗根文档 · .lgxd", "无损封装：原文原样装进容器", "lgxd", "LGX"))
                 add(Target("纯文本 · .txt", "真转码：按嗅探到的编码解码后写成 UTF-8 文本", "txt", "TXT"))
@@ -95,20 +113,31 @@ fun ConvertDialog(
         prog = Prog("正在处理", null, t.title)
         scope.launch {
             val result = withContext(Dispatchers.IO) {
-                when (t.mode) {
-                    "LGX" -> Lgx.pack(f, when (cat) {
+                val msg: String? = when (t.mode) {
+                    "LGX" -> if (Lgx.pack(f, when (cat) {
                         Cat.IMAGE -> "image"; Cat.VIDEO -> "video"; Cat.AUDIO -> "audio"
                         Cat.ARCHIVE -> "archive"; Cat.DOC -> "document"; else -> "other"
-                    }, dest)
-                    "IMG" -> Lgx.imageConvert(f, dest, t.ext)
-                    "TXT" -> Lgx.textConvert(f, dest, t.ext)
-                    "UNPACK" -> Lgx.extract(ctx, f, dir) != null
-                    else -> false
+                    }, dest)) null else "打包失败：可能存储空间不足"
+                    "IMG" -> if (Lgx.imageConvert(f, dest, t.ext)) null else "系统图片编码器不支持重编码成 ${t.ext.uppercase()}"
+                    "TXT" -> if (Lgx.textConvert(f, dest, t.ext)) null else "这个文件不是可解码的文本，转不了"
+                    "UNPACK" -> if (Lgx.extract(ctx, f, dir) != null) null else "解包失败：容器损坏或存储空间不足"
+                    "WAV" -> com.luogen.filehub.data.MediaConv.toWav(f, dest)
+                    "M4A" -> com.luogen.filehub.data.MediaConv.toM4a(f, dest)
+                    "REMUX" -> com.luogen.filehub.data.MediaConv.remux(f, dest, false)
+                    "REMUX3" -> com.luogen.filehub.data.MediaConv.remux(f, dest, true)
+                    "REMUXW" -> {
+                        if (!src.name.endsWith(".webm", true)) "WebM 需要源视频是 VP8/VP9 编码，这个文件不是"
+                        else com.luogen.filehub.data.MediaConv.remuxWebm(f, dest)
+                    }
+                    "Z2T" -> com.luogen.filehub.data.MediaConv.zipToTar(f, dest)
+                    "T2Z" -> com.luogen.filehub.data.MediaConv.tarToZip(f, dest)
+                    else -> "未知的转换目标"
                 }
+                msg
             }
             prog = null
-            if (result && dest.exists() && dest.length() > 0) donePath = dest.absolutePath
-            else err = "转换失败：可能是格式不受系统解码器支持，或存储空间不足"
+            if (result == null && dest.exists() && dest.length() > 0) donePath = dest.absolutePath
+            else err = result ?: "转换失败：可能是存储空间不足"
         }
     }
 
