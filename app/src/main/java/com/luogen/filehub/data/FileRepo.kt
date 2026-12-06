@@ -125,10 +125,11 @@ class FileRepo(private val ctx: Context) {
         val extra = try {
             Lgx.scanContainers().filter { Lgx.catOfExt(extOf(it.name)) == cat }
         } catch (_: Throwable) { emptyList() }
-        if (extra.isEmpty()) return base
         val seen = HashSet<String>(base.size + extra.size)
         base.forEach { seen.add(it.path) }
-        return (base + extra.filter { seen.add(it.path) }).sortedByDescending { it.modified }
+        val merged = base + extra.filter { seen.add(it.path) }
+        // 顺序必须稳定：先按修改时间、再按名字，否则同一批文件每次刷新都可能换位置
+        return merged.sortedWith(compareByDescending<FileItem> { it.modified }.thenBy { it.name.lowercase() })
     }
 
     /** 按 MIME 前缀取全机文件（选择页分类用），走索引，非常快 */

@@ -374,13 +374,21 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     // 实时性：媒体库变化（改名/下载/删除）与安装/卸载应用都触发静默刷新
     DisposableEffect(cacheKey) {
         val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        // 媒体库回调经常一次来一串（我们刚写完文件也会触发）：合并成一次、并避开自己刚写文件的窗口，
+        // 否则列表会整页重排、从播放页返回时能看到“闪一下”
+        var pending: Runnable? = null
         val co = object : android.database.ContentObserver(handler) {
             override fun onChange(selfChange: Boolean) {
-                if (cat != Cat.APP) {
+                if (cat == Cat.APP) return
+                if (System.currentTimeMillis() < AppState.suppressMediaReloadUntil) return
+                pending?.let { handler.removeCallbacks(it) }
+                val r = Runnable {
                     AppState.markDataChanged()
                     AppState.countsDirty = true
                     force++
                 }
+                pending = r
+                handler.postDelayed(r, 900)
             }
         }
         try {
