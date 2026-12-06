@@ -691,7 +691,13 @@ private fun AudioInfoDialog(path: String, onDismiss: () -> Unit) {
                 out.add("原始文件" to innerName)
                 prov.optString("sha256").takeIf { it.isNotBlank() }?.let { out.add("SHA-256" to it) }
             }
-            out.add("格式" to if (prov != null) "$innerExt（容器内原始格式）" else innerExt)
+            val drm = if (prov == null) try { com.luogen.filehub.data.DrmAudio.probe(f.name, f) } catch (_: Throwable) { null } else null
+            out.add("格式" to when {
+                prov != null -> "$innerExt（容器内原始格式）"
+                drm != null && drm.locked -> drm.display
+                else -> innerExt
+            })
+            if (drm != null && drm.locked) out.add("说明" to drm.headline + " · " + drm.advice)
             out.add("大小" to f.length().toSizeText())
             out.add("位置" to (prov?.optString("srcPath")?.takeIf { it.isNotBlank() } ?: (f.parent ?: "")))
             val mmr = android.media.MediaMetadataRetriever()
