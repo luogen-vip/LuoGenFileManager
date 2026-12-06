@@ -1616,6 +1616,13 @@ private fun infoRows(item: FileItem): List<Pair<String, String>> {
     rows.add("大小" to if (folder) "文件夹（不统计总大小）" else item.size.toSizeText())
     if (item.modified > 0) rows.add("修改时间" to item.modified.toFullTime())
     if (!folder && item.ext.isNotEmpty()) rows.add("扩展名" to item.ext.uppercase())
+    if (!folder) {
+        val drm = try { com.luogen.filehub.data.DrmAudio.probe(item.name, File(item.path)) } catch (_: Throwable) { null }
+        if (drm != null && drm.locked) {
+            rows.add("格式（实测）" to drm.display)
+            rows.add("说明" to "后缀写着 ${item.ext.uppercase()}，但文件头不是标准 ${item.ext.uppercase()}：外面套了加密壳，只能 ${drm.vendor} 官方客户端解")
+        }
+    }
     rows.add(
         "文件类型" to when {
             folder -> "文件夹"

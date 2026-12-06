@@ -817,6 +817,13 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     }
     // 音频：默认直接进播放器（同目录的音频排成播放列表，波形画在播放页里）
     if (com.luogen.filehub.data.AudioView.supports(item.name)) {
+        // 版权加密壳（酷狗 KGG/KGM、网易云 NCM、QQ QMC、酷我 KWM、Apple M4P、Audible AAX…）：
+        // 先判断内容再判断名字，别把“碰巧叫 xxx.kgg.flac”的真 FLAC 误判成加密
+        val drm = try { com.luogen.filehub.data.DrmAudio.probe(item.name, file) } catch (_: Throwable) { null }
+        if (drm != null && drm.locked) {
+            nav.push(Screen.WebView(com.luogen.filehub.data.DrmAudio.page(ctx, file.absolutePath, drm)))
+            return
+        }
         if (com.luogen.filehub.data.AudioView.playable(item.name)) {
             val audios = siblings.filter {
                 com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == com.luogen.filehub.model.Cat.AUDIO
