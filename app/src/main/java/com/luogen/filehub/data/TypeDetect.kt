@@ -192,7 +192,7 @@ object TypeDetect {
         return when {
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
             e == "apk" || e == "xapk" || e == "apks" || mime == "application/vnd.android.package-archive" -> Cat.APP
-            e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || e in TypeDetectUltra.IMAGE_EXT || e in TypeDetectUltra3.U3_IMAGE || mime.startsWith("image/") -> Cat.IMAGE
+            e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || e in TypeDetectUltra.IMAGE_EXT || e in TypeDetectUltra3.U3_IMAGE || e in TypeDetectUltra4.U4_IMAGE || mime.startsWith("image/") -> Cat.IMAGE
             // .ts 既是 MPEG-TS 视频也是 TypeScript；只有明确视频 MIME 才当视频
             // CUE 是纯文本索引（FILE/TRACK/INDEX），不是音频；进文本预览才看得懂它指向哪个 bin/img
             e == "cue" -> Cat.DOC
@@ -201,12 +201,12 @@ object TypeDetect {
             // .sub 有两种：MicroDVD 文字字幕（纯文本）与 VobSub 图形字幕（二进制子通道）——都不能当压缩包
             e == "sub" -> Cat.DOC
             e == "ts" && isTsCode(mime) -> Cat.DOC
-            e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || e in TypeDetectWide.VIDEO_EXT || e in TypeDetectUltra.VIDEO_EXT || e in TypeDetectUltra3.U3_VIDEO || mime.startsWith("video/") -> Cat.VIDEO
-            e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || e in TypeDetectUltra.AUDIO_EXT || e in TypeDetectUltra3.U3_AUDIO || mime.startsWith("audio/") -> Cat.AUDIO
+            e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || e in TypeDetectWide.VIDEO_EXT || e in TypeDetectUltra.VIDEO_EXT || e in TypeDetectUltra3.U3_VIDEO || e in TypeDetectUltra4.U4_VIDEO || mime.startsWith("video/") -> Cat.VIDEO
+            e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || e in TypeDetectUltra.AUDIO_EXT || e in TypeDetectUltra3.U3_AUDIO || e in TypeDetectUltra4.U4_AUDIO || mime.startsWith("audio/") -> Cat.AUDIO
             e in ARCHIVE_EXT || e in TypeDetectExtra.ARCHIVE_EXT || e in TypeDetectWide.ARCHIVE_EXT || e in TypeDetectUltra.ARCHIVE_EXT || e in TypeDetectUltra3.U3_ARCHIVE || e.matches(Regex("(\\d{3}|r\\d{2}|z\\d{2})")) ||
                 mime.contains("zip") || mime.contains("compressed") || mime.contains("x-7z") -> Cat.ARCHIVE
             e in DOC_EXT || e in TypeDetectExtra.DOC_EXT || e in TypeDetectWide.DOC_EXT || e in TypeDetectExtra.TEXT_EXT || e in TypeDetectWide.TEXT_EXT ||
-                e in CodeLangMore.EXT || e in FormatMore.DOC_EXT || e in TypeDetectUltra.DOC_EXT || e in TypeDetectUltra2.DOC_EXT || e in TypeDetectUltra3.U3_DOC ||
+                e in CodeLangMore.EXT || e in FormatMore.DOC_EXT || e in TypeDetectUltra.DOC_EXT || e in TypeDetectUltra2.DOC_EXT || e in TypeDetectUltra3.U3_DOC || e in TypeDetectUltra4.U4_DOC ||
                 e in TypeDetectUltra3.LANG_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
                 mime.contains("word") || mime.contains("sheet") || mime.contains("presentation") ||
                 mime.contains("officedocument") -> Cat.DOC
@@ -229,6 +229,14 @@ object TypeDetect {
         if (byName != Cat.FILE) return byName
         val magic = try { detectByMagic(f) } catch (_: Throwable) { null } ?: return Cat.FILE
         if (magic == "txt") return Cat.DOC
+        // 更深的识别层：包里装了什么 / 复合文档里有哪些流
+        try {
+            if (magic == "ole2") DeepId.oleKind(f)?.let { return catOf("x.$it", mime) }
+            if (magic == "zip") {
+                val k = DeepId.zipKind(f)
+                if (k != null && k != "zip") return catOf("x.$k", mime)
+            }
+        } catch (_: Throwable) {}
         return catOf("x." + magic, mime)
     }
 
@@ -371,7 +379,8 @@ object TypeDetect {
                 }
             }
             if (mimeLine().contains("epub")) return "epub"
-            return "zip"
+            // 更细的包内指纹：jar/war/xpi/ipa/kra/ora/3mf/vsdx/iWork/sketch
+            return try { DeepId.zipKind(f) ?: "zip" } catch (_: Throwable) { "zip" }
         } catch (_: Throwable) {
             return base
         } finally {
@@ -1307,12 +1316,15 @@ object TypeDetect {
         all.addAll(TypeDetectUltra2.DOC_EXT); all.addAll(TypeDetectUltra2.MISC_EXT)
         all.addAll(ExtMime.mimeKeys())
         all.addAll(TypeDetectUltra3.allKeys())
+        all.addAll(TypeDetectUltra4.allKeys())
         return all.size
     }
 
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
         splitVolumeLabel(name)?.let { return it }
+        // .bak/.backup/.orig 这类备份副本：剥掉壳按原文件判断，标签注明是备份
+        DeepId.backupLabel(name)?.let { return it }
         if (e == "cue" && file != null) {
             val txt = runCatching { file.readText(Charsets.ISO_8859_1).take(2048) }.getOrDefault("")
             val data = Regex("FILE\\s+\"([^\"]+)\"").find(txt)?.groupValues?.get(1)
@@ -1352,6 +1364,7 @@ object TypeDetect {
         EXT_LABEL[e]?.let { return it }
         SYSTEM_EXT[e]?.let { return it }
         TypeDetectUltra.label(e)?.let { return it }
+        TypeDetectUltra4.label(e)?.let { return it }
         TypeDetectUltra3.label(e)?.let { return it }
         TypeDetectUltra2.label(e)?.let { return it }
         ExtMime.label(e)?.let { return it }
@@ -1371,6 +1384,8 @@ object TypeDetect {
         ExtNames.labelOf(e)?.let { return it }
         // 游戏光盘 / 主机固件 / 掌机包 / 音游音频这类后缀，单独一本字典
         GameFormats.labelOf(e)?.let { return it }
+        // 谁都不认识的后缀/无后缀：最后按“包里装了什么”给真实身份
+        DeepId.label(e, file)?.let { return it }
         val known = when {
             e == "apk" || e == "xapk" -> "APK 安装包"
             e == "apks" -> "APKS 安装包"
