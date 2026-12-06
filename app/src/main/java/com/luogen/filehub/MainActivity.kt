@@ -910,6 +910,14 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             return
         }
     }
+    // 抓包 / FITS / DICOM / 种子 / GGUF：真解析内容，不再只给一句“不支持预览”
+    if (com.luogen.filehub.data.DeepView.supports(item.name)) {
+        val page = try { com.luogen.filehub.data.DeepView.page(ctx, file) } catch (_: Throwable) { null }
+        if (page != null) {
+            nav.push(Screen.WebView(page.absolutePath))
+            return
+        }
+    }
     val cat = com.luogen.filehub.data.TypeDetect.catOfFile(file, item.mime)
     when (cat) {
         com.luogen.filehub.model.Cat.IMAGE -> {
@@ -1009,7 +1017,8 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             // 代码文件：语法高亮预览（Kotlin / Java / Python / JS / TS / C / C++ / Go / Rust …）
             // 还有一大批“其实都是文本”的格式（toml/ini/sql/proto/gitignore/log/dockerfile…）
             if ((com.luogen.filehub.data.TextExtra.isCodeText(item.name) ||
-                    com.luogen.filehub.data.CodeLangMore.isSourceName(item.name)) &&
+                    com.luogen.filehub.data.CodeLangMore.isSourceName(item.name) ||
+                    com.luogen.filehub.data.TypeDetectUltra3.LANG_EXT.contains(ext)) &&
                 file.length() <= 4L * 1024 * 1024
             ) {
                 nav.push(Screen.CodeView(item.path))

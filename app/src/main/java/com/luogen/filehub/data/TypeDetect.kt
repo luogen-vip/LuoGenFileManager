@@ -192,7 +192,7 @@ object TypeDetect {
         return when {
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
             e == "apk" || e == "xapk" || e == "apks" || mime == "application/vnd.android.package-archive" -> Cat.APP
-            e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || e in TypeDetectUltra.IMAGE_EXT || mime.startsWith("image/") -> Cat.IMAGE
+            e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || e in TypeDetectUltra.IMAGE_EXT || e in TypeDetectUltra3.U3_IMAGE || mime.startsWith("image/") -> Cat.IMAGE
             // .ts 既是 MPEG-TS 视频也是 TypeScript；只有明确视频 MIME 才当视频
             // CUE 是纯文本索引（FILE/TRACK/INDEX），不是音频；进文本预览才看得懂它指向哪个 bin/img
             e == "cue" -> Cat.DOC
@@ -201,12 +201,13 @@ object TypeDetect {
             // .sub 有两种：MicroDVD 文字字幕（纯文本）与 VobSub 图形字幕（二进制子通道）——都不能当压缩包
             e == "sub" -> Cat.DOC
             e == "ts" && isTsCode(mime) -> Cat.DOC
-            e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || e in TypeDetectWide.VIDEO_EXT || e in TypeDetectUltra.VIDEO_EXT || mime.startsWith("video/") -> Cat.VIDEO
-            e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || e in TypeDetectUltra.AUDIO_EXT || mime.startsWith("audio/") -> Cat.AUDIO
-            e in ARCHIVE_EXT || e in TypeDetectExtra.ARCHIVE_EXT || e in TypeDetectWide.ARCHIVE_EXT || e in TypeDetectUltra.ARCHIVE_EXT || e.matches(Regex("(\\d{3}|r\\d{2}|z\\d{2})")) ||
+            e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || e in TypeDetectWide.VIDEO_EXT || e in TypeDetectUltra.VIDEO_EXT || e in TypeDetectUltra3.U3_VIDEO || mime.startsWith("video/") -> Cat.VIDEO
+            e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || e in TypeDetectUltra.AUDIO_EXT || e in TypeDetectUltra3.U3_AUDIO || mime.startsWith("audio/") -> Cat.AUDIO
+            e in ARCHIVE_EXT || e in TypeDetectExtra.ARCHIVE_EXT || e in TypeDetectWide.ARCHIVE_EXT || e in TypeDetectUltra.ARCHIVE_EXT || e in TypeDetectUltra3.U3_ARCHIVE || e.matches(Regex("(\\d{3}|r\\d{2}|z\\d{2})")) ||
                 mime.contains("zip") || mime.contains("compressed") || mime.contains("x-7z") -> Cat.ARCHIVE
             e in DOC_EXT || e in TypeDetectExtra.DOC_EXT || e in TypeDetectWide.DOC_EXT || e in TypeDetectExtra.TEXT_EXT || e in TypeDetectWide.TEXT_EXT ||
-                e in CodeLangMore.EXT || e in FormatMore.DOC_EXT || e in TypeDetectUltra.DOC_EXT || e in TypeDetectUltra2.DOC_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
+                e in CodeLangMore.EXT || e in FormatMore.DOC_EXT || e in TypeDetectUltra.DOC_EXT || e in TypeDetectUltra2.DOC_EXT || e in TypeDetectUltra3.U3_DOC ||
+                e in TypeDetectUltra3.LANG_EXT || mime.startsWith("text/") || mime.contains("pdf") ||
                 mime.contains("word") || mime.contains("sheet") || mime.contains("presentation") ||
                 mime.contains("officedocument") -> Cat.DOC
             else -> ExtMime.mimeOf(e)?.let { ExtMime.catOfMime(it) } ?: Cat.FILE
@@ -1305,6 +1306,7 @@ object TypeDetect {
         all.addAll(TypeDetectUltra.MISC_EXT)
         all.addAll(TypeDetectUltra2.DOC_EXT); all.addAll(TypeDetectUltra2.MISC_EXT)
         all.addAll(ExtMime.mimeKeys())
+        all.addAll(TypeDetectUltra3.allKeys())
         return all.size
     }
 
@@ -1350,6 +1352,7 @@ object TypeDetect {
         EXT_LABEL[e]?.let { return it }
         SYSTEM_EXT[e]?.let { return it }
         TypeDetectUltra.label(e)?.let { return it }
+        TypeDetectUltra3.label(e)?.let { return it }
         TypeDetectUltra2.label(e)?.let { return it }
         ExtMime.label(e)?.let { return it }
         moreLabel(e)?.let { return it }
