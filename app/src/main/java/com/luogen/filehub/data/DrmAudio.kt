@@ -242,7 +242,13 @@ h1{font-size:20px;margin:0 0 4px}
         html.append("<div class=\"advice\">${esc(v.advice)}</div>")
         html.append("<div class=\"foot\">罗根只做识别，不去破解版权加密。识别依据：文件头 + 后缀，不只看名字。</div>")
         html.append("</div></body></html>")
-        return html.toString()
+        // WebView 页面参数要的是「文件路径」：先落到缓存里，再把这个路径交出去
+        return try {
+            val dir = File(ctx.cacheDir, "drmview").apply { mkdirs() }
+            val out = File(dir, "drm_" + Integer.toHexString(path.hashCode()) + "_" + f.length() + ".html")
+            out.writeText(html.toString(), Charsets.UTF_8)
+            out.absolutePath
+        } catch (_: Throwable) { "" }
     }
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
