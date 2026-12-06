@@ -45,6 +45,10 @@ private val homeCats = listOf(
 
 @Composable
 fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
+    if (AppState.downloadsOpenRequested) {
+        AppState.downloadsOpenRequested = false
+        DownloadPanelDialog { }
+    }
     // 先用上次缓存，秒出数字；随后后台刷新
     var counts by remember {
         mutableStateOf(AppState.counts ?: Prefs.countsCache().ifEmpty { null })
@@ -295,7 +299,7 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
 
         Spacer(Modifier.height(12.dp))
         Text(
-            "v2.16.38 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
+            "v2.16.39 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
             color = TextDim,
             fontSize = 11.sp
         )

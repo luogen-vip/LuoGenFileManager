@@ -222,6 +222,25 @@
                 <data android:scheme="https" />
             </intent-filter>
 
+            <!-- 带类型的链接（豆包/浏览器「用其他应用打开」下载直链时通常带 mime）：
+                 没有这几条，系统只会列出下载器，浏览器和我们都看不到 -->
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter android:label="@string/app_name">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
+
             <!-- 也接“分享到罗根文件管家”：分享面板里选我们，同样直接打开文件 -->
             <intent-filter android:label="@string/app_name">
                 <action android:name="android.intent.action.SEND" />

@@ -13,8 +13,7 @@ object DownloadMirror {
     val PRESETS = listOf(
         "https://ghfast.top/",
         "https://gh-proxy.com/",
-        "https://ghproxy.net/",
-        "https://gh.h233.eu.org/"
+        "https://ghproxy.net/"
     )
 
     fun custom(): List<String> =
