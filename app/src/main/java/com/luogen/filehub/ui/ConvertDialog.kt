@@ -154,7 +154,14 @@ fun ConvertDialog(
                 msg
             }
             prog = null
-            if (result == null && dest.exists() && dest.length() > 0) donePath = dest.absolutePath
+            if (result == null && dest.exists() && dest.length() > 0) {
+                donePath = dest.absolutePath
+                // 让系统立刻收录：否则新文件在媒体库里“忽上忽下”，列表排序也跟着抖
+                try {
+                    AppState.suppressMediaReloadUntil = System.currentTimeMillis() + 2500
+                    android.media.MediaScannerConnection.scanFile(ctx, arrayOf(dest.absolutePath), null, null)
+                } catch (_: Throwable) {}
+            }
             else err = result ?: "转换失败：可能是存储空间不足"
         }
     }
