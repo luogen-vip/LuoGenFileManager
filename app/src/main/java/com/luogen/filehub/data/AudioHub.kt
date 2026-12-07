@@ -356,15 +356,28 @@ object AudioHub {
         val gen = ++playGen
         toastMain("正在准备播放…")
         scope.launch {
+            // 传进来的只有一首时（常见于一个文件夹里只放了一个 lgxa），
+            // 在这里从同目录补齐队列：这个查询会扫媒体库和容器，必须在后台做
+            var base = rawList
+            if (base.size < 2) {
+                try {
+                    val dir = File(base.first()).parentFile?.absolutePath
+                    val all = FileRepo(app).audios()
+                        .filter { it.path.isNotEmpty() && File(it.path).parentFile?.absolutePath == dir }
+                        .map { it.path }
+                    if (all.size > base.size) base = all
+                } catch (_: Throwable) {}
+            }
+            val startIdx = base.indexOfFirst { it == rawList.getOrNull(i) }.let { if (it >= 0) it else 0 }
             // 罗根音频容器不能直接喂给播放器：先解成真实音频文件，队列里也记真实路径
-            val resolved = resolvePaths(rawList, app)
+            val resolved = resolvePaths(base, app)
         // 队列里保留加密音频（列表长度、顺序都不变），只在真的轮到它时跳过并报出是哪一首
         val list = resolved.filter { File(it).isFile }
         if (list.isEmpty()) {
             toastMain("这些音频都打不开")
             return@launch
         }
-        val target = resolved.getOrNull(i.coerceIn(0, resolved.lastIndex))
+        val target = resolved.getOrNull(startIdx.coerceIn(0, resolved.lastIndex))
         var idx = list.indexOfFirst { it == target }.let { if (it >= 0) it else 0 }
         var skippedName: String? = null
         var skippedPath = ""
