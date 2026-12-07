@@ -26,6 +26,11 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.luogen.filehub.ui.MainActivity
 import com.luogen.filehub.R
 import org.json.JSONArray
@@ -60,6 +65,7 @@ object AudioHub {
         private set
     var repeatMode by mutableStateOf(0)
         private set
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var startedService = false
     private var restored = false
     /** 小组件状态签名 + 心跳：切歌/换封面后，桌面卡片立刻跟着变 */
@@ -338,27 +344,49 @@ object AudioHub {
         return p
     }
 
+    private var playGen = 0
+
+    /**
+     * 播放：解包、探测加密、读文件都存在 IO 线程里做，界面线程只负责最后换队列。
+     * 以前这些事全在主线程，队列里多几个 .lgxa 就会“点了没反应 / 返回卡死”。
+     */
     fun play(rawList: List<String>, i: Int, ctx: Context) {
         if (rawList.isEmpty()) return
-        // 罗根音频容器不能直接喂给播放器：先解成真实音频文件，队列里也记真实路径
-        val resolved = resolvePaths(rawList, ctx)
+        val app = ctx.applicationContext
+        val gen = ++playGen
+        scope.launch {
+            // 罗根音频容器不能直接喂给播放器：先解成真实音频文件，队列里也记真实路径
+            val resolved = resolvePaths(rawList, app)
         // 队列里保留加密音频（列表长度、顺序都不变），只在真的轮到它时跳过并报出是哪一首
         val list = resolved.filter { File(it).isFile }
         if (list.isEmpty()) {
             toastMain("这些音频都打不开")
-            return
+            return@launch
         }
         val target = resolved.getOrNull(i.coerceIn(0, resolved.lastIndex))
-        val p = ensure(ctx)
         var idx = list.indexOfFirst { it == target }.let { if (it >= 0) it else 0 }
+        var skippedName: String? = null
+        var skippedPath = ""
         // 点的正好是加密文件：跳过它、从下一首能播的开始，并明确说是哪一首
-        if (locked(list[idx])) {
+        if (idx in list.indices && locked(list[idx])) {
             val next = nextPlayable(list, idx)
             if (next >= 0 && next != idx) {
-                toastMain("《${titleOf(list[idx])}》是加密音频，已跳过")
+                skippedName = titleOf(list[idx])
+                skippedPath = list[idx]
                 idx = next
             }
         }
+        withContext(kotlinx.coroutines.Dispatchers.Main) {
+            if (gen != playGen) return@withContext
+            skippedName?.let { skipToast(skippedPath, "《$it》是加密音频，已跳过") }
+            startPlayNow(list, idx, ctx)
+        }
+        }
+    }
+
+    /** 队列已经准备好，在主线程换播放器队列（真正轻的一步） */
+    private fun startPlayNow(list: List<String>, idx: Int, ctx: Context) {
+        val p = ensure(ctx)
         val sameList = playlist == list
         if (sameList && p.mediaItemCount == list.size) {
             if (p.currentMediaItemIndex == idx) {

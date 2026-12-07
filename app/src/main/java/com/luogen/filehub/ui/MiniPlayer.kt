@@ -17,6 +17,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,8 +69,13 @@ fun MiniPlayerBar(nav: NavStack) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         val ctx = LocalContext.current
-        val cover = remember(path, AudioHub.coverTick) {
-            AudioHub.coverBitmap(ctx, path, 200)
+        // 封面在 IO 线程解码：以前在主线程解大图/解包 lgx，切歌时整个界面会卡住
+        var cover by remember(path, AudioHub.coverTick) { mutableStateOf<android.graphics.Bitmap?>(null) }
+        LaunchedEffect(path, AudioHub.coverTick) {
+            cover = null
+            cover = withContext(Dispatchers.IO) {
+                try { AudioHub.coverBitmap(ctx, path, 200) } catch (_: Throwable) { null }
+            }
         }
         Box(
             Modifier
@@ -77,8 +84,9 @@ fun MiniPlayerBar(nav: NavStack) {
                 .background(BrandBlue.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
-            if (cover != null) {
-                Image(cover.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            val cov = cover
+            if (cov != null) {
+                Image(cov.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
                 Icon(Icons.Filled.MusicNote, null, tint = BrandBlue, modifier = Modifier.size(22.dp))
             }
