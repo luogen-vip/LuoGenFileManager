@@ -247,10 +247,22 @@ object Prefs {
     }
 
     // ---------- 音频自定义封面 ----------
-    fun coverFor(path: String): String? = sp.getString("cover_" + path.hashCode(), null)
+    private fun coverKey(path: String): String {
+        // 用 64 位摘要，避免两个不同路径的 hashCode 撞在一起、互相顶掉封面
+        val strong = try {
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(path.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+        } catch (_: Throwable) { null }
+        return "cover2_" + (strong ?: path.hashCode().toString())
+    }
+
+    fun coverFor(path: String): String? =
+        sp.getString(coverKey(path), null) ?: sp.getString("cover_" + path.hashCode(), null)
+
     fun setCover(path: String, coverPath: String?) {
-        if (coverPath == null) commit { remove("cover_" + path.hashCode()) }
-        else commit { putString("cover_" + path.hashCode(), coverPath) }
+        // 同时清掉旧键，避免旧键（32 位 hashCode）继续把别的文件串进来
+        if (coverPath == null) commit { remove(coverKey(path)); remove("cover_" + path.hashCode()) }
+        else commit { putString(coverKey(path), coverPath); remove("cover_" + path.hashCode()) }
     }
 
     fun swirl(path: String): Boolean = sp.getBoolean("swirl_" + path.hashCode(), true)
