@@ -126,11 +126,36 @@ object AudioHub {
         f.length() > 0 && DrmAudio.probe(f.name, f)?.locked == true
     } catch (_: Throwable) { false }
 
+    /** 同一次跳过可能同时触发“切换”和“解码错误”，提示只报一次 */
+    private var lastSkipPath = ""
+    private var lastSkipAt = 0L
+
+    private fun skipToast(path: String, msg: String) {
+        val now = System.currentTimeMillis()
+        if (path == lastSkipPath && now - lastSkipAt < 3500) return
+        lastSkipPath = path
+        lastSkipAt = now
+        toastMain(msg)
+    }
+
     private fun toastMain(msg: String) {
         val c = appCtx ?: return
         android.os.Handler(android.os.Looper.getMainLooper()).post {
             try { android.widget.Toast.makeText(c, msg, android.widget.Toast.LENGTH_SHORT).show() } catch (_: Throwable) {}
         }
+    }
+
+    private fun titleOf(path: String): String = try { Lgx.displayName(File(path)) } catch (_: Throwable) { File(path).name }
+
+    /** 从 from 开始向后找第一首能播的（绕一圈；全都不能播返回 -1） */
+    private fun nextPlayable(list: List<String>, from: Int): Int {
+        val n = list.size
+        if (n == 0) return -1
+        for (step in 1..n) {
+            val i = (from + step) % n
+            if (!locked(list[i])) return i
+        }
+        return -1
     }
 
     /** 遇到播放错误（加密壳/文件损坏）后，手动上一首下一首也要能出声 */
@@ -227,7 +252,7 @@ object AudioHub {
                 // 播到加密壳/坏文件：别停在 0:00，自动跳到下一首能播的，体验不被打断
                 val cur = currentPath()
                 if (cur != null && locked(cur)) {
-                    toastMain("跳过加密音频（需官方客户端播放）")
+                    skipToast(cur, "《${titleOf(cur)}》是加密音频，已跳过")
                     try {
                         if (p.mediaItemCount > 1 && p.hasNextMediaItem()) {
                             p.seekToNextMediaItem()
@@ -239,6 +264,32 @@ object AudioHub {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // 顺序播/自动续播刚好落到加密文件：立刻跳过并发一条提示（只提示这一首是谁）
+                val nowPath = currentPath()
+                if (nowPath != null && locked(nowPath) && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+                    val name = titleOf(nowPath)
+                    val n = p.mediaItemCount
+                    var target = (p.currentMediaItemIndex + 1) % n.coerceAtLeast(1)
+                    var guard = 0
+                    var found = false
+                    while (guard++ < n) {
+                        if (!locked(playlist.getOrNull(target).orEmpty())) { found = true; break }
+                        target = (target + 1) % n
+                    }
+                    skipToast(nowPath, "《$name》是加密音频，已跳过")
+                    // 别在播放器回调里直接 seek，丢到主线程下一拍处理更稳
+                    val tt = target
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        if (found) {
+                            try {
+                                p.seekTo(tt, 0)
+                                revive(p)
+                                p.play()
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                    return
+                }
                 index = p.currentMediaItemIndex.coerceAtLeast(0)
                 duration = p.duration.coerceAtLeast(0)
                 position = 0
@@ -278,17 +329,23 @@ object AudioHub {
         if (rawList.isEmpty()) return
         // 罗根音频容器不能直接喂给播放器：先解成真实音频文件，队列里也记真实路径
         val resolved = resolvePaths(rawList, ctx)
-        // 加密壳（酷狗 KGG、网易云 NCM…）在队列里直接跳过：不然播到它就会停在 0:00，还卡住后面的歌
-        val skipped = resolved.count { locked(it) }
-        val list = resolved.filter { File(it).isFile && !locked(it) }
+        // 队列里保留加密音频（列表长度、顺序都不变），只在真的轮到它时跳过并报出是哪一首
+        val list = resolved.filter { File(it).isFile }
         if (list.isEmpty()) {
-            toastMain(if (skipped > 0) "这些音频都是加密格式，要用官方客户端才能播" else "这些音频都打不开")
+            toastMain("这些音频都打不开")
             return
         }
-        if (skipped > 0) toastMain("已跳过 $skipped 首加密音频（要用官方客户端播放）")
         val target = resolved.getOrNull(i.coerceIn(0, resolved.lastIndex))
         val p = ensure(ctx)
-        val idx = list.indexOfFirst { it == target }.let { if (it >= 0) it else 0 }
+        var idx = list.indexOfFirst { it == target }.let { if (it >= 0) it else 0 }
+        // 点的正好是加密文件：跳过它、从下一首能播的开始，并明确说是哪一首
+        if (locked(list[idx])) {
+            val next = nextPlayable(list, idx)
+            if (next >= 0 && next != idx) {
+                toastMain("《${titleOf(list[idx])}》是加密音频，已跳过")
+                idx = next
+            }
+        }
         val sameList = playlist == list
         if (sameList && p.mediaItemCount == list.size) {
             if (p.currentMediaItemIndex == idx) {
@@ -445,12 +502,15 @@ object AudioHub {
             }
         } else {
             var target = if (cur + 1 < count) cur + 1 else 0
-            // 跳过加密/坏文件，最多绕一圈
+            // 跳过加密/坏文件，最多绕一圈；跳过的每一首都说清楚是哪一首
             var guard = 0
+            var skippedName: String? = null
             while (guard++ < count && locked(playlist.getOrNull(target).orEmpty())) {
+                if (skippedName == null) skippedName = titleOf(playlist[target])
                 target = if (target + 1 < count) target + 1 else 0
                 if (target == cur) break
             }
+            if (skippedName != null) toastMain("《$skippedName》是加密音频，已跳过")
             p.seekTo(target, 0)
         }
         pausedAt = null
@@ -482,10 +542,13 @@ object AudioHub {
         } else {
             var target = if (cur - 1 >= 0) cur - 1 else count - 1
             var guard = 0
+            var skippedName: String? = null
             while (guard++ < count && locked(playlist.getOrNull(target).orEmpty())) {
+                if (skippedName == null) skippedName = titleOf(playlist[target])
                 target = if (target - 1 >= 0) target - 1 else count - 1
                 if (target == cur) break
             }
+            if (skippedName != null) toastMain("《$skippedName》是加密音频，已跳过")
             p.seekTo(target, 0)
         }
         pausedAt = null
