@@ -129,7 +129,13 @@ object Lgx {
     fun extract(ctx: Context, f: File, dir: File? = null): File? {
         val h = header(f) ?: return null
         val name = h.optString("name").ifBlank { "restored.bin" }
-        val outDir = dir ?: File(ctx.cacheDir, "lgx/" + (name.hashCode() + f.length())).apply { mkdirs() }
+        // 缓存目录必须按「容器自己的绝对路径」来分：
+        // 以前用「内部文件名 + 容器大小」当键，两个不同目录、同名同大小的容器会撞进同一个缓存目录，
+        // 结果点 A 播出来的是 B、给 A 设封面 B 也跟着变、返回列表还不高亮——全部由这个撞车引起
+        val outDir = dir ?: File(
+            ctx.cacheDir,
+            "lgx/" + (f.absolutePath + "#" + f.length()).hashCode().toUInt().toString(16) + "_" + f.length()
+        ).apply { mkdirs() }
         val out = File(outDir, name.replace('/', '_'))
         val expect = h.optLong("size")
         if (out.exists() && out.isFile && out.length() > 0 && (expect <= 0 || out.length() == expect)) {
