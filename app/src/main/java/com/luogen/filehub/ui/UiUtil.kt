@@ -236,6 +236,18 @@ object Thumbs {
         try { failed.remove(key) } catch (_: Throwable) {}
     }
 
+    /** 某个文件换内容了（比如重新上传封面）：把它所有尺寸/时间戳的缓存都清掉 */
+    fun forgetPath(path: String) {
+        try {
+            val snap = cache.snapshot()
+            for (k in snap.keys) if (k.contains("|$path|")) cache.remove(k)
+        } catch (_: Throwable) {}
+        try {
+            val it = failed.iterator()
+            while (it.hasNext()) if (it.next().contains("|$path|")) it.remove()
+        } catch (_: Throwable) {}
+    }
+
     /** 内存紧的时候把缩略图全丢掉，比被系统直接杀掉好 */
     fun dropAll() {
         try { cache.evictAll() } catch (_: Throwable) {}

@@ -171,6 +171,17 @@ object AudioHub {
 
     fun liveDuration(): Long = try { player?.duration?.coerceAtLeast(0L) ?: duration } catch (_: Throwable) { duration }
 
+    /** 封面/标记的稳定身份：罗根容器一律归到“容器本体”，普通文件就是自己 */
+    fun coverIdentity(path: String): String = try {
+        Lgx.containerOf(path)
+    } catch (_: Throwable) { path }
+
+    /** 封面文件名后缀：用 SHA-256 前 8 字节，避免 hashCode 撞车 */
+    fun coverFileTag(identity: String): String = try {
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(identity.toByteArray()).take(8).joinToString("") { "%02x".format(it) }
+    } catch (_: Throwable) { Integer.toHexString(identity.hashCode()) }
+
     fun notifyCoverChanged() {
         coverTick++
         AudioWidgets.invalidate()
@@ -189,10 +200,12 @@ object AudioHub {
             } catch (_: Throwable) { null }
         }
         readCustom(path)?.let { return it }
-        // 容器解包副本的路径会变（缓存重建）：自定义封面按容器本体再找一次
+        // 容器解包副本的路径会变（缓存重建）：按稳定身份、容器本体各再找一次
         try {
+            val identity = coverIdentity(path)
+            if (identity != path) readCustom(identity)?.let { return it }
             val container = Lgx.containerOf(path)
-            if (container != path) readCustom(container)?.let { return it }
+            if (container != path && container != identity) readCustom(container)?.let { return it }
         } catch (_: Throwable) {}
         val lf = File(path)
         var real = path
