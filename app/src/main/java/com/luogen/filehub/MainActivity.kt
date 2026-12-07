@@ -881,8 +881,18 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             return
         }
         if (com.luogen.filehub.data.AudioView.playable(item.name)) {
-            val audios = siblings.filter {
+            var audios = siblings.filter {
                 com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == com.luogen.filehub.model.Cat.AUDIO
+            }
+            // 兜底：传入的兄弟列表缺失/只剩一首时，从同目录的音频里补全，
+            // 避免“点加密音频前一首，播放列表只剩一首”这种观感
+            if (audios.size < 2) {
+                try {
+                    val dir = file.parentFile?.absolutePath
+                    val all = com.luogen.filehub.data.FileRepo(ctx).audios()
+                        .filter { it.path.isNotEmpty() && File(it.path).parentFile?.absolutePath == dir }
+                    if (all.size > audios.size) audios = all
+                } catch (_: Throwable) {}
             }
             val list = if (audios.any { it.path == item.path }) audios.map { it.path } else listOf(item.path)
             val idx = list.indexOf(item.path).coerceAtLeast(0)
