@@ -198,6 +198,7 @@ object Lgx {
             side.put("sha256", h.optString("sha256"))
             side.put("origSize", h.optLong("size"))
             File(out.parentFile, out.name + ".lgxsrc").writeText(side.toString(), Charsets.UTF_8)
+            invalidateIdentity()
         } catch (_: Throwable) {}
     }
 
@@ -485,8 +486,21 @@ object Lgx {
     }
 
     /** 这个路径“对外”的身份：解包副本要归到它所属的容器路径，列表高亮/封面都按它对齐 */
-    fun containerOf(path: String): String =
-        provenance(File(path))?.optString("srcPath")?.takeIf { it.isNotBlank() } ?: path
+    // 身份查询在列表里每一行都会调用：缓存住，避免每帧都去读 sidecar 文件（读盘最容易把界面拖卡）
+    private val identityCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun invalidateIdentity() { try { identityCache.clear() } catch (_: Throwable) {} }
+
+    fun containerOf(path: String): String {
+        if (path.isBlank()) return path
+        identityCache[path]?.let { return it }
+        val v = try {
+            provenance(File(path))?.optString("srcPath")?.takeIf { it.isNotBlank() } ?: path
+        } catch (_: Throwable) { path }
+        if (identityCache.size > 4096) identityCache.clear()
+        identityCache[path] = v
+        return v
+    }
 
     /** 预览副本在界面上该显示的名字：有来源凭证就用容器的名字，别把缓存里的 .jpg 当文件名 */
     fun displayName(f: File): String =

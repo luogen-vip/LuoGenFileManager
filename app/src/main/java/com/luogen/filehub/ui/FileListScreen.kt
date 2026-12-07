@@ -1307,9 +1307,7 @@ internal fun audioStateFor(path: String): Int {
     // 容器的解包副本与容器路径是同一首歌：按容器身份比较，否则返回列表后不会高亮
     val a = try { com.luogen.filehub.data.Lgx.containerOf(cur) } catch (_: Throwable) { cur }
     val b = try { com.luogen.filehub.data.Lgx.containerOf(path) } catch (_: Throwable) { path }
-    val same = try {
-        a == b || java.io.File(a).canonicalPath == java.io.File(b).canonicalPath
-    } catch (_: Throwable) { a == b }
+    val same = a == b
     if (!same) return 0
     return if (AudioHub.playing) 1 else 2
 }
