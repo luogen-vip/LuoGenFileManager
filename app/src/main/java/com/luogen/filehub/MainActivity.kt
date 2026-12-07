@@ -886,16 +886,8 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             var audios = siblings.filter {
                 com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == com.luogen.filehub.model.Cat.AUDIO
             }
-            // 兜底：传入的兄弟列表缺失/只剩一首时，从同目录的音频里补全，
-            // 避免“点加密音频前一首，播放列表只剩一首”这种观感
-            if (audios.size < 2) {
-                try {
-                    val dir = file.parentFile?.absolutePath
-                    val all = com.luogen.filehub.data.FileRepo(ctx).audios()
-                        .filter { it.path.isNotEmpty() && File(it.path).parentFile?.absolutePath == dir }
-                    if (all.size > audios.size) audios = all
-                } catch (_: Throwable) {}
-            }
+            // 注意：同目录补全必须放到播放线程里做（FileRepo 会扫媒体库+遍历罗根容器），
+            // 以前在这里同步扫一遍，单独放在一个文件夹里的 lgxa 一点就整页卡住
             val list = if (audios.any { it.path == item.path }) audios.map { it.path } else listOf(item.path)
             val idx = list.indexOf(item.path).coerceAtLeast(0)
             nav.push(Screen.AudioView(list, idx))
