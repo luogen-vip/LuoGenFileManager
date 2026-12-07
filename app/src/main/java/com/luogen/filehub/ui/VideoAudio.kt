@@ -448,14 +448,18 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
                 dir.mkdirs()
                 // 文件名跟“容器本体”走：解包缓存路径会变，按缓存路径存会下次就找不到
                 val containerForCover = com.luogen.filehub.data.Lgx.containerOf(currentPath)
-                val target = File(dir, "cover_" + Integer.toHexString(containerForCover.hashCode()) + ".img")
+                val identity = AudioHub.coverIdentity(currentPath)
+                val target = File(dir, "cover_" + AudioHub.coverFileTag(identity) + ".img")
                 ctx.contentResolver.openInputStream(uri)?.use { ins ->
                     target.outputStream().use { fos -> ins.copyTo(fos) }
                 }
+                // 三个身份都写：当前（可能是解包副本）、稳定身份、容器本体。任何一个路径进来都能找到这张封面
                 Prefs.setCover(currentPath, target.absolutePath)
-                // 同时给容器本体记一份：列表/搜索里拿到的是 .lgxa 路径，不记就永远显示默认封面
+                Prefs.setCover(identity, target.absolutePath)
                 val container = com.luogen.filehub.data.Lgx.provenance(File(currentPath))?.optString("srcPath").orEmpty()
                 if (container.isNotBlank()) Prefs.setCover(container, target.absolutePath)
+                com.luogen.filehub.ui.Thumbs.forgetPath(currentPath)
+                com.luogen.filehub.ui.Thumbs.forgetPath(identity)
                 scope.launch { cover = Thumbs.load(ctx, target.absolutePath, false, 400) }
                 hub.notifyCoverChanged()
                 toast = "封面已更新（首页和通知栏同步生效）"
@@ -465,8 +469,8 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
         }
     }
 
-    LaunchedEffect(index) {
-        // 切歌瞬间先清掉上一首的封面，别让旧封面残留几秒
+    LaunchedEffect(currentPath, hub.coverTick) {
+        // 切歌/换封面瞬间先清掉上一首的封面，别让旧封面残留几秒
         cover = null
         swirl = Prefs.swirl(currentPath)
         cover = withContext(Dispatchers.IO) {
