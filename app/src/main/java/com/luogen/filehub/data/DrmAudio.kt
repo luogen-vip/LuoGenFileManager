@@ -94,7 +94,11 @@ object DrmAudio {
             val brand = ascii(head, 8, 4)
             if (brand == "M4P " || brand == "M4P\u0000" || brand.startsWith("M4P")) return m4p(f)
         }
-        // 2) 内容像不像“它自称的格式”
+        // 2) 内容本身就是标准音频（哪怕后缀被改过，比如 WAV 改名成 .mp3）：
+        //    没有加密壳就应当直接播，不能因为“后缀对不上”拦下来
+        val realKind = contentAudioKind(head)
+        if (realKind != null) return null
+        // 3) 内容像不像“它自称的格式”
         val looksReal = when (ext) {
             "flac" -> ascii(head, 0, 4) == "fLaC"
             "mp3" -> startsWith(head, "ID3") || (head.size > 2 && (head[0].toInt() and 0xFF) == 0xFF && (head[1].toInt() and 0xE0) == 0xE0)
@@ -121,11 +125,8 @@ object DrmAudio {
             "m4p" -> m4p(f)
             "aax", "aa" -> audible(f)
             "dm", "dcf" -> generic(f, "未知 DRM 加密音频", token!!.uppercase(), "可能来自某个音乐/阅读平台的加密下载")
-            else -> generic(
-                f, "未知加密容器",
-                ext.uppercase().ifEmpty { "未知" },
-                "文件头不符合它自称的音频格式，也没有认出是哪家平台的壳：可能是加密容器，也可能是文件损坏/下载不完整"
-            )
+            // 认不出厂商、内容也不是标准音频：不拦，交给播放器试；真放不了会按“坏文件”跳过并提示
+            else -> null
         }
     }
 
@@ -252,6 +253,33 @@ h1{font-size:20px;margin:0 0 4px}
     }
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    /** 按文件头判断“这确实是一段音频”，与后缀无关 */
+    fun contentAudioKind(head: ByteArray): String? {
+        if (head.size < 4) return null
+        return when {
+            ascii(head, 0, 4) == "fLaC" -> "FLAC"
+            startsWith(head, "ID3") -> "MP3"
+            (head[0].toInt() and 0xFF) == 0xFF && (head[1].toInt() and 0xE0) == 0xE0 -> "MP3/AAC"
+            ascii(head, 4, 4) == "ftyp" -> "M4A/AAC"
+            ascii(head, 0, 4) == "OggS" -> "OGG/Opus"
+            ascii(head, 0, 4) == "RIFF" && ascii(head, 8, 4) == "WAVE" -> "WAV"
+            startsWith(head, "MAC ") -> "APE"
+            head.size >= 4 && u(head, 0) == 0x3026B275.toInt() -> "WMA"
+            startsWith(head, "FORM") -> "AIFF"
+            startsWith(head, "#!AMR") -> "AMR"
+            head.size >= 4 && u(head, 0) == 0x1A45DFA3.toInt() -> "MKA/WebM"
+            else -> null
+        }
+    }
+
+    /** 只给详情用：文件头真实格式（用于“后缀写 X，内容是 Y”的提示） */
+    fun contentFormat(f: File): String? = try {
+        f.inputStream().use { ins ->
+            val b = ByteArray(16); val n = ins.read(b)
+            if (n < 4) null else contentAudioKind(if (n == 16) b else b.copyOf(n))
+        }
+    } catch (_: Throwable) { null }
 
     // ---------- 工具 ----------
 

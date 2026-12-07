@@ -1622,6 +1622,14 @@ private fun infoRows(item: FileItem): List<Pair<String, String>> {
     if (item.modified > 0) rows.add("修改时间" to item.modified.toFullTime())
     if (!folder && item.ext.isNotEmpty()) rows.add("扩展名" to item.ext.uppercase())
     if (!folder) {
+        // 后缀被改过但内容是标准音频：显示真实内容，播放照常走
+        try {
+            val real = com.luogen.filehub.data.DrmAudio.contentFormat(File(item.path))
+            val spoken = real.orEmpty()
+            if (spoken.isNotBlank() && !spoken.split('/').first().equals(item.ext.uppercase(), true)) {
+                rows.add("实际内容" to "$spoken（按文件头实测；后缀写 ${item.ext.uppercase()}，照常按音频播放）")
+            }
+        } catch (_: Throwable) {}
         val drm = try { com.luogen.filehub.data.DrmAudio.probe(item.name, File(item.path)) } catch (_: Throwable) { null }
         if (drm != null && drm.locked) {
             rows.add("格式（实测）" to drm.display)
