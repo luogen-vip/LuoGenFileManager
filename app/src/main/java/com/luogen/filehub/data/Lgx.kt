@@ -126,7 +126,15 @@ object Lgx {
     }
 
     /** 解包到 dir（null 时用 cacheDir/lgx），返回还原出来的真实文件 */
+    // 同一容器可能被“列表缩略图 / 播放页封面 / 播放队列”同时解包：串行化，避免多份解压互相踩
+    private val extractLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
     fun extract(ctx: Context, f: File, dir: File? = null): File? {
+        val lock = extractLocks.computeIfAbsent(f.absolutePath) { Any() }
+        synchronized(lock) { return extractLocked(ctx, f, dir) }
+    }
+
+    private fun extractLocked(ctx: Context, f: File, dir: File?): File? {
         val h = header(f) ?: return null
         val name = h.optString("name").ifBlank { "restored.bin" }
         // 缓存目录必须按「容器自己的绝对路径」来分：
@@ -451,10 +459,18 @@ object Lgx {
     }
 
     /** 读来源凭证（缓存里解出来的文件旁边有 <名字>.lgxsrc） */
+    // 来源凭证缓存：列表每一行都会问一次，真去读文件+解析 JSON 会把主线程拖住
+    private val provCache = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+
     fun provenance(f: File): JSONObject? {
         val side = File(f.parentFile, f.name + ".lgxsrc")
+        val key = side.absolutePath + "|" + (try { side.lastModified() } catch (_: Throwable) { 0L })
+        provCache[key]?.let { return it }
         return try {
-            if (side.exists()) JSONObject(side.readText(Charsets.UTF_8)) else null
+            val obj = if (side.exists()) JSONObject(side.readText(Charsets.UTF_8)) else null
+            if (provCache.size > 4096) provCache.clear()
+            if (obj != null) provCache[key] = obj
+            obj
         } catch (_: Throwable) {
             null
         }

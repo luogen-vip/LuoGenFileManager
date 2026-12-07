@@ -875,7 +875,9 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.AudioView.supports(item.name)) {
         // 版权加密壳（酷狗 KGG/KGM、网易云 NCM、QQ QMC、酷我 KWM、Apple M4P、Audible AAX…）：
         // 先判断内容再判断名字，别把“碰巧叫 xxx.kgg.flac”的真 FLAC 误判成加密
-        val drm = try { com.luogen.filehub.data.DrmAudio.probe(item.name, file) } catch (_: Throwable) { null }
+        // 罗根容器是我们自己的格式，不需要探加密；普通音频也只看文件头，开销很小
+        val drm = if (com.luogen.filehub.data.Lgx.isLgx(file)) null else
+            try { com.luogen.filehub.data.DrmAudio.probe(item.name, file) } catch (_: Throwable) { null }
         if (drm != null && drm.locked) {
             nav.push(Screen.WebView(com.luogen.filehub.data.DrmAudio.page(ctx, file.absolutePath, drm)))
             return
