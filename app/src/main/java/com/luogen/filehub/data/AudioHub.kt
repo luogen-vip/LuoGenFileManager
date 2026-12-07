@@ -354,6 +354,7 @@ object AudioHub {
         if (rawList.isEmpty()) return
         val app = ctx.applicationContext
         val gen = ++playGen
+        toastMain("正在准备播放…")
         scope.launch {
             // 罗根音频容器不能直接喂给播放器：先解成真实音频文件，队列里也记真实路径
             val resolved = resolvePaths(rawList, app)
