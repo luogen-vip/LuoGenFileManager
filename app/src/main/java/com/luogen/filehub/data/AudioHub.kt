@@ -120,6 +120,27 @@ object AudioHub {
 
     fun currentPath(): String? = playlist.getOrNull(index)
 
+    /** 版权加密 / 明显放不了的音频：队列里要跳过，别让播放器卡在 0:00 */
+    private fun locked(p: String): Boolean = try {
+        val f = File(p)
+        f.length() > 0 && DrmAudio.probe(f.name, f)?.locked == true
+    } catch (_: Throwable) { false }
+
+    private fun toastMain(msg: String) {
+        val c = appCtx ?: return
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            try { android.widget.Toast.makeText(c, msg, android.widget.Toast.LENGTH_SHORT).show() } catch (_: Throwable) {}
+        }
+    }
+
+    /** 遇到播放错误（加密壳/文件损坏）后，手动上一首下一首也要能出声 */
+    private fun revive(p: ExoPlayer) {
+        try {
+            if (p.playerError != null) p.prepare()
+            if (p.playbackState == Player.STATE_IDLE) p.prepare()
+        } catch (_: Throwable) {}
+    }
+
     /** 小组件进度条用：播放器活着就取播放器里的实时位置，别等界面 tick */
     fun livePosition(): Long = try { player?.currentPosition ?: position } catch (_: Throwable) { position }
 
@@ -143,6 +164,11 @@ object AudioHub {
             } catch (_: Throwable) { null }
         }
         readCustom(path)?.let { return it }
+        // 容器解包副本的路径会变（缓存重建）：自定义封面按容器本体再找一次
+        try {
+            val container = Lgx.containerOf(path)
+            if (container != path) readCustom(container)?.let { return it }
+        } catch (_: Throwable) {}
         val lf = File(path)
         var real = path
         val isLgx = try { Lgx.isLgx(lf) } catch (_: Throwable) { false }
@@ -197,6 +223,21 @@ object AudioHub {
                 refreshNotification()
             }
 
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                // 播到加密壳/坏文件：别停在 0:00，自动跳到下一首能播的，体验不被打断
+                val cur = currentPath()
+                if (cur != null && locked(cur)) {
+                    toastMain("跳过加密音频（需官方客户端播放）")
+                    try {
+                        if (p.mediaItemCount > 1 && p.hasNextMediaItem()) {
+                            p.seekToNextMediaItem()
+                            revive(p)
+                            p.play()
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 index = p.currentMediaItemIndex.coerceAtLeast(0)
                 duration = p.duration.coerceAtLeast(0)
@@ -236,9 +277,18 @@ object AudioHub {
     fun play(rawList: List<String>, i: Int, ctx: Context) {
         if (rawList.isEmpty()) return
         // 罗根音频容器不能直接喂给播放器：先解成真实音频文件，队列里也记真实路径
-        val list = resolvePaths(rawList, ctx)
+        val resolved = resolvePaths(rawList, ctx)
+        // 加密壳（酷狗 KGG、网易云 NCM…）在队列里直接跳过：不然播到它就会停在 0:00，还卡住后面的歌
+        val skipped = resolved.count { locked(it) }
+        val list = resolved.filter { File(it).isFile && !locked(it) }
+        if (list.isEmpty()) {
+            toastMain(if (skipped > 0) "这些音频都是加密格式，要用官方客户端才能播" else "这些音频都打不开")
+            return
+        }
+        if (skipped > 0) toastMain("已跳过 $skipped 首加密音频（要用官方客户端播放）")
+        val target = resolved.getOrNull(i.coerceIn(0, resolved.lastIndex))
         val p = ensure(ctx)
-        val idx = i.coerceIn(0, list.size - 1)
+        val idx = list.indexOfFirst { it == target }.let { if (it >= 0) it else 0 }
         val sameList = playlist == list
         if (sameList && p.mediaItemCount == list.size) {
             if (p.currentMediaItemIndex == idx) {
@@ -247,6 +297,7 @@ object AudioHub {
             }
             // 同一个队列里切歌：直接 seek，不再清空重建，点列表立刻响应
             index = idx
+            revive(p)
             p.seekTo(idx, 0)
             // 播放器被系统回收过会回到 IDLE，这时只 play() 是不会出声的，必须先 prepare
             if (p.playbackState == Player.STATE_IDLE) {
@@ -353,6 +404,7 @@ object AudioHub {
     fun ensurePlaying(ctx: Context) {
         val p = ensure(ctx)
         try {
+            revive(p)
             if (p.playbackState == Player.STATE_IDLE) p.prepare()
             p.playWhenReady = true
             p.play()
@@ -392,10 +444,17 @@ object AudioHub {
                 p.seekTo(target, 0)
             }
         } else {
-            val target = if (cur + 1 < count) cur + 1 else 0
+            var target = if (cur + 1 < count) cur + 1 else 0
+            // 跳过加密/坏文件，最多绕一圈
+            var guard = 0
+            while (guard++ < count && locked(playlist.getOrNull(target).orEmpty())) {
+                target = if (target + 1 < count) target + 1 else 0
+                if (target == cur) break
+            }
             p.seekTo(target, 0)
         }
         pausedAt = null
+        revive(p)
         p.play()
         saveState()
         pushState()
@@ -421,10 +480,16 @@ object AudioHub {
                 p.seekTo(target, 0)
             }
         } else {
-            val target = if (cur - 1 >= 0) cur - 1 else count - 1
+            var target = if (cur - 1 >= 0) cur - 1 else count - 1
+            var guard = 0
+            while (guard++ < count && locked(playlist.getOrNull(target).orEmpty())) {
+                target = if (target - 1 >= 0) target - 1 else count - 1
+                if (target == cur) break
+            }
             p.seekTo(target, 0)
         }
         pausedAt = null
+        revive(p)
         p.play()
         saveState()
         pushState()
