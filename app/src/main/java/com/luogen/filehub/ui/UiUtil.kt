@@ -267,7 +267,9 @@ object Thumbs {
     }
 
     suspend fun load(ctx: Context, path: String, isVideo: Boolean, req: Int = 320): ImageBitmap? {
-        val key = "$req|$path"
+        // key 带上修改时间和大小：同名同路径但内容被重写（比如重新上传封面）时不能吃旧缓存
+        val stamp = try { val f = File(path); "|${f.lastModified()}|${f.length()}" } catch (_: Throwable) { "" }
+        val key = "$req|$path$stamp"
         cache.get(key)?.let { return it }
         if (failed.contains(key)) return null
         return withContext(Dispatchers.IO) {

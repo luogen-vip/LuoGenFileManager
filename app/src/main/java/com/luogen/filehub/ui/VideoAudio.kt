@@ -446,7 +446,9 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
             try {
                 val dir = File(ctx.filesDir, "covers")
                 dir.mkdirs()
-                val target = File(dir, "cover_${currentPath.hashCode()}.img")
+                // 文件名跟“容器本体”走：解包缓存路径会变，按缓存路径存会下次就找不到
+                val containerForCover = com.luogen.filehub.data.Lgx.containerOf(currentPath)
+                val target = File(dir, "cover_" + Integer.toHexString(containerForCover.hashCode()) + ".img")
                 ctx.contentResolver.openInputStream(uri)?.use { ins ->
                     target.outputStream().use { fos -> ins.copyTo(fos) }
                 }
@@ -464,6 +466,8 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
     }
 
     LaunchedEffect(index) {
+        // 切歌瞬间先清掉上一首的封面，别让旧封面残留几秒
+        cover = null
         swirl = Prefs.swirl(currentPath)
         cover = withContext(Dispatchers.IO) {
             val custom = Prefs.coverFor(currentPath)
