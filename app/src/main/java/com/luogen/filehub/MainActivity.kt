@@ -637,7 +637,7 @@ private val FONT_EXT = setOf("ttf", "otf", "ttc", "otc", "dfont", "pfb", "pfm")
 private val ROM_DIRECT_EXT = setOf(
     "nes", "unf", "unif", "fds", "sfc", "smc", "swc", "fig", "bs",
     "gb", "gbc", "gba", "nds", "3ds", "cci", "cxi", "3dsx", "n64", "z64", "v64",
-    "md", "gen", "smd", "32x", "sms", "gg", "sg", "pce", "sgx", "ngp", "ngc",
+    "gen", "smd", "32x", "sms", "gg", "sg", "pce", "sgx", "ngp", "ngc",
     "vb", "lnx", "a26", "a52", "a78", "j64", "jag", "vec", "col", "int",
     "wad", "wbfs", "wia", "rvz", "gcm", "wud", "wux", "wup", "rpx",
     "nsp", "xci", "nca", "nro", "nsz", "pbp", "cso", "chd", "xex", "xbe", "rom"
@@ -1058,7 +1058,8 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         else -> {
             // 游戏 ROM（.nes/.gba/.nds/.xci… 平时会被归到「文件」）：先给 ROM 页
             val e0 = item.ext.lowercase()
-            if (e0 in ROM_DIRECT_EXT) {
+            val isMdRom = e0 == "md" && com.luogen.filehub.data.GameRom.looksSegaRom(file)
+            if ((e0 in ROM_DIRECT_EXT && e0 != "md") || isMdRom) {
                 nav.push(Screen.Rom(item.path))
                 return
             }

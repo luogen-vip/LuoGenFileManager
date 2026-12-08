@@ -791,7 +791,7 @@ private fun PlayQueueDialog(
                     Modifier.fillMaxWidth().heightIn(max = 420.dp)
                 ) {
                     items(count = queue.size, key = { i -> "$i|${queue[i]}" }) { i ->
-                        val name = File(queue[i]).name
+                        val name = com.luogen.filehub.data.Lgx.displayName(File(queue[i]))
                         Row(
                             Modifier.fillMaxWidth().clickable {
                                 if (picked >= 0) return@clickable

@@ -364,10 +364,8 @@ object AudioHub {
                     if (gen == playGen) startPlayNow(only, 0, ctx)
                 }
                 val all = try {
-                    val dir = File(clicked).parentFile?.absolutePath
-                    FileRepo(app).audios()
-                        .filter { it.path.isNotEmpty() && File(it.path).parentFile?.absolutePath == dir }
-                        .map { it.path }
+                    // 和点其他歌曲一样：用整个音频库做队列，而不是只塞这一首
+                    FileRepo(app).audios().map { it.path }.filter { it.isNotEmpty() }
                 } catch (_: Throwable) { emptyList() }
                 if (all.size > 1) {
                     val resolvedAll = resolvePaths(all, app)
