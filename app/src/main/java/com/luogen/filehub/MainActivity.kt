@@ -56,6 +56,10 @@ class MainActivity : ComponentActivity() {
         intent?.getStringExtra("open_cat")?.let { AppState.catOpenRequested = it }
         super.onCreate(savedInstanceState)
         Prefs.init(this)
+        // 启动就在后台把音频库/容器索引热起来：之后点任何一首（尤其是 lgxa）都能立刻拿到完整队列
+        Thread {
+            try { com.luogen.filehub.data.FileRepo(this).audios() } catch (_: Throwable) {}
+        }.start()
         try { com.luogen.filehub.data.FileWidgets.update(this); com.luogen.filehub.data.FileWidgets.schedule(this) } catch (_: Throwable) {}
         // 无障碍开关秒级感知：从设置里开/关，回来立刻就知道
         try { com.luogen.filehub.data.UninstallCenter.watch(this) } catch (_: Throwable) {}

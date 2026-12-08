@@ -138,8 +138,22 @@ object GameRom {
                 if (e in NOT_ARCADE) { notArcade = true; break }
                 if (e in ARCADE_INNER || e.isEmpty()) dataHit++
             }
-            if (!notArcade && dataHit > 0) return@use ZipInfo(true, emptyList())
-            val roms = files.filter { it.name.substringAfterLast('.', "").lowercase() in ROM_KEYS }.map { it.name }
+            // 源码/工程包长得也像“一堆没后缀的小文件”，靠这些标志挡掉，别丢给模拟器
+            val codeExt = setOf("go", "mod", "sum", "yaml", "yml", "json", "toml", "gradle", "kt", "java", "py", "js", "ts", "tsx", "rs", "rb", "php", "c", "cpp", "h", "sh", "bat", "ps1", "xml", "html", "css", "sql", "lock", "gitignore", "dockerfile")
+            val codeNames = setOf("readme", "license", "licence", "makefile", "dockerfile", "go.mod", "go.sum", "package.json", "cargo.toml", "build.gradle", "pom.xml", "gemfile", "requirements.txt", "cmakelists.txt")
+            val codeHit = files.count {
+                val e = it.name.substringAfterLast('.', "").lowercase()
+                e in codeExt || it.name.substringAfterLast('/').lowercase() in codeNames
+            }
+            if (!notArcade && codeHit <= 1 && dataHit > 0) return@use ZipInfo(true, emptyList())
+            // 文件名像文档/源码的，即使后缀撞了 ROM 后缀也不当 ROM
+            val textish = NOT_ARCADE + codeExt
+            val roms = files.filter {
+                val e = it.name.substringAfterLast('.', "").lowercase()
+                val base = it.name.substringAfterLast('/').lowercase().substringBeforeLast('.')
+                e in ROM_KEYS && e !in textish && base !in codeNames &&
+                    !base.startsWith("readme") && !base.startsWith("license") && !base.startsWith("makefile")
+            }.map { it.name }
             val junk = files.count {
                 it.name.substringAfterLast('.', "").lowercase() in
                     setOf("jpg", "jpeg", "png", "gif", "webp", "mp4", "mkv", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx")

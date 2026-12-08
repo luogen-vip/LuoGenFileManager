@@ -356,33 +356,23 @@ object AudioHub {
         val gen = ++playGen
         scope.launch {
             val clicked = rawList.getOrNull(i.coerceIn(0, rawList.lastIndex)) ?: rawList.first()
-            if (rawList.size < 2) {
-                // 单独一个 lgxa：先只解这一首、立刻出声，队列稍后再补——
-                // 补齐要扫媒体库，绝不能拖在出声前面
-                val only = resolvePaths(listOf(clicked), app)
-                withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    if (gen == playGen) startPlayNow(only, 0, ctx)
-                }
-                val all = try {
-                    // 和点其他歌曲一样：用整个音频库做队列，而不是只塞这一首
-                    FileRepo(app).audios().map { it.path }.filter { it.isNotEmpty() }
-                } catch (_: Throwable) { emptyList() }
-                if (all.size > 1) {
-                    val resolvedAll = resolvePaths(all, app)
-                    withContext(kotlinx.coroutines.Dispatchers.Main) {
-                        if (gen == playGen) appendQueue(resolvedAll, ctx)
-                    }
-                }
-                return@launch
+            // 传进来只有一首（常见于单独一个 lgxa）：先把整个音频库拿来当队列，
+            // 和点其他歌曲一样“一次到位”——列表和播放同时出现，不是先播再补
+            var base = rawList
+            if (base.size < 2) {
+                try {
+                    val all = FileRepo(app).audios().map { it.path }.filter { it.isNotEmpty() }
+                    if (all.size > base.size) base = all
+                } catch (_: Throwable) {}
             }
-            // 罗根音频容器不能直接喂给播放器：先解成真实音频文件，队列里也记真实路径
-            val resolved = resolvePaths(rawList, app)
+            val clickedIdx = base.indexOfFirst { it == clicked }.let { if (it >= 0) it else 0 }
+            val resolved = resolvePaths(base, app)
             val list = resolved.filter { File(it).isFile }
             if (list.isEmpty()) {
                 toastMain("这些音频都打不开")
                 return@launch
             }
-            var idx = list.indexOfFirst { it == resolved[i.coerceIn(0, resolved.lastIndex)] }.let { if (it >= 0) it else 0 }
+            var idx = list.indexOfFirst { it == resolved[clickedIdx] }.let { if (it >= 0) it else 0 }
             var skippedName: String? = null
             var skippedPath = ""
             if (idx in list.indices && locked(list[idx])) {
@@ -399,20 +389,6 @@ object AudioHub {
                 startPlayNow(list, idx, ctx)
             }
         }
-    }
-
-    /** 已经在播的那一首不动，把后台补齐的其余歌曲追加到队列尾部 */
-    private fun appendQueue(all: List<String>, ctx: Context) {
-        val p = ensure(ctx)
-        if (all.isEmpty()) return
-        val cur = playlist
-        val curItem = cur.getOrNull(p.currentMediaItemIndex) ?: return
-        val extra = all.filter { it != curItem && cur.none { c -> c == it } }
-        if (extra.isEmpty()) return
-        extra.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
-        playlist = cur + extra
-        index = p.currentMediaItemIndex
-        saveState(); pushState()
     }
 
     /** 队列已经准备好，在主线程换播放器队列（真正轻的一步） */
