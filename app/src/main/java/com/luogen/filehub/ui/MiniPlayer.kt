@@ -94,7 +94,7 @@ fun MiniPlayerBar(nav: NavStack) {
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                nameNoExt(File(path).name),
+                nameNoExt(com.luogen.filehub.data.Lgx.displayName(File(path))),
                 color = MaterialTheme.colorScheme.onBackground,
                 fontSize = 14.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis

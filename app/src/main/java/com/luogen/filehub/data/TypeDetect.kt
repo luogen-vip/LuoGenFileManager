@@ -190,6 +190,8 @@ object TypeDetect {
         // 没有后缀但一看名字就知道：Makefile / CMakeLists.txt / Dockerfile / debian/control …
         if (e.isEmpty() && CodeLangMore.isSourceName(fileName)) return Cat.DOC
         return when {
+            // .md 绝大多数是 Markdown 文档；只有文件头真是世嘉 ROM 才按游戏处理
+            e == "md" -> Cat.DOC
             // 罗根自己的 LGX1 容器：后缀决定外壳类别（里面是什么由头部 kind 决定）
             e in Lgx.EXTS -> Lgx.catOfExt(e)
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包

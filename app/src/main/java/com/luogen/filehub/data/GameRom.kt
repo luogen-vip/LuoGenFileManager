@@ -69,6 +69,17 @@ object GameRom {
 
     fun isRomPath(path: String, name: String = File(path).name): Boolean = sysOf(path, name) != null
 
+    /** .md 是不是真世嘉 ROM：0x100 处必须有 SEGA 标记，否则按 Markdown 文档处理 */
+    fun looksSegaRom(f: File): Boolean = try {
+        if (!f.isFile || f.length() < 0x120) false
+        java.io.RandomAccessFile(f, "r").use { raf ->
+            raf.seek(0x100)
+            val b = ByteArray(4)
+            raf.readFully(b)
+            String(b, Charsets.ISO_8859_1) == "SEGA"
+        }
+    } catch (_: Throwable) { false }
+
     /**
      * 压缩包不能一律叫“街机”：拆开看里面是 .gba/.nes/.sfc 还是街机 romset，
      * 是哪种就给哪种机型；看不出是游戏就返回 null（按压缩包浏览）。
