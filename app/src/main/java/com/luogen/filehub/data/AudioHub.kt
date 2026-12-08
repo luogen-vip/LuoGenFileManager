@@ -354,48 +354,67 @@ object AudioHub {
         if (rawList.isEmpty()) return
         val app = ctx.applicationContext
         val gen = ++playGen
-        toastMain("正在准备播放…")
         scope.launch {
-            // 传进来的只有一首时（常见于一个文件夹里只放了一个 lgxa），
-            // 在这里从同目录补齐队列：这个查询会扫媒体库和容器，必须在后台做
-            var base = rawList
-            if (base.size < 2) {
-                try {
-                    val dir = File(base.first()).parentFile?.absolutePath
-                    val all = FileRepo(app).audios()
+            val clicked = rawList.getOrNull(i.coerceIn(0, rawList.lastIndex)) ?: rawList.first()
+            if (rawList.size < 2) {
+                // 单独一个 lgxa：先只解这一首、立刻出声，队列稍后再补——
+                // 补齐要扫媒体库，绝不能拖在出声前面
+                val only = resolvePaths(listOf(clicked), app)
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (gen == playGen) startPlayNow(only, 0, ctx)
+                }
+                val all = try {
+                    val dir = File(clicked).parentFile?.absolutePath
+                    FileRepo(app).audios()
                         .filter { it.path.isNotEmpty() && File(it.path).parentFile?.absolutePath == dir }
                         .map { it.path }
-                    if (all.size > base.size) base = all
-                } catch (_: Throwable) {}
+                } catch (_: Throwable) { emptyList() }
+                if (all.size > 1) {
+                    val resolvedAll = resolvePaths(all, app)
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        if (gen == playGen) appendQueue(resolvedAll, ctx)
+                    }
+                }
+                return@launch
             }
-            val startIdx = base.indexOfFirst { it == rawList.getOrNull(i) }.let { if (it >= 0) it else 0 }
             // 罗根音频容器不能直接喂给播放器：先解成真实音频文件，队列里也记真实路径
-            val resolved = resolvePaths(base, app)
-        // 队列里保留加密音频（列表长度、顺序都不变），只在真的轮到它时跳过并报出是哪一首
-        val list = resolved.filter { File(it).isFile }
-        if (list.isEmpty()) {
-            toastMain("这些音频都打不开")
-            return@launch
-        }
-        val target = resolved.getOrNull(startIdx.coerceIn(0, resolved.lastIndex))
-        var idx = list.indexOfFirst { it == target }.let { if (it >= 0) it else 0 }
-        var skippedName: String? = null
-        var skippedPath = ""
-        // 点的正好是加密文件：跳过它、从下一首能播的开始，并明确说是哪一首
-        if (idx in list.indices && locked(list[idx])) {
-            val next = nextPlayable(list, idx)
-            if (next >= 0 && next != idx) {
-                skippedName = titleOf(list[idx])
-                skippedPath = list[idx]
-                idx = next
+            val resolved = resolvePaths(rawList, app)
+            val list = resolved.filter { File(it).isFile }
+            if (list.isEmpty()) {
+                toastMain("这些音频都打不开")
+                return@launch
+            }
+            var idx = list.indexOfFirst { it == resolved[i.coerceIn(0, resolved.lastIndex)] }.let { if (it >= 0) it else 0 }
+            var skippedName: String? = null
+            var skippedPath = ""
+            if (idx in list.indices && locked(list[idx])) {
+                val next = nextPlayable(list, idx)
+                if (next >= 0 && next != idx) {
+                    skippedName = titleOf(list[idx])
+                    skippedPath = list[idx]
+                    idx = next
+                }
+            }
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                if (gen != playGen) return@withContext
+                skippedName?.let { skipToast(skippedPath, "《$it》是加密音频，已跳过") }
+                startPlayNow(list, idx, ctx)
             }
         }
-        withContext(kotlinx.coroutines.Dispatchers.Main) {
-            if (gen != playGen) return@withContext
-            skippedName?.let { skipToast(skippedPath, "《$it》是加密音频，已跳过") }
-            startPlayNow(list, idx, ctx)
-        }
-        }
+    }
+
+    /** 已经在播的那一首不动，把后台补齐的其余歌曲追加到队列尾部 */
+    private fun appendQueue(all: List<String>, ctx: Context) {
+        val p = ensure(ctx)
+        if (all.isEmpty()) return
+        val cur = playlist
+        val curItem = cur.getOrNull(p.currentMediaItemIndex) ?: return
+        val extra = all.filter { it != curItem && cur.none { c -> c == it } }
+        if (extra.isEmpty()) return
+        extra.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
+        playlist = cur + extra
+        index = p.currentMediaItemIndex
+        saveState(); pushState()
     }
 
     /** 队列已经准备好，在主线程换播放器队列（真正轻的一步） */
