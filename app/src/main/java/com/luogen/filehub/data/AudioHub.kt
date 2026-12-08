@@ -403,22 +403,24 @@ object AudioHub {
             // 同一个队列里切歌：直接 seek，不再清空重建，点列表立刻响应
             index = idx
             revive(p)
-            p.seekTo(idx, 0)
-            // 播放器被系统回收过会回到 IDLE，这时只 play() 是不会出声的，必须先 prepare
+            // 顺序很重要：IDLE 时必须先 prepare 再 seek，否则 seek 会被忽略、停在原来的那首
             if (p.playbackState == Player.STATE_IDLE) {
                 try { p.prepare() } catch (_: Throwable) {}
             }
+            p.seekTo(idx, 0)
             p.play()
             saveState(); pushState(); startForegroundService(); refreshNotification()
             return
         }
         playlist = list
         index = idx
+        p.pause()
         p.clearMediaItems()
         list.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
         applyRepeat(p)
-        p.seekTo(idx, 0)
+        // 先 prepare 建立窗口，再 seek 到目标；反着来会停在队列第 0 首
         p.prepare()
+        p.seekTo(idx, 0)
         p.playWhenReady = true
         saveState()
         pushState()
