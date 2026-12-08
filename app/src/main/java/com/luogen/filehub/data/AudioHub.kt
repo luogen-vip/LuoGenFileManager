@@ -354,6 +354,12 @@ object AudioHub {
         if (rawList.isEmpty()) return
         val app = ctx.applicationContext
         val gen = ++playGen
+        if (rawList.size < 2) {
+            // 先把标题/高亮切到点的那首，别让播放页还停在上一首
+            playlist = rawList
+            index = i.coerceIn(0, rawList.lastIndex)
+            pushState()
+        }
         scope.launch {
             val clicked = rawList.getOrNull(i.coerceIn(0, rawList.lastIndex)) ?: rawList.first()
             // 传进来只有一首（常见于单独一个 lgxa）：先把整个音频库拿来当队列，
@@ -365,7 +371,10 @@ object AudioHub {
                     if (all.size > base.size) base = all
                 } catch (_: Throwable) {}
             }
-            val clickedIdx = base.indexOfFirst { it == clicked }.let { if (it >= 0) it else 0 }
+            // 点的这首必须排在最前：MediaStore 不收录 .lgxa，补库里找不到它时
+            // 以前会把下标算成 0，结果播的是库里第一首（看起来就是“播错歌/重播上一首”）
+            base = listOf(clicked) + base.filter { it != clicked }
+            val clickedIdx = 0
             val resolved = resolvePaths(base, app)
             val list = resolved.filter { File(it).isFile }
             if (list.isEmpty()) {
