@@ -239,6 +239,9 @@ object RemoteHub {
             m.contains("unsupported") || m.contains("protocol") -> "服务器不支持这个协议，或地址写成了别的服务"
             m.contains("425") || m.contains("can't open data") -> "服务器拒绝了数据连接（425）：公共 FTP 常做限制，或防火墙挡住了被动端口"
             m.contains("550") -> "服务器拒绝该操作（通常是没权限或文件正被占用）"
+            m.contains("553") || m.contains("permission denied") || m.contains("access denied") ||
+                m.contains("not permitted") || m.contains("read-only") || m.contains("eacces") ->
+                "服务器不允许写入：这个目录/账号没有上传权限（或文件只读）"
             m.contains("no such file") || m.contains("not found") -> "文件/目录不存在"
             m.contains("space") -> "服务器空间不足"
             else -> "连接失败：${t.message ?: t.javaClass.simpleName}"

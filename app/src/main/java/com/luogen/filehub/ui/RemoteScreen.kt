@@ -3,6 +3,8 @@ package com.luogen.filehub.ui
 import android.content.Context
 import android.os.Environment
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -129,6 +132,56 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         }
     }
 
+    fun contentName(uri: android.net.Uri): String {
+        return try {
+            ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+            } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
+        } catch (_: Throwable) { "upload.bin" }
+    }
+
+    /** 把用户选的文件传到当前远程目录；没权限/只读会如实说明 */
+    fun uploadUri(uri: android.net.Uri) {
+        val f = fs ?: return
+        val entry = conn ?: return
+        val dir = path
+        val gen = ++reqGen[0]
+        busy = true; error = null
+        stage = "正在上传到 ${dir} …"
+        scope.launch {
+            var tmp: File? = null
+            try {
+                val name = contentName(uri)
+                val tf = File(ctx.cacheDir, "up_" + System.currentTimeMillis() + "_" + name.replace('/', '_').replace('\\', '_'))
+                tmp = tf
+                withContext(Dispatchers.IO) {
+                    ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                        tf.outputStream().use { os -> ins.copyTo(os, 64 * 1024) }
+                    } ?: throw RuntimeException("读不到这个文件（可能没有访问权限）")
+                }
+                stage = "正在上传 ${name} …"
+                withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(180000L) { f.upload(tf, dir) } }
+                val list = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(dir) } }
+                if (gen == reqGen[0]) {
+                    nodes = list
+                    if (hist.isNotEmpty() && hist.last().first == dir) hist[hist.lastIndex] = dir to list
+                    toast = "已上传：$name"
+                }
+            } catch (t: Throwable) {
+                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+            } finally {
+                try { tmp?.delete() } catch (_: Throwable) {}
+                if (gen == reqGen[0]) { busy = false; stage = "" }
+            }
+        }
+    }
+
+    // 选文件（系统文件选择器，任何目录都能上传）
+    val pickUpload = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
+        if (u != null) uploadUri(u)
+    }
+
     fun load(p: String) {
         val f = fs ?: return
         val entry = conn ?: return
@@ -189,6 +242,9 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 },
                 actions = {
                     IconButton(onClick = { load(path) }) { Icon(Icons.Filled.Cloud, "刷新") }
+                    IconButton(onClick = {
+                        try { pickUpload.launch("*/*") } catch (_: Throwable) { toast = "系统文件选择器打不开" }
+                    }) { Icon(Icons.Filled.CloudUpload, "上传文件") }
                     IconButton(onClick = { menuFor = null; infoFor = null; showAdd = true }) { Icon(Icons.Filled.Add, "添加连接") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceDark)
@@ -342,6 +398,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                             low.startsWith("davs://") || low.startsWith("webdavs://") -> "webdav"
                             low.startsWith("dav://") || low.startsWith("webdav://") -> "webdav"
                             low.startsWith("alist://") -> "alist"
+                            low.startsWith("http://") || low.startsWith("https://") -> "webdav"
                             else -> null
                         }
                         if (typed != null && typed != proto && !(typed == "webdav" && proto == "alist")) {
