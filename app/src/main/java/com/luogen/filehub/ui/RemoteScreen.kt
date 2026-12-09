@@ -63,6 +63,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     var path by remember { mutableStateOf("/") }
     var nodes by remember { mutableStateOf<List<RemoteNode>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
+    var stage by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var fs by remember { mutableStateOf<RemoteFs?>(null) }
@@ -90,6 +91,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         saveEntry(e)
         val gen = ++reqGen[0]
         busy = true; error = null; nodes = emptyList()
+        stage = "正在连接 ${e.host}${if (e.port > 0) ":" + e.port else ""}…"
         conn = e
         path = e.path.ifBlank { "/" }
         // 旧的会话放到后台关掉，绝不在界面线程做网络收尾（这就是点返回会卡死的原因）
@@ -98,16 +100,19 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         if (old != null) scope.launch(Dispatchers.IO) { try { old.close() } catch (_: Throwable) {} }
         scope.launch {
             try {
-                val f = withContext(Dispatchers.IO) { RemoteHub.open(e) }
+                val f = RemoteHub.guard(20000L) { RemoteHub.open(e) }
                 if (gen != reqGen[0]) { withContext(Dispatchers.IO) { try { f.close() } catch (_: Throwable) {} } }; return@launch
-                val list = withContext(Dispatchers.IO) { f.list(e.path.ifBlank { "/" }) }
+                stage = "正在读取目录…"
+                val list = RemoteHub.guard(20000L) { f.list(e.path.ifBlank { "/" }) }
                 if (gen != reqGen[0]) { withContext(Dispatchers.IO) { try { f.close() } catch (_: Throwable) {} } }; return@launch
                 fs = f
                 nodes = list
                 busy = false
+                stage = ""
             } catch (t: Throwable) {
                 if (gen != reqGen[0]) return@launch
                 busy = false
+                stage = ""
                 error = RemoteHub.explain(t, e)
             }
         }
@@ -118,16 +123,19 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         val entry = conn ?: return
         val gen = ++reqGen[0]
         busy = true; error = null
+        stage = "正在读取 ${p} …"
         scope.launch {
             try {
-                val list = withContext(Dispatchers.IO) { f.list(p) }
+                val list = RemoteHub.guard(20000L) { f.list(p) }
                 if (gen != reqGen[0]) return@launch
                 nodes = list
                 path = p
                 busy = false
+                stage = ""
             } catch (t: Throwable) {
                 if (gen != reqGen[0]) return@launch
                 busy = false
+                stage = ""
                 error = RemoteHub.explain(t, entry)
             }
         }
@@ -163,14 +171,16 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
             val f = fs ?: return
             val gen = ++reqGen[0]
             busy = true
+            stage = "正在返回上一级…"
             scope.launch {
                 try {
-                    val list = withContext(Dispatchers.IO) { f.list(parent) }
+                    val list = RemoteHub.guard(20000L) { f.list(parent) }
                     if (gen != reqGen[0]) return@launch
-                    nodes = list; path = parent; busy = false
+                    nodes = list; path = parent; busy = false; stage = ""
                 } catch (t: Throwable) {
                     if (gen != reqGen[0]) return@launch
                     busy = false
+                    stage = ""
                     error = RemoteHub.explain(t, c)
                 }
             }
@@ -200,7 +210,12 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
             )
         }) {
             Column(Modifier.padding(it).fillMaxSize()) {
-                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (busy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (nodes.isEmpty()) {
+                        Text(stage, fontSize = 12.sp, color = TextDim, modifier = Modifier.padding(16.dp))
+                    }
+                }
                 error?.let { msg ->
                     Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.padding(12.dp).clip(RoundedCornerShape(10.dp))) {
                         Text(msg, color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
@@ -399,7 +414,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                                 if (!dir.exists()) dir.mkdirs()
                                 if (!dir.canWrite()) dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
                                 val out = File(dir, n.name)
-                                withContext(Dispatchers.IO) { f.download(n, out) }
+                                RemoteHub.guard(120000L) { f.download(n, out) }
                                 toast = "已下载到 ${out.absolutePath}"
                             } catch (t: Throwable) { toast = RemoteHub.explain(t, e) }
                             busy = false
@@ -411,10 +426,10 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                         menuFor = null; busy = true
                         scope.launch {
                             try {
-                                withContext(Dispatchers.IO) { f.delete(n) }
+                                RemoteHub.guard(30000L) { f.delete(n) }
                                 toast = "已删除"
                                 val cur = path
-                                nodes = withContext(Dispatchers.IO) { f.list(cur) }
+                                nodes = RemoteHub.guard(20000L) { f.list(cur) }
                             } catch (t: Throwable) { toast = RemoteHub.explain(t, e) }
                             busy = false
                         }
