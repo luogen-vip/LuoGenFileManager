@@ -11,7 +11,6 @@ import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Vector
-import kotlinx.coroutines.launch
 
 /**
  * 远程存储（WebDAV / AList / FTP / FTPS / SFTP / SMB）：
@@ -180,19 +179,9 @@ interface RemoteFs {
 object RemoteHub {
 
     /**
-     * 带硬超时的 IO 守卫：底层 socket 卡住时（比如被动模式数据端口被防火墙吞掉），
-     * 到点就抛超时，界面立刻退出“加载中”，绝不让用户对着转圈干等。
-     * 底层线程会自己慢慢死掉，不再占着界面。
-     */
-    private val bg = kotlinx.coroutines.CoroutineScope(
-        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
-    )
-
-    /**
-     * 先把主机解析成具体地址，再用 5 秒短超时逐个试连，IPv4 优先。
-     * 安卓上 Socket.connect(host, port) 只会拿解析结果里的第一个地址；
-     * 万一第一个是 IPv6 而当前网络没有 IPv6（多数 4G/热点），就会一直卡到超时——
-     * 这就是「一直正在连接」的根因之一。
+     * 先把主机解析成具体地址，再用 4 秒短超时逐个试连，IPv4 优先。
+     * 安卓上 Socket.connect(host, port) 只用解析结果里的第一个地址；
+     * 若第一个是 IPv6 而当前网络没有 IPv6（多数 4G/热点），就会一直卡到超时。
      */
     fun reachableAddress(host: String, port: Int): java.net.InetAddress {
         val addrs = try {
@@ -208,22 +197,31 @@ object RemoteHub {
         for (a in v4 + v6) {
             tried.add(a.hostAddress ?: "")
             try {
-                java.net.Socket().use { sk -> sk.connect(java.net.InetSocketAddress(a, port), 5000) }
+                java.net.Socket().use { sk -> sk.connect(java.net.InetSocketAddress(a, port), 4000) }
                 return a
             } catch (t: Throwable) { last = t }
         }
         throw RuntimeException("连不上 $host:$port（试过 ${tried.joinToString("/")}），端口被屏蔽或服务器已停用", last)
     }
 
-    suspend fun <T> guard(ms: Long, block: () -> T): T {
-        val d = kotlinx.coroutines.CompletableDeferred<T>()
-        bg.launch {
-            try { d.complete(block()) } catch (t: Throwable) { d.completeExceptionally(t) }
+    /**
+     * 硬超时执行一段阻塞 IO：扔到独立线程，用 Future.get(ms) 等，
+     * 到点一定抛超时、一定返回，不依赖协程取消（取消打不断阻塞中的 socket）。
+     */
+    fun <T> blockingTimeout(ms: Long, block: () -> T): T {
+        val task = java.util.concurrent.FutureTask(block)
+        val th = Thread(task, "remote-io")
+        th.isDaemon = true
+        th.start()
+        return try {
+            task.get(ms, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            throw RuntimeException("timeout 等待 ${ms / 1000} 秒没有响应")
+        } catch (e: java.util.concurrent.ExecutionException) {
+            throw (e.cause ?: e)
         }
-        return kotlinx.coroutines.withTimeout(ms) { d.await() }
     }
 
-    /** 把技术异常翻成人话，指明是哪种原因 */
     fun explain(t: Throwable, e: RemoteEntry): String {
         val m = (t.message ?: "").lowercase()
         return when {
