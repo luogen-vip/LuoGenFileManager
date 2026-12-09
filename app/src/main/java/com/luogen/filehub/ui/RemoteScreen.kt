@@ -77,20 +77,36 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         }
     }
 
+    // 每次连接/进目录都算一代请求：点了返回或换了地址，旧请求回来直接丢掉，
+    // 不会把上一页的结果写进新页面，也不会因为旧请求没回来就让界面一直“忙”
+    val reqGen = remember { intArrayOf(0) }
+
+    fun saveEntry(e: RemoteEntry) {
+        saved = RemoteStore.upsert(ctx, e.copy(name = e.name.ifBlank { e.display() }))
+    }
+
     fun openConnect(e: RemoteEntry) {
+        // 先把这次编辑/新增的连接落盘：连不上也保留你刚改的地址，方便再改
+        saveEntry(e)
+        val gen = ++reqGen[0]
         busy = true; error = null; nodes = emptyList()
         conn = e
+        path = e.path.ifBlank { "/" }
+        // 旧的会话放到后台关掉，绝不在界面线程做网络收尾（这就是点返回会卡死的原因）
+        val old = fs
+        fs = null
+        if (old != null) scope.launch(Dispatchers.IO) { try { old.close() } catch (_: Throwable) {} }
         scope.launch {
             try {
                 val f = withContext(Dispatchers.IO) { RemoteHub.open(e) }
-                fs = f
+                if (gen != reqGen[0]) { withContext(Dispatchers.IO) { try { f.close() } catch (_: Throwable) {} } }; return@launch
                 val list = withContext(Dispatchers.IO) { f.list(e.path.ifBlank { "/" }) }
-                path = e.path.ifBlank { "/" }
+                if (gen != reqGen[0]) { withContext(Dispatchers.IO) { try { f.close() } catch (_: Throwable) {} } }; return@launch
+                fs = f
                 nodes = list
                 busy = false
-                // 记住这次成功连接：下次点一下就能用
-                saved = RemoteStore.upsert(ctx, e.copy(name = e.name.ifBlank { e.display() }))
             } catch (t: Throwable) {
+                if (gen != reqGen[0]) return@launch
                 busy = false
                 error = RemoteHub.explain(t, e)
             }
@@ -99,25 +115,65 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
 
     fun load(p: String) {
         val f = fs ?: return
+        val entry = conn ?: return
+        val gen = ++reqGen[0]
         busy = true; error = null
         scope.launch {
             try {
-                nodes = withContext(Dispatchers.IO) { f.list(p) }
+                val list = withContext(Dispatchers.IO) { f.list(p) }
+                if (gen != reqGen[0]) return@launch
+                nodes = list
                 path = p
-            } catch (t: Throwable) { error = RemoteHub.explain(t, conn!!) }
-            busy = false
+                busy = false
+            } catch (t: Throwable) {
+                if (gen != reqGen[0]) return@launch
+                busy = false
+                error = RemoteHub.explain(t, entry)
+            }
         }
     }
 
-    // 返回上一级：和右上角箭头走同一套逻辑，系统返回键也按层级退，不再一下跳回首页
+    // 返回上一级：和右上角箭头走同一套逻辑。
+    // 路径可能是相对路径（如 sub、sub/deep），也可能是连接里的起始目录（如 /music）。
     fun goUp() {
-        val p = path
-        val parent = p.trimEnd('/').substringBeforeLast('/', "")
-        if (p == "/" || p.isBlank() || parent.isBlank() || parent == p) {
-            try { fs?.close() } catch (_: Throwable) {}
-            fs = null; conn = null; nodes = emptyList(); error = null
+        reqGen[0]++          // 作废正在进行的加载，返回立刻生效
+        busy = false
+        error = null
+        val c = conn ?: return
+        val base = c.path.trim().trimEnd('/').ifBlank { "/" }
+        val cur = path.trim().trimEnd('/').ifBlank { "/" }
+        val parentRaw = cur.substringBeforeLast('/', "")
+        val atBase = cur == base || (base == "/" && (cur == "/" || cur.isBlank()))
+        if (atBase) {
+            val old = fs
+            fs = null; conn = null; nodes = emptyList(); path = "/"
+            if (old != null) scope.launch(Dispatchers.IO) { try { old.close() } catch (_: Throwable) {} }
+            return
+        }
+        val parent = when {
+            parentRaw.isBlank() -> base
+            parentRaw.startsWith("/") -> parentRaw
+            else -> "/" + parentRaw
+        }
+        if (parent == cur) {
+            val old = fs
+            fs = null; conn = null; nodes = emptyList(); path = "/"
+            if (old != null) scope.launch(Dispatchers.IO) { try { old.close() } catch (_: Throwable) {} }
         } else {
-            load(if (parent.startsWith("/")) parent else "/$parent")
+            val f = fs ?: return
+            val gen = ++reqGen[0]
+            busy = true
+            scope.launch {
+                try {
+                    val list = withContext(Dispatchers.IO) { f.list(parent) }
+                    if (gen != reqGen[0]) return@launch
+                    nodes = list; path = parent; busy = false
+                } catch (t: Throwable) {
+                    if (gen != reqGen[0]) return@launch
+                    busy = false
+                    error = RemoteHub.explain(t, c)
+                }
+            }
         }
     }
 
@@ -297,17 +353,28 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
+                fun buildEntry(): RemoteEntry {
                     val p = port.toIntOrNull() ?: RemoteHub.defaultPort(proto)
-                    val e = RemoteEntry(
+                    return RemoteEntry(
                         id = editing?.id ?: UUID.randomUUID().toString(),
                         proto = proto, host = host.trim(), port = p,
                         user = if (anon) "" else user.trim(), pass = if (anon) "" else pass,
                         path = pathText.trim().ifBlank { if (proto == "smb") "" else "/" }, name = name.trim()
                     )
-                    showAdd = false; editing = null
-                    openConnect(e)
-                }, enabled = host.isNotBlank()) { Text("连接") }
+                }
+                Row {
+                    // 只保存不连接：地址先落盘，连不连再单独决定
+                    TextButton(onClick = {
+                        saveEntry(buildEntry())
+                        showAdd = false; editing = null
+                    }, enabled = host.isNotBlank()) { Text("保存") }
+                    // 连接：先保存再连；连不上也保留这次改的地址，错误原因照实提示
+                    TextButton(onClick = {
+                        val e = buildEntry()
+                        showAdd = false; editing = null
+                        openConnect(e)
+                    }, enabled = host.isNotBlank()) { Text("连接") }
+                }
             },
             dismissButton = { TextButton(onClick = { showAdd = false; editing = null }) { Text("取消") } }
         )
