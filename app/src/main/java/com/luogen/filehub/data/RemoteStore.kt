@@ -11,6 +11,7 @@ import java.net.URL
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Vector
+import kotlinx.coroutines.launch
 
 /**
  * 远程存储（WebDAV / AList / FTP / FTPS / SFTP / SMB）：
@@ -178,6 +179,23 @@ interface RemoteFs {
 
 object RemoteHub {
 
+    /**
+     * 带硬超时的 IO 守卫：底层 socket 卡住时（比如被动模式数据端口被防火墙吞掉），
+     * 到点就抛超时，界面立刻退出“加载中”，绝不让用户对着转圈干等。
+     * 底层线程会自己慢慢死掉，不再占着界面。
+     */
+    private val bg = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
+    )
+
+    suspend fun <T> guard(ms: Long, block: () -> T): T {
+        val d = kotlinx.coroutines.CompletableDeferred<T>()
+        bg.launch {
+            try { d.complete(block()) } catch (t: Throwable) { d.completeExceptionally(t) }
+        }
+        return kotlinx.coroutines.withTimeout(ms) { d.await() }
+    }
+
     /** 把技术异常翻成人话，指明是哪种原因 */
     fun explain(t: Throwable, e: RemoteEntry): String {
         val m = (t.message ?: "").lowercase()
@@ -194,6 +212,7 @@ object RemoteHub {
             m.contains("ssl") || m.contains("tls") || m.contains("handshake") ||
                 m.contains("certificate") -> "加密握手失败：证书不受信任，或端口其实不是加密端口"
             m.contains("unsupported") || m.contains("protocol") -> "服务器不支持这个协议，或地址写成了别的服务"
+            m.contains("425") || m.contains("can't open data") -> "服务器拒绝了数据连接（425）：公共 FTP 常做限制，或防火墙挡住了被动端口"
             m.contains("550") -> "服务器拒绝该操作（通常是没权限或文件正被占用）"
             m.contains("no such file") || m.contains("not found") -> "文件/目录不存在"
             m.contains("space") -> "服务器空间不足"
@@ -343,17 +362,24 @@ object RemoteHub {
             if (secure) {
                 try { (c as org.apache.commons.net.ftp.FTPSClient).execPBSZ(0L); c.execPROT("P") } catch (_: Throwable) {}
             }
-            c.enterLocalPassiveMode()
             c.controlEncoding = "UTF-8"
             val ok = c.login(e.user.ifBlank { "anonymous" }, e.pass.ifBlank { if (e.user.isBlank()) "anonymous@" else "" })
-            if (!ok) throw RuntimeException("login failed")
+            if (!ok) throw RuntimeException("login failed ${c.replyString}")
+            // 登录后再开被动模式（有些服务器在登录前改模式会被重置）
+            c.enterLocalPassiveMode()
+            c.setDataTimeout(20000)
+            c.setBufferSize(64 * 1024)
+            try { c.setFileType(org.apache.commons.net.ftp.FTP.BINARY_FILE_TYPE) } catch (_: Throwable) {}
             c
         }
 
         override fun list(folder: String): List<RemoteNode> {
             val c = client
             val dir = if (folder.isBlank()) (e.path.ifBlank { "/" }) else folder
-            val files: Array<org.apache.commons.net.ftp.FTPFile> = c.listFiles(dir) ?: throw RuntimeException("list failed ${c.replyString}")
+            val files: Array<org.apache.commons.net.ftp.FTPFile> = c.listFiles(dir)
+                ?: throw RuntimeException("list failed ${c.replyString}")
+            // 数据连接被服务器拒绝时 listFiles 会返回空数组而不是抛异常，这里补上真实原因
+            if (files.isEmpty() && c.replyCode >= 400) throw RuntimeException("list failed ${c.replyCode} ${c.replyString}")
             return files.map {
                 RemoteNode(
                     name = it.name, dir = it.isDirectory,
