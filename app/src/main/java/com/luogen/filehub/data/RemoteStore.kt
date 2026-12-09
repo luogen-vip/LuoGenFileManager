@@ -27,6 +27,15 @@ data class RemoteEntry(
     val name: String = ""
 ) {
     fun display(): String = name.ifBlank { "${proto.uppercase()} · $host" }
+
+    /** 同一台服务器的身份：协议+主机+端口+账号+起始目录，任意一项不同才算另一条 */
+    fun key(): String = listOf(
+        proto.lowercase(),
+        host.trim().lowercase().removeSuffix("/"),
+        port.toString(),
+        user.trim().lowercase(),
+        path.trim().ifBlank { "/" }
+    ).joinToString("|")
 }
 
 data class RemoteNode(
@@ -63,7 +72,7 @@ object RemoteStore {
 
     fun save(ctx: Context, list: List<RemoteEntry>) {
         val arr = JSONArray()
-        list.forEach { e ->
+        dedupe(list).forEach { e ->
             arr.put(JSONObject().apply {
                 put("id", e.id); put("proto", e.proto); put("host", e.host)
                 put("port", e.port); put("user", e.user); put("pass", e.pass)
@@ -76,10 +85,24 @@ object RemoteStore {
 
     fun upsert(ctx: Context, e: RemoteEntry): List<RemoteEntry> {
         val cur = load(ctx).toMutableList()
-        val at = cur.indexOfFirst { it.id == e.id }
-        if (at >= 0) cur[at] = e else cur.add(0, e)
+        // 同一个地址（协议/主机/端口/账号/目录都相同）只留一条：
+        // 再点一次“添加”也只是更新原来那条，绝不堆出两个一模一样的连接
+        val sameKey = cur.filter { it.key() == e.key() }
+        val keepId = if (sameKey.any { it.id == e.id }) e.id else sameKey.firstOrNull()?.id ?: e.id
+        val merged = e.copy(id = keepId)
+        val at = cur.indexOfFirst { it.id == keepId }
+        if (at >= 0) cur[at] = merged else cur.add(0, merged)
+        cur.removeAll { it.id != keepId && it.key() == merged.key() }
         save(ctx, cur)
         return cur
+    }
+
+    /** 保存时顺手把历史遗留的重复条目也并掉（同 key 只留第一条） */
+    private fun dedupe(list: List<RemoteEntry>): List<RemoteEntry> {
+        val seen = HashSet<String>()
+        val out = ArrayList<RemoteEntry>(list.size)
+        list.forEach { if (seen.add(it.key())) out.add(it) }
+        return out
     }
 
     fun remove(ctx: Context, id: String): List<RemoteEntry> {
@@ -265,7 +288,14 @@ object RemoteHub {
                 val itemNorm = norm.substringAfter("://").substringAfter('/', "").trim('/')
                 if (itemNorm == selfNorm || (selfNorm.isEmpty() && itemNorm.isEmpty())) return@forEach
                 val name = norm.substringAfterLast('/').ifBlank { return@forEach }
-                out.add(RemoteNode(name, href, col, size, parseDate(lm)))
+                // 服务器给的是完整 href（含 /dav 前缀）；这里只留相对路径，
+                // 否则下一层再拼 base 会变成 /dav/dav/...，点文件夹就 404
+                val rel = when {
+                    selfNorm.isEmpty() -> itemNorm
+                    itemNorm.startsWith(selfNorm) -> itemNorm.removePrefix(selfNorm).trimStart('/')
+                    else -> itemNorm
+                }.ifBlank { name }
+                out.add(RemoteNode(name, rel, col, size, parseDate(lm)))
             }
             return out.sortedWith(compareByDescending<RemoteNode> { it.dir }.thenBy { it.name.lowercase() })
         }

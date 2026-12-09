@@ -273,12 +273,38 @@ class FileRepo(private val ctx: Context) {
         ).sortedByDescending { it.modified }
     }
 
-    /** 下载：Download 集合 + 最近 30 天新增文件（全盘，不限目录），按时间倒序 */
+    /** 数据库/附属日志这类系统文件不该混进「下载」列表（就是 .db 老是跳到最上面的原因） */
+    private fun looksSystemData(f: File): Boolean {
+        val n = f.name.lowercase()
+        val ext = n.substringAfterLast('.', "")
+        if (ext in setOf("db", "db-wal", "db-shm", "sqlite", "sqlite-wal", "sqlite-shm", "journal", "lock")) return true
+        if (n.endsWith("-wal") || n.endsWith("-shm") || n.endsWith("-journal")) return true
+        val p = f.absolutePath.lowercase()
+        return p.contains("/databases/") || p.contains("/shared_prefs/") || p.contains("/code_cache/")
+    }
+
+    /**
+     * 下载：Download 集合 + 最近 30 天新增文件（全盘，不限目录）+ 下载目录物理扫描。
+     * 物理扫描是为了「刚下载的 txt / zip / apk」——媒体库还没来得及收录时也不会漏。
+     * 数据库和它的 -wal/-shm 一律排除，否则截个图之后某个 .db 会莫名变成“最新”。
+     */
     fun downloads(): List<FileItem> {
         val map = LinkedHashMap<String, FileItem>()
+
+        fun put(f: File, fbTime: Long = 0L, fbSize: Long = 0L, fbMime: String = "") {
+            if (!f.isFile || looksSystemData(f)) return
+            val t = f.lastModified().takeIf { it > 0 } ?: fbTime
+            map[f.absolutePath] = FileItem(
+                path = f.absolutePath,
+                name = f.name,
+                size = f.length().takeIf { it > 0 } ?: fbSize,
+                modified = t,
+                mime = fbMime.ifBlank { TypeDetect.mimeOf(f.name) }
+            )
+        }
+
         if (Build.VERSION.SDK_INT >= 29) {
-            query(MediaStore.Downloads.EXTERNAL_CONTENT_URI)
-                .forEach { if (File(it.path).isFile) map[it.path] = it }
+            query(MediaStore.Downloads.EXTERNAL_CONTENT_URI).forEach { put(File(it.path), it.modified, it.size, it.mime) }
         }
         val cutoffSec = (System.currentTimeMillis() - 30L * 24 * 3600 * 1000) / 1000L
         // 只让 SQL 返回最近 30 天的行，避免全表扫完再做 File.exists
@@ -287,12 +313,24 @@ class FileRepo(private val ctx: Context) {
             selection = "${MediaStore.MediaColumns.DATE_MODIFIED} >= ?",
             selectionArgs = arrayOf(cutoffSec.toString()),
             sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
-        ).forEach {
-            if (File(it.path).isFile) map[it.path] = it
+        ).forEach { put(File(it.path), it.modified, it.size, it.mime) }
+
+        val roots = ArrayList<File>()
+        try { Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.let { roots.add(it) } } catch (_: Throwable) {}
+        try { ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { roots.add(it) } } catch (_: Throwable) {}
+        try { ctx.getExternalFilesDir(null)?.let { roots.add(it) } } catch (_: Throwable) {}
+
+        fun walk(d: File, depth: Int) {
+            val kids = try { d.listFiles() } catch (_: Throwable) { null } ?: return
+            for (k in kids) {
+                if (k.isDirectory) {
+                    if (depth < 3 && !k.name.startsWith(".")) walk(k, depth + 1)
+                } else put(k)
+            }
         }
-        return map.values.map {
-            it.copy(modified = File(it.path).lastModified().takeIf { m -> m > 0 } ?: it.modified)
-        }.sortedByDescending { it.modified }
+        roots.forEach { r -> try { if (r.exists() && r.isDirectory) walk(r, 1) } catch (_: Throwable) {} }
+
+        return map.values.sortedByDescending { it.modified }
     }
 
     fun favorites(): List<FileItem> {
