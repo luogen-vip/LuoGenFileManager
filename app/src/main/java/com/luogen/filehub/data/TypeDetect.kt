@@ -225,6 +225,12 @@ object TypeDetect {
             if (Lgx.isLgx(f)) return Lgx.catOfFile(f)
         }
         val byName = catOf(f.name, mime)
+        // Ogg 家族（ogg/oga/ogv/ogx/ogm/opus/spx）：同一个容器既能装音频也能装视频，
+        // 后缀常被改错，按包头里的编码标记判断（Theora=视频，Vorbis/Opus=音频）
+        val extName = f.name.substringAfterLast('.', "").lowercase()
+        if (extName in OggProbe.EXT) {
+            try { OggProbe.kind(f)?.let { return it } } catch (_: Throwable) {}
+        }
         // .img 两种身份：光盘/磁盘镜像 vs 图片。不再只看体积，真去读卷描述符/扇区，
         // 是光盘（PS1/PS2/PSP/GC/数据盘）就当镜像，认不出才是图片
         if (byName == Cat.IMAGE && f.name.substringAfterLast('.', "").lowercase() == "img") {
