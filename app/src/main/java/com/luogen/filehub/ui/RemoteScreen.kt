@@ -111,6 +111,11 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     var searchOpen by remember { mutableStateOf(false) }
     var searchText by remember { mutableStateOf("") }
     var searchResults by remember { mutableStateOf<List<RemoteNode>?>(null) }
+    var searching by remember { mutableStateOf(false) }
+    var searchNote by remember { mutableStateOf("") }
+    // 搜索单独开一条连接、单独代际；随时能停，不跟浏览抢同一条 FTP 连接
+    val searchGen = remember { intArrayOf(0) }
+    var searchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var saveNode by remember { mutableStateOf<RemoteNode?>(null) }
     var showMkdir by remember { mutableStateOf(false) }
     var mkdirText by remember { mutableStateOf("") }
@@ -129,6 +134,14 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     // 不会把上一页的结果写进新页面，也不会因为旧请求没回来就让界面一直“忙”
     val reqGen = remember { intArrayOf(0) }
 
+    fun cancelSearch() {
+        searchGen[0]++
+        try { searchJob?.cancel() } catch (_: Throwable) {}
+        searchJob = null
+        searching = false
+        searchNote = ""
+    }
+
     fun saveEntry(e: RemoteEntry) {
         saved = RemoteStore.upsert(ctx, e.copy(name = e.name.ifBlank { e.display() }))
     }
@@ -139,6 +152,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         val gen = ++reqGen[0]
         busy = true; error = null; nodes = emptyList()
         searchOpen = false; searchText = ""; searchResults = null
+        cancelSearch()
         stage = "正在连接 ${e.host}${if (e.port > 0) ":" + e.port else ""}…"
         conn = e
         path = e.path.ifBlank { "/" }
@@ -313,44 +327,76 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     }
 
     /** 在当前目录下面逐层找（最多 4 层、最多 40 个目录、200 条结果），服务器不支持搜索也能用 */
+    /**
+     * 搜索走独立连接：不占用正在浏览的那条连接，搜的时候照样能点文件夹。
+     * 每个目录单独 10 秒上限，卡住的目录直接跳过，整体最多 60 秒一定给结果。
+     */
     fun runSearch(q: String) {
         val entry = conn ?: return
         val word = q.trim()
         if (word.isBlank()) { toast = "先输入要搜索的关键字"; return }
         val root = path
-        val gen = ++reqGen[0]
-        busy = true; error = null
-        stage = "正在搜索「$word」…"
+        cancelSearch()
+        val gen = ++searchGen[0]
+        error = null
         searchResults = null
-        scope.launch {
+        searching = true
+        searchNote = "正在搜索「$word」…"
+        searchJob = scope.launch {
+            var own: RemoteFs? = null
             try {
-                val f = liveFs(entry, path)
-                val found = withContext(Dispatchers.IO) {
-                    RemoteHub.blockingTimeout(90000L) {
-                        val out = ArrayList<RemoteNode>()
-                        val queue = ArrayList<Pair<String, Int>>()
-                        queue.add(root to 0)
-                        var dirs = 0
-                        while (queue.isNotEmpty() && out.size < 200 && dirs < 40) {
-                            val cur = queue.removeAt(0)
-                            dirs++
-                            val list = try { f.list(cur.first) } catch (_: Throwable) { null } ?: continue
+                val res = withContext(Dispatchers.IO) {
+                    val deadline = System.currentTimeMillis() + 60000L
+                    own = RemoteHub.blockingTimeout(25000L) { RemoteHub.open(entry) }
+                    val out = ArrayList<RemoteNode>()
+                    val queue = ArrayList<Pair<String, Int>>()
+                    queue.add(root to 0)
+                    var dirs = 0
+                    var failed = 0
+                    while (queue.isNotEmpty() && out.size < 200 && dirs < 25) {
+                        if (gen != searchGen[0] || System.currentTimeMillis() > deadline) break
+                        val cur = queue.removeAt(0)
+                        dirs++
+                        val list = try {
+                            RemoteHub.blockingTimeout(10000L) { own!!.list(cur.first) }
+                        } catch (_: Throwable) { failed++; null }
+                        if (list != null) {
                             for (n in list) {
-                                if (n.name.contains(word, true)) out.add(n)
-                                if (n.dir && cur.second < 3) queue.add(n.path to cur.second + 1)
+                                if (gen != searchGen[0]) break
+                                if (n.name.contains(word, true) && out.size < 200) out.add(n)
+                                if (n.dir && cur.second < 3 && queue.size < 200) queue.add(n.path to cur.second + 1)
                             }
                         }
-                        out.toList()
+                        // 进度写回界面（在主线程）
+                        val d = dirs; val r = out.size; val fgd = failed
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            if (gen == searchGen[0]) searchNote = "正在搜索「$word」…已查 $d 个目录，找到 $r 个" +
+                                if (fgd > 0) "（$fgd 个目录打不开，已跳过）" else ""
+                        }
+                    }
+                    Pair(out.toList(), failed)
+                }
+                val found = res.first
+                val failed = res.second
+                if (gen == searchGen[0]) {
+                    searchResults = found
+                    searching = false
+                    searchNote = ""
+                    if (found.isEmpty() && failed > 0) {
+                        error = "搜索没搜到内容：有 $failed 个目录打不开（服务器限制目录列举或没权限），换个关键字或先点进去看看"
+                    } else {
+                        toast = if (found.isEmpty()) "没找到「$word」（在当前目录往下 3 层内）" else "找到 ${found.size} 个，点一下直接进/预览"
                     }
                 }
-                if (gen == reqGen[0]) {
-                    searchResults = found
-                    toast = if (found.isEmpty()) "没找到「$word」（只找当前目录往下 4 层）" else "找到 ${found.size} 个，点一下直接进/预览"
-                }
             } catch (t: Throwable) {
-                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+                if (gen == searchGen[0]) {
+                    searching = false
+                    searchNote = ""
+                    error = "搜索没完成：" + RemoteHub.explain(t, entry)
+                }
             } finally {
-                if (gen == reqGen[0]) { busy = false; stage = "" }
+                val o = own
+                if (o != null) withContext(Dispatchers.IO) { try { o.close() } catch (_: Throwable) {} }
             }
         }
     }
@@ -462,6 +508,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         }
         // 已经在最外层（或还没成功连上任何目录）：退出连接，回到连接列表
         searchOpen = false; searchText = ""; searchResults = null
+        cancelSearch()
         clearPreviewCache(ctx)
         val old = RemoteKeep.fs
         RemoteKeep.reset(closeFs = false)
@@ -521,12 +568,30 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                             modifier = Modifier.weight(1f).height(52.dp)
                         )
                         Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = { runSearch(searchText) },
-                            shape = RoundedCornerShape(22.dp),
-                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
-                            modifier = Modifier.height(48.dp)
-                        ) { Text("搜索", fontSize = 13.sp) }
+                        if (searching) {
+                            Button(
+                                onClick = { cancelSearch() },
+                                shape = RoundedCornerShape(22.dp),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                modifier = Modifier.height(48.dp)
+                            ) { Text("停止", fontSize = 13.sp) }
+                        } else {
+                            Button(
+                                onClick = { runSearch(searchText) },
+                                shape = RoundedCornerShape(22.dp),
+                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                                modifier = Modifier.height(48.dp)
+                            ) { Text("搜索", fontSize = 13.sp) }
+                        }
+                    }
+                    if (searching || searchNote.isNotBlank()) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (searching) {
+                                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            Text(searchNote, fontSize = 11.sp, color = TextDim, maxLines = 2)
+                        }
                     }
                 }
                 error?.let { msg ->
@@ -542,7 +607,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                         item {
                             Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("搜索结果 ${searchResults!!.size} 条 · 点一下直接进/预览", fontSize = 12.sp, color = TextDim, modifier = Modifier.weight(1f))
-                                TextButton(onClick = { searchResults = null }) { Text("清除", fontSize = 12.sp) }
+                                TextButton(onClick = { cancelSearch(); searchResults = null }) { Text("清除", fontSize = 12.sp) }
                             }
                         }
                     }
