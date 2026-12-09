@@ -785,6 +785,33 @@ private fun audioQueueFor(
     return list to list.indexOf(item.path).coerceAtLeast(0)
 }
 
+/** 按分类组队列：容器（lgxv/lgxi…）也算同类；当前项一定在队列里 */
+private fun mediaQueueFor(
+    item: com.luogen.filehub.model.FileItem,
+    siblings: List<com.luogen.filehub.model.FileItem>,
+    cat: com.luogen.filehub.model.Cat
+): Pair<List<String>, Int> {
+    fun isCat(it: com.luogen.filehub.model.FileItem): Boolean =
+        !it.isDir && try {
+            com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == cat
+        } catch (_: Throwable) { false }
+    var list = siblings.filter { isCat(it) }
+    if (!list.any { it.path == item.path }) {
+        val disk = try { File(item.path).parentFile?.listFiles() } catch (_: Throwable) { null }
+        if (!disk.isNullOrEmpty()) {
+            val fromDisk = disk.filter { it.isFile }.filter { f ->
+                try {
+                    com.luogen.filehub.data.TypeDetect.catOfFile(f) == cat
+                } catch (_: Throwable) { false }
+            }.sortedBy { it.name.lowercase() }
+                .map { com.luogen.filehub.model.FileItem(path = it.absolutePath, name = it.name, size = it.length(), modified = it.lastModified()) }
+            if (fromDisk.any { it.path == item.path }) list = fromDisk
+        }
+    }
+    val paths = if (list.any { it.path == item.path }) list.map { it.path } else listOf(item.path)
+    return paths to paths.indexOf(item.path).coerceAtLeast(0)
+}
+
 /** 统一的“打开文件”入口：按类型跳对应查看器 */
 private val WEB_EXT = setOf("html", "htm", "xhtml", "xht", "shtml", "shtm")
 
@@ -812,6 +839,23 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             // 队列一进去就是完整列表、返回位置也和别的音频一样，不用先在主线程解包卡一下
             val (list, idx) = audioQueueFor(item, siblings)
             nav.push(Screen.AudioView(list, idx))
+            return
+        }
+        if (kind == com.luogen.filehub.model.Cat.VIDEO) {
+            // 视频容器：和普通视频进同一个查看器，队列是“所有视频”（含容器），
+            // 每一段在播放前才在后台解包 —— 所以左右滑照样能滑、能播
+            val (list, idx) = mediaQueueFor(item, siblings, com.luogen.filehub.model.Cat.VIDEO)
+            val sameDir = File(item.path).parentFile?.absolutePath
+            val allSame = list.all { f -> File(f).parentFile?.absolutePath == sameDir }
+            nav.push(Screen.VideoView(list, idx, if (allSame) "dir" else "cat"))
+            return
+        }
+        if (kind == com.luogen.filehub.model.Cat.IMAGE) {
+            // 图片容器同理：缩略图和原图都由 Thumbs 解容器，队列不再退化成单张
+            val (list, idx) = mediaQueueFor(item, siblings, com.luogen.filehub.model.Cat.IMAGE)
+            val sameDir = File(item.path).parentFile?.absolutePath
+            val allSame = list.all { f -> File(f).parentFile?.absolutePath == sameDir }
+            nav.push(Screen.ImageView(list, idx, if (allSame) "dir" else "cat"))
             return
         }
         val out = try { com.luogen.filehub.data.Lgx.extract(ctx, file) } catch (_: Throwable) { null }

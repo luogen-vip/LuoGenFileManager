@@ -166,16 +166,29 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
         errorText = null
         try { player.stop(); player.clearMediaItems() } catch (_: Throwable) {}
         scope.launch {
+            // 罗根视频容器本身不是 mp4：播放/探测前先在后台解出真实文件（解出来的副本会复用）
+            val real = withContext(Dispatchers.IO) {
+                try {
+                    val f = File(path)
+                    if (com.luogen.filehub.data.Lgx.isLgx(f))
+                        com.luogen.filehub.data.Lgx.extract(ctx, f) ?: f
+                    else f
+                } catch (_: Throwable) { File(path) }
+            }
             val reason = withContext(Dispatchers.IO) {
-                try { com.luogen.filehub.data.VideoProbe.unsupportedReason(File(path)) } catch (_: Throwable) { null }
+                try { com.luogen.filehub.data.VideoProbe.unsupportedReason(real) } catch (_: Throwable) { null }
             }
             // 探测期间用户可能已经滑到别的片子：以当前 index 为准，别把结果盖回去
             if (index != i || pages.getOrNull(index) != path) return@launch
+            if (!real.isFile) {
+                errorText = "罗根容器解包失败：文件可能已被截断，这一段播不了"
+                return@launch
+            }
             if (reason != null) {
                 errorText = reason
                 return@launch
             }
-            player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+            player.setMediaItem(MediaItem.fromUri(Uri.fromFile(real)))
             player.prepare()
             player.playWhenReady = true
         }
