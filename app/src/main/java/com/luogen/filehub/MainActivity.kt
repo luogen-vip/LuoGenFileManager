@@ -744,6 +744,39 @@ private fun routeToScreen(route: String): Screen? {
     }
 }
 
+/** 这个文件名能不能交给内置播放器（lgxa 等罗根音频容器按内部 kind 判断） */
+private fun playableAudioName(name: String): Boolean {
+    val e = name.substringAfterLast('.', "").lowercase()
+    if (e in com.luogen.filehub.data.Lgx.EXTS)
+        return com.luogen.filehub.data.Lgx.catOfExt(e) == com.luogen.filehub.model.Cat.AUDIO
+    return com.luogen.filehub.data.AudioView.playable(name)
+}
+
+/**
+ * 播放队列：优先用当前页的兄弟列表（音频分类/搜索结果都算）；没有兄弟时扫同一目录补全。
+ * 只放“真能播”的（滤掉 0 字节和放不了的格式），避免队列里混进 0:00 的条目。
+ */
+private fun audioQueueFor(
+    item: com.luogen.filehub.model.FileItem,
+    siblings: List<com.luogen.filehub.model.FileItem>
+): Pair<List<String>, Int> {
+    fun ok(it: com.luogen.filehub.model.FileItem): Boolean =
+        !it.isDir && playableAudioName(it.name) &&
+            try { File(it.path).length() > 0L } catch (_: Throwable) { false }
+    var audios = siblings.filter { ok(it) }
+    if (!audios.any { it.path == item.path }) {
+        val disk = try { File(item.path).parentFile?.listFiles() } catch (_: Throwable) { null }
+        if (!disk.isNullOrEmpty()) {
+            val fromDisk = disk.filter { it.isFile && it.length() > 0L && playableAudioName(it.name) }
+                .sortedBy { it.name.lowercase() }
+                .map { com.luogen.filehub.model.FileItem(path = it.absolutePath, name = it.name, size = it.length(), modified = it.lastModified()) }
+            if (fromDisk.any { it.path == item.path }) audios = fromDisk
+        }
+    }
+    val list = if (audios.any { it.path == item.path }) audios.map { it.path } else listOf(item.path)
+    return list to list.indexOf(item.path).coerceAtLeast(0)
+}
+
 /** 统一的“打开文件”入口：按类型跳对应查看器 */
 private val WEB_EXT = setOf("html", "htm", "xhtml", "xht", "shtml", "shtm")
 
@@ -765,6 +798,14 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     }
     // 罗根 LGX1 容器：解包成真实文件，再走它原本的打开方式（画质/音质原样，不二次编码）
     if (com.luogen.filehub.data.Lgx.isLgx(file)) {
+        val kind = try { com.luogen.filehub.data.Lgx.catOfFile(file) } catch (_: Throwable) { com.luogen.filehub.model.Cat.FILE }
+        if (kind == com.luogen.filehub.model.Cat.AUDIO) {
+            // 罗根音频容器直接交给播放器（解包在后台线程按需做）：
+            // 队列一进去就是完整列表、返回位置也和别的音频一样，不用先在主线程解包卡一下
+            val (list, idx) = audioQueueFor(item, siblings)
+            nav.push(Screen.AudioView(list, idx))
+            return
+        }
         val out = try { com.luogen.filehub.data.Lgx.extract(ctx, file) } catch (_: Throwable) { null }
         if (out != null && out.exists()) {
             val dm = out.length()
@@ -890,13 +931,11 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             return
         }
         if (com.luogen.filehub.data.AudioView.playable(item.name)) {
-            var audios = siblings.filter {
-                com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == com.luogen.filehub.model.Cat.AUDIO
+            if (try { file.length() } catch (_: Throwable) { 0L } <= 0L) {
+                android.widget.Toast.makeText(ctx, "这个音频是 0 字节的空文件，播放不了：${item.name}", android.widget.Toast.LENGTH_LONG).show()
+                return
             }
-            // 注意：同目录补全必须放到播放线程里做（FileRepo 会扫媒体库+遍历罗根容器），
-            // 以前在这里同步扫一遍，单独放在一个文件夹里的 lgxa 一点就整页卡住
-            val list = if (audios.any { it.path == item.path }) audios.map { it.path } else listOf(item.path)
-            val idx = list.indexOf(item.path).coerceAtLeast(0)
+            val (list, idx) = audioQueueFor(item, siblings)
             nav.push(Screen.AudioView(list, idx))
             return
         }
@@ -1022,9 +1061,23 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             nav.push(Screen.VideoView(list, idx, scope))
         }
         com.luogen.filehub.model.Cat.AUDIO -> {
-            val audios = siblings.filter { com.luogen.filehub.data.TypeDetect.catOf(it.name, it.mime) == com.luogen.filehub.model.Cat.AUDIO }
-            val list = if (audios.any { it.path == item.path }) audios.map { it.path } else listOf(item.path)
-            val idx = list.indexOf(item.path).coerceAtLeast(0)
+            val len = try { file.length() } catch (_: Throwable) { 0L }
+            if (len <= 0L) {
+                android.widget.Toast.makeText(ctx, "这个音频是 0 字节的空文件，播放不了：${item.name}", android.widget.Toast.LENGTH_LONG).show()
+                return
+            }
+            if (!playableAudioName(item.name)) {
+                // 分类时被认成音频、但解码器放不了的（mod/xm/dss/vox/tak…）：
+                // 不要硬塞给播放器显示 0:00，能出波形/标签就给页面，不能就明说
+                val page = try { com.luogen.filehub.data.AudioView.page(ctx, file) } catch (_: Throwable) { null }
+                if (page != null) {
+                    nav.push(Screen.WebView(page))
+                } else {
+                    android.widget.Toast.makeText(ctx, "这个音频格式内置播放器放不了：${item.name}", android.widget.Toast.LENGTH_LONG).show()
+                }
+                return
+            }
+            val (list, idx) = audioQueueFor(item, siblings)
             nav.push(Screen.AudioView(list, idx))
         }
         com.luogen.filehub.model.Cat.ARCHIVE -> {
