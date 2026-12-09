@@ -263,8 +263,16 @@ object Thumbs {
         cache.get(key)?.let { return it }
         return withContext(Dispatchers.IO) {
             gate.acquire()
+            // 罗根图片容器不是真图片：先解出里面的原图，放大/原图才不会空白
+            var real = path
+            try {
+                val lf = File(path)
+                if (com.luogen.filehub.data.Lgx.isLgx(lf)) {
+                    com.luogen.filehub.data.Lgx.extract(ctx, lf)?.let { real = it.absolutePath }
+                }
+            } catch (_: Throwable) {}
             val bmp = try {
-                decodeAny(path, 0, keepColor = true)
+                decodeAny(real, 0, keepColor = true)
             } catch (_: Throwable) {
                 null
             } finally {
