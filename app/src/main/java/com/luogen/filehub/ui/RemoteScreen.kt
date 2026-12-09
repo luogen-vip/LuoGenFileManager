@@ -244,8 +244,15 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     fun previewNode(n: RemoteNode): Boolean {
         val entry = conn ?: return false
         // 只对真能看的内容取预览；apk/exe/压缩包这类不偷偷下载、不误触安装，交给长按菜单
-        val ext = n.name.substringAfterLast('.', "").lowercase()
-        if (ext !in PREVIEW_EXT) return false
+        val ext = if (n.name.contains('.')) n.name.substringAfterLast('.').lowercase() else ""
+        if (ext.isNotEmpty() && ext !in PREVIEW_EXT) {
+            toast = "这个格式（.$ext）不支持直接预览，可以用“下载到手机”或“另存为”存下来再看"
+            return true
+        }
+        if (ext.isEmpty() && n.size > 50L * 1024 * 1024) {
+            toast = "这个文件 ${sizeText(n.size)}，太大了，先下载再看"
+            return true
+        }
         if (n.size > 120L * 1024 * 1024) {
             toast = "这个文件 ${sizeText(n.size)}，太大了，直接「下载到手机」再看更稳"
             return true
@@ -673,7 +680,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     // 协议识别：看前缀、端口、域名特征（ftp. 开头这类），全部协议都生效
                     run {
                         val g = guessProtocols(host, port, proto)
-                        if (g != null && proto !in g.protos) {
+                        if (g != null) {
                             val sug = g.protos.first()
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -682,15 +689,18 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        "${g.reason}，看起来是 ${protoLabel(g.protos)}，当前选的是 ${proto.uppercase()}",
+                                        if (g.protos.isNotEmpty()) "${g.reason}，看起来是 ${protoLabel(g.protos)}，当前选的是 ${proto.uppercase()}"
+                                        else g.reason,
                                         fontSize = 12.sp,
                                         modifier = Modifier.weight(1f).padding(start = 10.dp, top = 8.dp, bottom = 8.dp)
                                     )
-                                    TextButton(onClick = {
-                                        proto = sug
-                                        port = RemoteHub.defaultPort(sug).toString()
-                                        if (sug != "webdav" && sug != "alist") host = stripScheme(host)
-                                    }) { Text("切换为 ${sug.uppercase()}") }
+                                    if (g.protos.isNotEmpty()) {
+                                        TextButton(onClick = {
+                                            proto = sug
+                                            port = RemoteHub.defaultPort(sug).toString()
+                                            if (sug != "webdav" && sug != "alist") host = stripScheme(host)
+                                        }) { Text("切换为 ${sug.uppercase()}") }
+                                    }
                                 }
                             }
                         }
@@ -755,10 +765,23 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     menuFor?.let { n ->
         AlertDialog(
             onDismissRequest = { menuFor = null },
-            title = { Text(n.name, fontSize = 16.sp) },
+            title = {
+                Text(
+                    n.name,
+                    fontSize = 15.sp,
+                    maxLines = 3,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+            },
             text = {
-                Column {
-                    Text("位置：${n.path}", fontSize = 11.sp, color = TextDim)
+                Column(Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "位置：${n.path}",
+                        fontSize = 11.sp,
+                        color = TextDim,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
                     Spacer(Modifier.height(8.dp))
                     if (!n.dir) TextButton(onClick = { menuFor = null; previewNode(n) }) { Text("预览") }
                     if (!n.dir) TextButton(onClick = { menuFor = null; saveNode = n; try { pickSave.launch(n.name) } catch (_: Throwable) { toast = "系统文件选择器打不开" } }) { Text("另存为…（选保存位置）") }
@@ -879,32 +902,44 @@ private fun protoLabel(ps: Set<String>): String = when {
 private data class ProtoGuess(val protos: Set<String>, val reason: String)
 
 /**
- * 从前缀 + 域名特征 + 端口一起判断，三者综合（端口是自动填的默认值，不能压过域名/前缀）：
+ * 前缀 + 域名特征 + 端口一起判断（端口是自动填的默认值，不能压过域名/前缀）：
  * 当前协议只要满足所有信号就不提示；有不满足就说明哪几条对不上，并给一键切换。
+ * 前缀完全不认识（如 s123://）也会明确提示，不是静默。
  */
 private fun guessProtocols(host: String, port: String, proto: String): ProtoGuess? {
     val raw = host.trim().lowercase()
     val signals = ArrayList<Pair<Set<String>, String>>()
 
     val scheme: Pair<Set<String>, String>? = when {
-        raw.startsWith("ftps://") -> setOf("ftps", "ftp") to "地址是 ftps:// 开头"
-        raw.startsWith("ftp://") -> setOf("ftp", "ftps") to "地址是 ftp:// 开头"
-        raw.startsWith("sftp://") -> setOf("sftp") to "地址是 sftp:// 开头"
-        raw.startsWith("smb://") || raw.startsWith("cifs://") -> setOf("smb") to "地址是 smb:// 开头"
+        raw.startsWith("ftps://") || raw.startsWith("ftpes://") || raw.startsWith("ftp+ssl://") ->
+            setOf("ftps", "ftp") to "地址是加密 FTP（ftps://）开头"
+        raw.startsWith("ftp://") -> setOf("ftp", "ftps") to "地址是 ftp:// 开头（也兼容 FTPS）"
+        raw.startsWith("sftp://") || raw.startsWith("ssh://") -> setOf("sftp") to "地址是 SFTP（ssh://）开头"
+        raw.startsWith("smb://") || raw.startsWith("cifs://") -> setOf("smb") to "地址是 SMB/CIFS 开头"
         raw.startsWith("alist://") -> setOf("alist", "webdav") to "地址是 alist:// 开头"
         raw.startsWith("webdavs://") || raw.startsWith("davs://") -> setOf("webdav", "alist") to "地址是 webdavs:// 开头"
         raw.startsWith("webdav://") || raw.startsWith("dav://") -> setOf("webdav", "alist") to "地址是 webdav:// 开头"
         raw.startsWith("http://") || raw.startsWith("https://") -> setOf("webdav", "alist") to "地址是 http(s):// 开头"
-        else -> null
+        else -> {
+            // 写了前缀却不在支持列表里：直接告诉他这个前缀我们不认
+            val sc = Regex("^([a-z][a-z0-9+.-]*)://").find(raw)?.groupValues?.get(1)
+            if (sc != null) {
+                signals.add(emptySet<String>() to "地址前缀“${sc}://”不是这里支持的任何一种协议（支持 ftp、ftps、sftp、smb、webdav、dav、alist、http(s)）")
+            }
+            null
+        }
     }
     scheme?.let { signals.add(it) }
 
     val hostName = raw.substringBefore('/').substringBefore(':')
     val domain: Pair<Set<String>, String>? = when {
+        hostName.startsWith("ftps.") || hostName.startsWith("ftpes.") || hostName.startsWith("ftps-") ->
+            setOf("ftps", "ftp") to "域名 $hostName 是加密 FTP（FTPS）主机"
         hostName.startsWith("ftp.") || hostName.startsWith("ftp-") || hostName.contains(".ftp.") ||
             hostName.endsWith("-ftp") -> setOf("ftp", "ftps") to "域名 $hostName 是 FTP 主机"
-        hostName.startsWith("sftp.") -> setOf("sftp") to "域名 $hostName 是 SFTP 主机"
-        hostName.startsWith("smb.") || hostName.startsWith("cifs.") -> setOf("smb") to "域名 $hostName 是 SMB 主机"
+        hostName.startsWith("sftp.") || hostName.startsWith("ssh.") -> setOf("sftp") to "域名 $hostName 是 SFTP 主机"
+        hostName.startsWith("smb.") || hostName.startsWith("cifs.") || hostName.startsWith("nas.") ->
+            setOf("smb") to "域名 $hostName 是 SMB/NAS 主机"
         hostName.startsWith("webdav.") || hostName.startsWith("dav.") ||
             hostName.contains("nextcloud") || hostName.contains("owncloud") ->
             setOf("webdav", "alist") to "域名 $hostName 是 WebDAV 服务"
@@ -913,9 +948,9 @@ private fun guessProtocols(host: String, port: String, proto: String): ProtoGues
     domain?.let { signals.add(it) }
 
     when (port.trim().toIntOrNull()) {
-        21 -> signals.add(setOf("ftp", "ftps") to "端口 21 是 FTP 的")
+        21, 2121 -> signals.add(setOf("ftp", "ftps") to "端口 $port 是 FTP 的")
         990 -> signals.add(setOf("ftps", "ftp") to "端口 990 是 FTPS 的")
-        22 -> signals.add(setOf("sftp") to "端口 22 是 SFTP 的")
+        22, 2222 -> signals.add(setOf("sftp") to "端口 $port 是 SFTP 的")
         445 -> signals.add(setOf("smb") to "端口 445 是 SMB 的")
         5244 -> signals.add(setOf("alist", "webdav") to "端口 5244 是 AList 的")
     }
@@ -923,10 +958,10 @@ private fun guessProtocols(host: String, port: String, proto: String): ProtoGues
     if (signals.isEmpty()) return null
     if (signals.all { proto in it.first }) return null
 
-    // 只报那些“当前协议对不上”的信号
     val bad = signals.filter { proto !in it.first }
-    val inter = bad.drop(1).fold(bad.first().first) { acc, p -> acc.intersect(p.first) }
-    val protos = if (inter.isNotEmpty()) inter else bad.first().first
+    val inter = if (bad.isEmpty()) emptySet<String>()
+        else bad.drop(1).fold(bad.first().first) { acc, p -> acc.intersect(p.first) }
+    val protos = if (inter.isNotEmpty()) inter else bad.firstOrNull()?.first ?: emptySet()
     return ProtoGuess(protos, bad.joinToString("；") { it.second })
 }
 
@@ -938,7 +973,11 @@ private val PREVIEW_EXT = setOf(
     "txt", "md", "json", "xml", "html", "htm", "css", "js", "kt", "java", "py", "log", "csv",
     "ini", "conf", "yml", "yaml", "sh", "sql", "pdf", "epub",
     "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf",
-    "srt", "ass", "vtt", "lrc", "cbz"
+    "srt", "ass", "vtt", "lrc", "cbz",
+    "readme", "license", "licence", "changelog", "makefile", "install", "copying",
+    "authors", "notice", "version", "todo", "manifest", "gemfile", "dockerfile",
+    "tex", "rst", "toml", "properties", "gradle", "kts", "bat", "ps1", "cmd", "pl", "rb", "php",
+    "c", "h", "cpp", "hpp", "go", "rs", "swift", "ts", "tsx", "jsx", "vue", "lua", "asm", "s"
 )
 
 /** 预览缓存整目录清掉：预览只留当前一个文件，不让缓存越堆越多 */
