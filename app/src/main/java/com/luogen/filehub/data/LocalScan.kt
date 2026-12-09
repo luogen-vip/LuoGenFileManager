@@ -149,6 +149,12 @@ object LocalScan {
                 startArcRebuild()
             }
         }
+        if (arcAt == 0L) {
+            val fresh = buildArchives()
+            synchronized(lock) { arcCache = fresh; arcAt = System.currentTimeMillis() }
+            saveArc(fresh)
+            return fresh
+        }
         if (ready) return synchronized(lock) { arcCache }
         if (empty) {
             val fresh = buildArchives()
@@ -205,6 +211,49 @@ object LocalScan {
         return out
     }
 
+    // ---------------- 最近写入的文件兜底 ----------------
+
+    /**
+     * 刚下载/刚保存的文件，媒体库和全盘缓存都可能慢半拍。
+     * 这里只翻常用的几个目录（两层深），把 24 小时内改过的同类文件直接并到结果前面，
+     * 保证“最新那个”永远在列表里（排序仍由列表页按时间倒序做）。
+     */
+    private fun recentDocsOverlay(base: List<FileItem>): List<FileItem> {
+        val fresh = recentFiles(86_400_000L) { name ->
+            name.substringAfterLast('.', "").lowercase() in TypeDetect.DOC_EXT
+        }
+        if (fresh.isEmpty()) return base
+        val have = base.mapTo(HashSet()) { it.path }
+        val add = fresh.filter { it.path !in have }
+        return if (add.isEmpty()) base else base + add
+    }
+
+    private fun recentFiles(windowMs: Long, match: (String) -> Boolean): List<FileItem> {
+        val root = Environment.getExternalStorageDirectory()
+        val since = System.currentTimeMillis() - windowMs
+        val out = ArrayList<FileItem>()
+        val dirs = ArrayList<File>()
+        listOf("Download", "Downloads", "Documents", "Desktop").forEach { dirs.add(File(root, it)) }
+        var scanned = 0
+        fun walk(d: File, depth: Int) {
+            if (scanned > 600) return
+            val list = try { d.listFiles() } catch (_: Throwable) { null } ?: return
+            scanned++
+            for (f in list) {
+                if (f.isDirectory) {
+                    if (depth < 2 && !f.name.startsWith(".")) walk(f, depth + 1)
+                } else {
+                    if (f.length() <= 0L) continue
+                    val mt = try { f.lastModified() } catch (_: Throwable) { 0L }
+                    if (mt < since || !match(f.name)) continue
+                    out.add(FileItem(path = f.absolutePath, name = f.name, size = f.length(), modified = mt, mime = ""))
+                }
+            }
+        }
+        dirs.forEach { if (it.exists()) walk(it, 1) }
+        return out.sortedByDescending { it.modified }
+    }
+
     // ---------------- 文档目录 ----------------
 
     fun docs(limit: Int = 600): List<FileItem> {
@@ -224,14 +273,22 @@ object LocalScan {
                 startDocsRebuild(limit)
             }
         }
-        if (ready) return synchronized(lock) { docCache }
+        if (docAt == 0L) {
+            // 刚被 invalidate（新建/下载/改名后）：必须同步重建，不能先拿旧列表，
+            // 否则就是“刚下载的文档搜索能看到、文档分类里没有”
+            val fresh = buildDocs(limit)
+            synchronized(lock) { docCache = fresh; docAt = System.currentTimeMillis() }
+            saveDocs(fresh)
+            return recentDocsOverlay(fresh)
+        }
+        if (ready) return recentDocsOverlay(synchronized(lock) { docCache })
         if (empty) {
             val fresh = buildDocs(limit)
             synchronized(lock) { docCache = fresh; docAt = System.currentTimeMillis() }
             saveDocs(fresh)
-            return fresh
+            return recentDocsOverlay(fresh)
         }
-        return synchronized(lock) { docCache }
+        return recentDocsOverlay(synchronized(lock) { docCache })
     }
 
     private fun startDocsRebuild(limit: Int) {

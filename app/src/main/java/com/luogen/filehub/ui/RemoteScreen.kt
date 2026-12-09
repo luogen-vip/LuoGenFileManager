@@ -330,7 +330,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                         tmp.inputStream().use { it.copyTo(os, 64 * 1024) }
                     } ?: throw RuntimeException("这个位置写不进去（可能是只读目录）")
                 }
-                if (gen == reqGen[0]) toast = "已保存：${n.name}"
+                if (gen == reqGen[0]) { toast = "已保存：${n.name}"; AppState.markDataChanged() }
             } catch (t: Throwable) {
                 if (gen == reqGen[0]) showErr(RemoteHub.explain(t, entry))
             } finally {
@@ -887,6 +887,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                                 val out = File(dir, n.name)
                                 withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(120000L) { f.download(n, out) } }
                                 toast = "已下载到 ${out.absolutePath}"
+                                AppState.markDataChanged()
                             } catch (t: Throwable) { toast = RemoteHub.explain(t, e) }
                             busy = false
                         }
