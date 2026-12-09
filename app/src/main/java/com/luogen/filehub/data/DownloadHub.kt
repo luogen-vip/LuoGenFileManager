@@ -428,6 +428,7 @@ object DownloadHub {
             it.copy(status = DlItem.DONE, done = total, total = total, path = target.absolutePath, err = null)
         }
         save(ctx)
+        try { com.luogen.filehub.ui.AppState.markDataChanged() } catch (_: Throwable) {}
         DownloadNotify.done(ctx, list.firstOrNull { it.id == item.id } ?: item)
     }
 
@@ -505,7 +506,8 @@ object DownloadHub {
                     it.copy(status = DlItem.DONE, done = done, total = if (total > 0) total else done, path = target.absolutePath, err = null)
                 }
                 save(ctx)
-                DownloadNotify.done(ctx, list.firstOrNull { it.id == item.id } ?: item)
+                try { com.luogen.filehub.ui.AppState.markDataChanged() } catch (_: Throwable) {}
+        DownloadNotify.done(ctx, list.firstOrNull { it.id == item.id } ?: item)
                 return
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
