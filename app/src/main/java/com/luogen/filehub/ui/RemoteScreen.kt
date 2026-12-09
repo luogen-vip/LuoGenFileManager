@@ -24,8 +24,11 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -79,6 +82,15 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     var fs by remember { mutableStateOf<RemoteFs?>(null) }
     var menuFor by remember { mutableStateOf<RemoteNode?>(null) }
     var infoFor by remember { mutableStateOf<RemoteNode?>(null) }
+    // 搜索 / 另存为 / 新建文件夹
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchText by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<RemoteNode>?>(null) }
+    var saveNode by remember { mutableStateOf<RemoteNode?>(null) }
+    var showMkdir by remember { mutableStateOf(false) }
+    var mkdirText by remember { mutableStateOf("") }
+    // 预览缓存：每次预览前整目录清空，只留当前一个文件，退页面时再清一遍
+    DisposableEffect(Unit) { onDispose { clearPreviewCache(ctx) } }
     val scope = rememberCoroutineScope()
 
     // 从地址栏/搜索框带进来的地址：解析后直接弹连接确认
@@ -182,6 +194,148 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         if (u != null) uploadUri(u)
     }
 
+    fun previewNode(n: RemoteNode): Boolean {
+        val f = fs ?: return false
+        val entry = conn ?: return false
+        // 只对真能看的内容取预览；apk/exe/压缩包这类不偷偷下载、不误触安装，交给长按菜单
+        val ext = n.name.substringAfterLast('.', "").lowercase()
+        if (ext !in PREVIEW_EXT) return false
+        if (n.size > 120L * 1024 * 1024) {
+            toast = "这个文件 ${sizeText(n.size)}，太大了，直接「下载到手机」再看更稳"
+            return true
+        }
+        clearPreviewCache(ctx)
+        val gen = ++reqGen[0]
+        busy = true; error = null
+        stage = "正在取预览：${n.name}"
+        scope.launch {
+            val out = File(File(ctx.cacheDir, "remote_prev"), safeName(n.name))
+            try {
+                withContext(Dispatchers.IO) {
+                    RemoteHub.blockingTimeout(if (n.size > 20L * 1024 * 1024) 300000L else 120000L) { f.download(n, out) }
+                }
+                if (gen == reqGen[0]) {
+                    openItem(ctx, nav, com.luogen.filehub.model.FileItem(
+                        path = out.absolutePath, name = out.name, size = out.length(), modified = n.modified, mime = ""
+                    ), emptyList())
+                }
+            } catch (t: Throwable) {
+                if (gen == reqGen[0]) {
+                    error = RemoteHub.explain(t, entry) + "（可以先长按「下载到手机」）"
+                    try { out.delete() } catch (_: Throwable) {}
+                }
+            } finally {
+                if (gen == reqGen[0]) { busy = false; stage = "" }
+            }
+        }
+        return true
+    }
+
+    fun saveAs(uri: android.net.Uri, n: RemoteNode) {
+        val f = fs ?: return
+        val entry = conn ?: return
+        val gen = ++reqGen[0]
+        busy = true; error = null
+        stage = "正在保存 ${n.name} …"
+        scope.launch {
+            val tmp = File(File(ctx.cacheDir, "remote_prev"), safeName(n.name))
+            try {
+                withContext(Dispatchers.IO) {
+                    RemoteHub.blockingTimeout(if (n.size > 20L * 1024 * 1024) 300000L else 120000L) { f.download(n, tmp) }
+                    ctx.contentResolver.openOutputStream(uri)?.use { os ->
+                        tmp.inputStream().use { it.copyTo(os, 64 * 1024) }
+                    } ?: throw RuntimeException("这个位置写不进去（可能是只读目录）")
+                }
+                if (gen == reqGen[0]) toast = "已保存：${n.name}"
+            } catch (t: Throwable) {
+                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+            } finally {
+                try { tmp.delete() } catch (_: Throwable) {}
+                if (gen == reqGen[0]) { busy = false; stage = "" }
+            }
+        }
+    }
+
+    /** 在当前目录下面逐层找（最多 4 层、最多 40 个目录、200 条结果），服务器不支持搜索也能用 */
+    fun runSearch(q: String) {
+        val f = fs ?: return
+        val entry = conn ?: return
+        val word = q.trim()
+        if (word.isBlank()) { toast = "先输入要搜索的关键字"; return }
+        val root = path
+        val gen = ++reqGen[0]
+        busy = true; error = null
+        stage = "正在搜索「$word」…"
+        searchResults = null
+        scope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) {
+                    RemoteHub.blockingTimeout(90000L) {
+                        val out = ArrayList<RemoteNode>()
+                        val queue = ArrayList<Pair<String, Int>>()
+                        queue.add(root to 0)
+                        var dirs = 0
+                        while (queue.isNotEmpty() && out.size < 200 && dirs < 40) {
+                            val cur = queue.removeAt(0)
+                            dirs++
+                            val list = try { f.list(cur.first) } catch (_: Throwable) { null } ?: continue
+                            for (n in list) {
+                                if (n.name.contains(word, true)) out.add(n)
+                                if (n.dir && cur.second < 3) queue.add(n.path to cur.second + 1)
+                            }
+                        }
+                        out.toList()
+                    }
+                }
+                if (gen == reqGen[0]) {
+                    searchResults = found
+                    toast = if (found.isEmpty()) "没找到「$word」（只找当前目录往下 4 层）" else "找到 ${found.size} 个，点一下直接进/预览"
+                }
+            } catch (t: Throwable) {
+                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+            } finally {
+                if (gen == reqGen[0]) { busy = false; stage = "" }
+            }
+        }
+    }
+
+    // 另存为：直接写到你选的位置（系统文件选择器，不占额外空间）
+    val pickSave = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val n = saveNode
+        saveNode = null
+        if (uri != null && n != null) saveAs(uri, n)
+    }
+
+    fun doMkdir() {
+        val f = fs ?: return
+        val entry = conn ?: return
+        val nm = mkdirText.trim()
+        if (nm.isBlank()) { toast = "给文件夹起个名字"; return }
+        val dir = path
+        val gen = ++reqGen[0]
+        busy = true; error = null
+        stage = "正在新建 $nm …"
+        showMkdir = false
+        scope.launch {
+            try {
+                val np = (if (dir.endsWith("/")) dir else "$dir/") + nm
+                withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(30000L) { f.mkdir(np) } }
+                val list = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(dir) } }
+                if (gen == reqGen[0]) {
+                    nodes = list
+                    searchResults = null
+                    if (hist.isNotEmpty() && hist.last().first == dir) hist[hist.lastIndex] = dir to list
+                    mkdirText = ""
+                    toast = "已新建文件夹：$nm"
+                }
+            } catch (t: Throwable) {
+                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+            } finally {
+                if (gen == reqGen[0]) { busy = false; stage = "" }
+            }
+        }
+    }
+
     fun load(p: String) {
         val f = fs ?: return
         val entry = conn ?: return
@@ -241,7 +395,11 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     IconButton(onClick = { goUp() }) { Icon(Icons.Filled.ArrowBack, "返回") }
                 },
                 actions = {
-                    IconButton(onClick = { load(path) }) { Icon(Icons.Filled.Cloud, "刷新") }
+                    IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) { searchText = ""; searchResults = null } }) {
+                        Icon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, "搜索")
+                    }
+                    IconButton(onClick = { mkdirText = ""; showMkdir = true }) { Icon(Icons.Filled.CreateNewFolder, "新建文件夹") }
+                    IconButton(onClick = { load(path); searchResults = null }) { Icon(Icons.Filled.Cloud, "刷新") }
                     IconButton(onClick = {
                         try { pickUpload.launch("*/*") } catch (_: Throwable) { toast = "系统文件选择器打不开" }
                     }) { Icon(Icons.Filled.CloudUpload, "上传文件") }
@@ -260,17 +418,40 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                         )
                     }
                 }
+                if (searchOpen) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = searchText, onValueChange = { searchText = it },
+                            placeholder = { Text("在当前目录里搜（往下 4 层）", fontSize = 12.sp) },
+                            singleLine = true, modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(onClick = { runSearch(searchText) }) { Text("搜索", fontSize = 12.sp) }
+                    }
+                }
                 error?.let { msg ->
                     Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.padding(12.dp).clip(RoundedCornerShape(10.dp))) {
                         Text(msg, color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
                     }
                 }
+                val shown = searchResults ?: nodes
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(nodes, key = { it.path + it.name }) { n ->
+                    if (searchResults != null) {
+                        item {
+                            Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("搜索结果 ${searchResults!!.size} 条 · 点一下直接进/预览", fontSize = 12.sp, color = TextDim, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { searchResults = null }) { Text("清除", fontSize = 12.sp) }
+                            }
+                        }
+                    }
+                    items(shown, key = { it.path + it.name }) { n ->
                         Row(
                             Modifier.fillMaxWidth()
                                 .combinedClickable(
-                                    onClick = { if (n.dir) load(n.path) else infoFor = n },
+                                    onClick = {
+                                        if (n.dir) { searchResults = null; load(n.path) }
+                                        else if (!previewNode(n)) infoFor = n
+                                    },
                                     onLongClick = { menuFor = n }
                                 )
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -293,9 +474,12 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                         }
                         HorizontalDivider(color = SurfaceDark2, thickness = 1.dp)
                     }
-                    if (nodes.isEmpty() && !busy && error == null) {
+                    if (shown.isEmpty() && !busy && error == null) {
                         item {
-                            Text("这个目录是空的", color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(24.dp))
+                            Text(
+                                if (searchResults != null) "没有匹配的文件" else "这个目录是空的",
+                                color = TextDim, fontSize = 13.sp, modifier = Modifier.padding(24.dp)
+                            )
                         }
                     }
                 }
@@ -487,6 +671,8 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 Column {
                     Text("位置：${n.path}", fontSize = 11.sp, color = TextDim)
                     Spacer(Modifier.height(8.dp))
+                    if (!n.dir) TextButton(onClick = { menuFor = null; previewNode(n) }) { Text("预览") }
+                    if (!n.dir) TextButton(onClick = { menuFor = null; saveNode = n; try { pickSave.launch(n.name) } catch (_: Throwable) { toast = "系统文件选择器打不开" } }) { Text("另存为…（选保存位置）") }
                     if (!n.dir) TextButton(onClick = {
                         val f = fs ?: return@TextButton
                         val e = conn ?: return@TextButton
@@ -524,6 +710,22 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         )
     }
 
+    if (showMkdir) {
+        AlertDialog(
+            onDismissRequest = { showMkdir = false },
+            title = { Text("新建文件夹", fontSize = 16.sp) },
+            text = {
+                Column {
+                    Text("会建在当前目录：$path", fontSize = 11.sp, color = TextDim)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = mkdirText, onValueChange = { mkdirText = it }, label = { Text("文件夹名") }, singleLine = true)
+                }
+            },
+            confirmButton = { TextButton(onClick = { doMkdir() }) { Text("新建") } },
+            dismissButton = { TextButton(onClick = { showMkdir = false }) { Text("取消") } }
+        )
+    }
+
     infoFor?.let { n ->
         val e = conn
         AlertDialog(
@@ -552,6 +754,28 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         )
     }
 }
+
+/** 点一下就能直接看的内容（其余类型不取预览，避免误下载/误安装） */
+private val PREVIEW_EXT = setOf(
+    "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "ico", "svg", "svgz",
+    "mp4", "mkv", "webm", "avi", "mov", "3gp", "m4v", "ts", "flv", "wmv",
+    "mp3", "flac", "wav", "aac", "m4a", "ogg", "oga", "opus", "ape", "wma", "aiff", "amr",
+    "txt", "md", "json", "xml", "html", "htm", "css", "js", "kt", "java", "py", "log", "csv",
+    "ini", "conf", "yml", "yaml", "sh", "sql", "pdf", "epub",
+    "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf",
+    "srt", "ass", "vtt", "lrc", "cbz"
+)
+
+/** 预览缓存整目录清掉：预览只留当前一个文件，不让缓存越堆越多 */
+private fun clearPreviewCache(ctx: Context) {
+    try {
+        val d = File(ctx.cacheDir, "remote_prev")
+        if (d.exists()) d.listFiles()?.forEach { try { it.delete() } catch (_: Throwable) {} }
+        d.delete()
+    } catch (_: Throwable) {}
+}
+
+private fun safeName(n: String): String = n.replace('/', '_').replace('\\', '_').take(120)
 
 private fun sizeText(b: Long): String {
     if (b <= 0) return "0 B"
