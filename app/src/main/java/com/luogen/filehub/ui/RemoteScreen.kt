@@ -73,10 +73,12 @@ private object RemoteKeep {
     val hist = mutableStateListOf<Pair<String, List<RemoteNode>>>()
     /** 连接列表滚动到第几项，回来还在原位 */
     var savedIndex by mutableStateOf(0)
+    /** 每个远程目录上次滚到第几项：预览回来还停在原来那个文件上 */
+    val scroll = mutableStateMapOf<String, Int>()
 
     fun reset(closeFs: Boolean) {
         if (closeFs) { try { fs?.close() } catch (_: Throwable) {} }
-        fs = null; conn = null; path = "/"; nodes = emptyList(); hist.clear()
+        fs = null; conn = null; path = "/"; nodes = emptyList(); hist.clear(); scroll.clear()
     }
 }
 
@@ -112,6 +114,8 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     var saveNode by remember { mutableStateOf<RemoteNode?>(null) }
     var showMkdir by remember { mutableStateOf(false) }
     var mkdirText by remember { mutableStateOf("") }
+    var renameFor by remember { mutableStateOf<RemoteNode?>(null) }
+    var renameText by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
 
     // 从地址栏/搜索框带进来的地址：解析后直接弹连接确认
@@ -252,8 +256,9 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         stage = "正在取预览：${n.name}"
         scope.launch {
             val out = File(File(ctx.cacheDir, "remote_prev"), safeName(n.name))
+            val dir0 = path
             try {
-                val f = liveFs(entry, path)
+                val f = liveFs(entry, dir0)
                 withContext(Dispatchers.IO) {
                     RemoteHub.blockingTimeout(if (n.size > 20L * 1024 * 1024) 300000L else 120000L) { f.download(n, out) }
                 }
@@ -281,8 +286,9 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         stage = "正在保存 ${n.name} …"
         scope.launch {
             val tmp = File(File(ctx.cacheDir, "remote_prev"), safeName(n.name))
+            val dir0 = path
             try {
-                val f = liveFs(entry, path)
+                val f = liveFs(entry, dir0)
                 withContext(Dispatchers.IO) {
                     RemoteHub.blockingTimeout(if (n.size > 20L * 1024 * 1024) 300000L else 120000L) { f.download(n, tmp) }
                     ctx.contentResolver.openOutputStream(uri)?.use { os ->
@@ -347,6 +353,38 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         val n = saveNode
         saveNode = null
         if (uri != null && n != null) saveAs(uri, n)
+    }
+
+    fun doRename() {
+        val entry = conn ?: return
+        val n = renameFor ?: return
+        val nm = renameText.trim()
+        val dir = path
+        if (nm.isBlank()) { toast = "名字不能为空"; return }
+        if (nm.contains("/") || nm.contains("\\")) { toast = "名字里不能带斜杠"; return }
+        if (nm == n.name) { renameFor = null; return }
+        val gen = ++reqGen[0]
+        busy = true; error = null
+        stage = "正在重命名为 $nm …"
+        renameFor = null
+        scope.launch {
+            try {
+                val f = liveFs(entry, dir)
+                withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(30000L) { f.rename(n, nm) } }
+                val list = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(dir) } }
+                if (gen == reqGen[0]) {
+                    nodes = list
+                    searchResults = null
+                    if (hist.isNotEmpty() && hist.last().first == dir) hist[hist.lastIndex] = dir to list
+                    renameText = ""
+                    toast = "已重命名为：$nm"
+                }
+            } catch (t: Throwable) {
+                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+            } finally {
+                if (gen == reqGen[0]) { busy = false; stage = "" }
+            }
+        }
     }
 
     fun doMkdir() {
@@ -490,7 +528,9 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     }
                 }
                 val shown = searchResults ?: nodes
-                LazyColumn(Modifier.fillMaxSize()) {
+                val listState = remember(path) { androidx.compose.foundation.lazy.LazyListState(RemoteKeep.scroll[path] ?: 0) }
+                LaunchedEffect(listState.firstVisibleItemIndex, path) { RemoteKeep.scroll[path] = listState.firstVisibleItemIndex }
+                LazyColumn(Modifier.fillMaxSize(), state = listState) {
                     if (searchResults != null) {
                         item {
                             Row(Modifier.fillMaxWidth().padding(16.dp, 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -546,7 +586,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
             TopAppBar(
                 title = { Text("远程存储", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
                 navigationIcon = { IconButton(onClick = {
-                    RemoteKeep.reset(closeFs = false)
+                    RemoteKeep.reset(closeFs = true)
                     clearPreviewCache(ctx)
                     nav.pop()
                 }) { Icon(Icons.Filled.ArrowBack, "返回") } },
@@ -632,7 +672,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     )
                     // 协议识别：看前缀、端口、域名特征（ftp. 开头这类），全部协议都生效
                     run {
-                        val g = guessProtocols(host, port)
+                        val g = guessProtocols(host, port, proto)
                         if (g != null && proto !in g.protos) {
                             val sug = g.protos.first()
                             Surface(
@@ -745,19 +785,39 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                         stage = "正在删除 ${n.name} …"
                         scope.launch {
                             try {
-                                val f = liveFs(e, path)
+                                val cur = path
+                                val f = liveFs(e, cur)
                                 withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(30000L) { f.delete(n) } }
                                 toast = "已删除"
-                                val cur = path
-                                nodes = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(cur) } }
+                                val nl = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(cur) } }
+                                nodes = nl
+                                searchResults = null
+                                if (hist.isNotEmpty() && hist.last().first == cur) hist[hist.lastIndex] = cur to nl
                             } catch (t: Throwable) { toast = RemoteHub.explain(t, e) }
                             busy = false
                         }
                     }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { renameText = n.name; renameFor = n; menuFor = null }) { Text("重命名") }
                     TextButton(onClick = { infoFor = n; menuFor = null }) { Text("属性") }
                 }
             },
             confirmButton = { TextButton(onClick = { menuFor = null }) { Text("取消") } }
+        )
+    }
+
+    renameFor?.let { n ->
+        AlertDialog(
+            onDismissRequest = { renameFor = null },
+            title = { Text("重命名", fontSize = 16.sp) },
+            text = {
+                Column {
+                    Text("原名：${n.name}", fontSize = 11.sp, color = TextDim)
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(value = renameText, onValueChange = { renameText = it }, label = { Text("新名字") }, singleLine = true)
+                }
+            },
+            confirmButton = { TextButton(onClick = { doRename() }) { Text("确定") } },
+            dismissButton = { TextButton(onClick = { renameFor = null }) { Text("取消") } }
         )
     }
 
@@ -819,46 +879,55 @@ private fun protoLabel(ps: Set<String>): String = when {
 private data class ProtoGuess(val protos: Set<String>, val reason: String)
 
 /**
- * 从地址/端口/域名特征猜协议：
- * - 前缀最可靠（ftp:// 也兼容 FTPS，所以 ftp 与 ftps 互认，不误报）
- * - 前缀没写时看端口（21/990/22/445/5244）
- * - 再看域名特征（ftp.optimizaclick.com 这种一眼就是 FTP）
+ * 从前缀 + 域名特征 + 端口一起判断，三者综合（端口是自动填的默认值，不能压过域名/前缀）：
+ * 当前协议只要满足所有信号就不提示；有不满足就说明哪几条对不上，并给一键切换。
  */
-private fun guessProtocols(host: String, port: String): ProtoGuess? {
+private fun guessProtocols(host: String, port: String, proto: String): ProtoGuess? {
     val raw = host.trim().lowercase()
-    val byScheme: ProtoGuess? = when {
-        raw.startsWith("ftps://") -> ProtoGuess(setOf("ftps", "ftp"), "地址是 ftps:// 开头")
-        raw.startsWith("ftp://") -> ProtoGuess(setOf("ftp", "ftps"), "地址是 ftp:// 开头")
-        raw.startsWith("sftp://") -> ProtoGuess(setOf("sftp"), "地址是 sftp:// 开头")
-        raw.startsWith("smb://") || raw.startsWith("cifs://") -> ProtoGuess(setOf("smb"), "地址是 smb:// 开头")
-        raw.startsWith("alist://") -> ProtoGuess(setOf("alist", "webdav"), "地址是 alist:// 开头")
-        raw.startsWith("webdavs://") || raw.startsWith("davs://") -> ProtoGuess(setOf("webdav", "alist"), "地址是 webdavs:// 开头")
-        raw.startsWith("webdav://") || raw.startsWith("dav://") -> ProtoGuess(setOf("webdav", "alist"), "地址是 webdav:// 开头")
-        raw.startsWith("http://") || raw.startsWith("https://") -> ProtoGuess(setOf("webdav", "alist"), "地址是 http(s):// 开头")
-        else -> null
-    }
-    if (byScheme != null) return byScheme
+    val signals = ArrayList<Pair<Set<String>, String>>()
 
-    val p = port.trim().toIntOrNull()
-    if (p != null) {
-        when (p) {
-            21 -> return ProtoGuess(setOf("ftp", "ftps"), "端口 21 是 FTP 的")
-            990 -> return ProtoGuess(setOf("ftps", "ftp"), "端口 990 是 FTPS 的")
-            22 -> return ProtoGuess(setOf("sftp"), "端口 22 是 SFTP 的")
-            445 -> return ProtoGuess(setOf("smb"), "端口 445 是 SMB 的")
-            5244 -> return ProtoGuess(setOf("alist", "webdav"), "端口 5244 是 AList 的")
-        }
-    }
-    val hostName = raw.substringBefore('/').substringBefore(':')
-    return when {
-        hostName.startsWith("ftp.") || hostName.startsWith("ftp-") || hostName.contains(".ftp.") ||
-            hostName.endsWith("-ftp") -> ProtoGuess(setOf("ftp", "ftps"), "域名 ${hostName} 就是 FTP 主机")
-        hostName.startsWith("sftp.") -> ProtoGuess(setOf("sftp"), "域名 ${hostName} 是 SFTP 主机")
-        hostName.startsWith("smb.") || hostName.startsWith("cifs.") -> ProtoGuess(setOf("smb"), "域名 ${hostName} 是 SMB 主机")
-        hostName.startsWith("webdav.") || hostName.startsWith("dav.") ||
-            hostName.contains("nextcloud") || hostName.contains("owncloud") -> ProtoGuess(setOf("webdav", "alist"), "域名 ${hostName} 是 WebDAV 服务")
+    val scheme: Pair<Set<String>, String>? = when {
+        raw.startsWith("ftps://") -> setOf("ftps", "ftp") to "地址是 ftps:// 开头"
+        raw.startsWith("ftp://") -> setOf("ftp", "ftps") to "地址是 ftp:// 开头"
+        raw.startsWith("sftp://") -> setOf("sftp") to "地址是 sftp:// 开头"
+        raw.startsWith("smb://") || raw.startsWith("cifs://") -> setOf("smb") to "地址是 smb:// 开头"
+        raw.startsWith("alist://") -> setOf("alist", "webdav") to "地址是 alist:// 开头"
+        raw.startsWith("webdavs://") || raw.startsWith("davs://") -> setOf("webdav", "alist") to "地址是 webdavs:// 开头"
+        raw.startsWith("webdav://") || raw.startsWith("dav://") -> setOf("webdav", "alist") to "地址是 webdav:// 开头"
+        raw.startsWith("http://") || raw.startsWith("https://") -> setOf("webdav", "alist") to "地址是 http(s):// 开头"
         else -> null
     }
+    scheme?.let { signals.add(it) }
+
+    val hostName = raw.substringBefore('/').substringBefore(':')
+    val domain: Pair<Set<String>, String>? = when {
+        hostName.startsWith("ftp.") || hostName.startsWith("ftp-") || hostName.contains(".ftp.") ||
+            hostName.endsWith("-ftp") -> setOf("ftp", "ftps") to "域名 $hostName 是 FTP 主机"
+        hostName.startsWith("sftp.") -> setOf("sftp") to "域名 $hostName 是 SFTP 主机"
+        hostName.startsWith("smb.") || hostName.startsWith("cifs.") -> setOf("smb") to "域名 $hostName 是 SMB 主机"
+        hostName.startsWith("webdav.") || hostName.startsWith("dav.") ||
+            hostName.contains("nextcloud") || hostName.contains("owncloud") ->
+            setOf("webdav", "alist") to "域名 $hostName 是 WebDAV 服务"
+        else -> null
+    }
+    domain?.let { signals.add(it) }
+
+    when (port.trim().toIntOrNull()) {
+        21 -> signals.add(setOf("ftp", "ftps") to "端口 21 是 FTP 的")
+        990 -> signals.add(setOf("ftps", "ftp") to "端口 990 是 FTPS 的")
+        22 -> signals.add(setOf("sftp") to "端口 22 是 SFTP 的")
+        445 -> signals.add(setOf("smb") to "端口 445 是 SMB 的")
+        5244 -> signals.add(setOf("alist", "webdav") to "端口 5244 是 AList 的")
+    }
+
+    if (signals.isEmpty()) return null
+    if (signals.all { proto in it.first }) return null
+
+    // 只报那些“当前协议对不上”的信号
+    val bad = signals.filter { proto !in it.first }
+    val inter = bad.drop(1).fold(bad.first().first) { acc, p -> acc.intersect(p.first) }
+    val protos = if (inter.isNotEmpty()) inter else bad.first().first
+    return ProtoGuess(protos, bad.joinToString("；") { it.second })
 }
 
 /** 点一下就能直接看的内容（其余类型不取预览，避免误下载/误安装） */

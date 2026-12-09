@@ -172,6 +172,8 @@ interface RemoteFs {
     fun download(node: RemoteNode, out: File)
     fun upload(file: File, folder: String)
     fun delete(node: RemoteNode)
+    /** 重命名：只改名、不移动位置；服务器不支持/没权限会抛真实原因 */
+    fun rename(node: RemoteNode, newName: String)
     fun mkdir(folder: String)
     fun close()
 }
@@ -386,7 +388,7 @@ object RemoteHub {
         } catch (_: Throwable) { 0L }
 
         override fun download(node: RemoteNode, out: File) {
-            val c = conn(node.path, "GET")
+            val c = conn(pathUrl(node.path), "GET")
             if (c.responseCode !in 200..299) throw RuntimeException("HTTP ${c.responseCode}")
             out.parentFile?.mkdirs()
             c.inputStream.use { ins -> out.outputStream().use { ins.copyTo(it, 64 * 1024) } }
@@ -401,8 +403,18 @@ object RemoteHub {
         }
 
         override fun delete(node: RemoteNode) {
-            val c = conn(node.path, "DELETE")
+            val c = conn(pathUrl(node.path), "DELETE")
             if (c.responseCode !in 200..299) throw RuntimeException("HTTP ${c.responseCode}")
+        }
+
+        override fun rename(node: RemoteNode, newName: String) {
+            val parent = node.path.substringBeforeLast('/', "")
+            val target = pathUrl((if (parent.isEmpty()) "" else "$parent/") + newName)
+            val c = conn(pathUrl(node.path), "MOVE")
+            c.setRequestProperty("Destination", target)
+            c.setRequestProperty("Overwrite", "T")
+            val code = c.responseCode
+            if (code !in 200..299) throw RuntimeException("HTTP $code")
         }
 
         override fun mkdir(folder: String) {
@@ -471,6 +483,12 @@ object RemoteHub {
             if (!ok) throw RuntimeException("delete failed ${client.replyString}")
         }
 
+        override fun rename(node: RemoteNode, newName: String) {
+            val parent = node.path.substringBeforeLast('/', "")
+            val target = (if (parent.isEmpty()) "" else "$parent/") + newName
+            if (!client.rename(node.path, target)) throw RuntimeException("rename failed ${client.replyString}")
+        }
+
         override fun mkdir(folder: String) {
             if (!client.makeDirectory(folder) && !client.changeWorkingDirectory(folder))
                 throw RuntimeException("mkdir failed ${client.replyString}")
@@ -523,6 +541,12 @@ object RemoteHub {
 
         override fun delete(node: RemoteNode) {
             if (node.dir) ch.rmdir(node.path) else ch.rm(node.path)
+        }
+
+        override fun rename(node: RemoteNode, newName: String) {
+            val parent = node.path.substringBeforeLast('/', "")
+            val target = (if (parent.isEmpty()) "" else "$parent/") + newName
+            ch.rename(node.path, target)
         }
 
         override fun mkdir(folder: String) { ch.mkdir(folder) }
@@ -599,6 +623,20 @@ object RemoteHub {
             val sh = shareOf(node.path, e.path)
             val sub = subOf(node.path)
             if (node.dir) sh.rmdir(sub, true) else sh.rm(sub)
+        }
+
+        override fun rename(node: RemoteNode, newName: String) {
+            val sh = shareOf(node.path, e.path)
+            val sub = subOf(node.path)
+            val ent = if (node.dir)
+                sh.openDirectory(sub, java.util.EnumSet.of(com.hierynomus.msdtyp.AccessMask.GENERIC_READ, com.hierynomus.msdtyp.AccessMask.DELETE),
+                    null, com.hierynomus.mssmb2.SMB2ShareAccess.ALL,
+                    com.hierynomus.mssmb2.SMB2CreateDisposition.FILE_OPEN, null)
+            else
+                sh.openFile(sub, java.util.EnumSet.of(com.hierynomus.msdtyp.AccessMask.GENERIC_READ, com.hierynomus.msdtyp.AccessMask.DELETE),
+                    null, com.hierynomus.mssmb2.SMB2ShareAccess.ALL,
+                    com.hierynomus.mssmb2.SMB2CreateDisposition.FILE_OPEN, null)
+            try { ent.rename(newName, true) } finally { try { ent.close() } catch (_: Throwable) {} }
         }
 
         override fun mkdir(folder: String) {
