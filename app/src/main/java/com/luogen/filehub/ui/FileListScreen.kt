@@ -611,7 +611,9 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             is com.luogen.filehub.data.SearchIntent.Result.Url -> hit.url
                             is com.luogen.filehub.data.SearchIntent.Result.Search -> hit.url
                         }
-                        nav.push(Screen.WebUrl(url))
+                        if (com.luogen.filehub.data.RemoteStore.parseUrl(url) != null)
+                            nav.push(Screen.Remote(url))
+                        else nav.push(Screen.WebUrl(url))
                     }
                 }
                 val hint = pathRes?.note ?: ""

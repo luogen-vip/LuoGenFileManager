@@ -1,0 +1,495 @@
+package com.luogen.filehub.data
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.util.Vector
+
+/**
+ * 远程存储（WebDAV / AList / FTP / FTPS / SFTP / SMB）：
+ * 连接信息、文件浏览、下载/删除/新建目录，错误原因如实返回中文说明。
+ */
+data class RemoteEntry(
+    val id: String,
+    val proto: String,          // webdav / alist / ftp / ftps / sftp / smb
+    val host: String,           // 可带 http(s)://；SMB 只填主机
+    val port: Int,
+    val user: String,
+    val pass: String,
+    val path: String,           // 起始目录；SMB 为 共享名/子目录
+    val name: String = ""
+) {
+    fun display(): String = name.ifBlank { "${proto.uppercase()} · $host" }
+}
+
+data class RemoteNode(
+    val name: String,
+    val path: String,
+    val dir: Boolean,
+    val size: Long = 0,
+    val modified: Long = 0
+)
+
+object RemoteStore {
+    private const val KEY = "remote_entries_v1"
+
+    fun load(ctx: Context): List<RemoteEntry> {
+        val sp = ctx.applicationContext.getSharedPreferences("lgfm", Context.MODE_PRIVATE)
+        val raw = sp.getString(KEY, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                RemoteEntry(
+                    id = o.optString("id"),
+                    proto = o.optString("proto"),
+                    host = o.optString("host"),
+                    port = o.optInt("port"),
+                    user = o.optString("user"),
+                    pass = o.optString("pass"),
+                    path = o.optString("path"),
+                    name = o.optString("name")
+                )
+            }
+        } catch (_: Throwable) { emptyList() }
+    }
+
+    fun save(ctx: Context, list: List<RemoteEntry>) {
+        val arr = JSONArray()
+        list.forEach { e ->
+            arr.put(JSONObject().apply {
+                put("id", e.id); put("proto", e.proto); put("host", e.host)
+                put("port", e.port); put("user", e.user); put("pass", e.pass)
+                put("path", e.path); put("name", e.name)
+            })
+        }
+        ctx.applicationContext.getSharedPreferences("lgfm", Context.MODE_PRIVATE)
+            .edit().putString(KEY, arr.toString()).commit()
+    }
+
+    fun upsert(ctx: Context, e: RemoteEntry): List<RemoteEntry> {
+        val cur = load(ctx).toMutableList()
+        val at = cur.indexOfFirst { it.id == e.id }
+        if (at >= 0) cur[at] = e else cur.add(0, e)
+        save(ctx, cur)
+        return cur
+    }
+
+    fun remove(ctx: Context, id: String): List<RemoteEntry> {
+        val cur = load(ctx).filter { it.id != id }
+        save(ctx, cur)
+        return cur
+    }
+
+    /** 从地址栏字符串解析连接参数：ftp://user:pass@host:port/path */
+    fun parseUrl(raw: String): RemoteEntry? {
+        val s = raw.trim()
+        val lower = s.lowercase()
+        val proto = when {
+            lower.startsWith("webdavs://") -> "webdavs"
+            lower.startsWith("webdav://") -> "webdav"
+            lower.startsWith("davs://") -> "webdavs"
+            lower.startsWith("dav://") -> "webdav"
+            lower.startsWith("ftps://") -> "ftps"
+            lower.startsWith("ftp://") -> "ftp"
+            lower.startsWith("sftp://") -> "sftp"
+            lower.startsWith("smb://") -> "smb"
+            lower.startsWith("alist://") -> "alist"
+            else -> return null
+        }
+        val rest = s.substringAfter("://")
+        val authAndHost = rest.substringBefore('/')
+        val path = rest.substringAfter('/', "")
+        val at = authAndHost.lastIndexOf('@')
+        var user = ""; var pass = ""
+        val hostPart: String
+        if (at >= 0) {
+            hostPart = authAndHost.substring(at + 1)
+            val ua = authAndHost.substring(0, at)
+            user = URLDecoder.decode(ua.substringBefore(':'), "UTF-8")
+            pass = URLDecoder.decode(ua.substringAfter(':', ""), "UTF-8")
+        } else hostPart = authAndHost
+        var host = hostPart
+        var port = 0
+        if (host.contains(':') && !host.startsWith("[")) {
+            port = host.substringAfterLast(':').toIntOrNull() ?: 0
+            if (port > 0) host = host.substringBeforeLast(':')
+        }
+        if (host.isBlank()) return null
+        val defPort = when (proto) {
+            "ftp" -> 21; "ftps" -> 990; "sftp" -> 22; "smb" -> 445
+            "webdav", "alist", "webdavs" -> if (proto == "webdavs" || lower.contains("https")) 443 else 80
+            else -> 0
+        }
+        var protoOut = proto
+        if (proto == "webdavs") protoOut = "webdav"
+        if (proto == "webdav" && (lower.contains("https://") || port == 443)) protoOut = "webdav"
+        return RemoteEntry(
+            id = "u" + System.currentTimeMillis(),
+            proto = protoOut,
+            host = host,
+            port = if (port > 0) port else defPort,
+            user = user,
+            pass = pass,
+            path = if (path.isBlank()) "/" else "/" + path.trimStart('/')
+        )
+    }
+}
+
+/** 统一的远程文件系统接口 */
+interface RemoteFs {
+    fun list(folder: String): List<RemoteNode>
+    fun download(node: RemoteNode, out: File)
+    fun upload(file: File, folder: String)
+    fun delete(node: RemoteNode)
+    fun mkdir(folder: String)
+    fun close()
+}
+
+object RemoteHub {
+
+    /** 把技术异常翻成人话，指明是哪种原因 */
+    fun explain(t: Throwable, e: RemoteEntry): String {
+        val m = (t.message ?: "").lowercase()
+        return when {
+            m.contains("auth") || m.contains("login") || m.contains("password") || m.contains("530") || m.contains("401") ->
+                "账号或密码不对，服务器拒绝了登录"
+            m.contains("403") -> "登录成功，但这个目录没有权限（服务器禁止访问）"
+            m.contains("404") -> "路径不存在，检查一下目录名"
+            m.contains("timeout") || m.contains("timed out") -> "连接超时：地址/端口不通，或被防火墙挡住"
+            m.contains("unknown host") || m.contains("unable to resolve") || m.contains("host is unresolved") ->
+                "找不到这个主机名，检查地址是否输错、网络是否可用"
+            m.contains("connection refused") -> "对方端口没开（服务未启动或被防火墙拒绝）"
+            m.contains("reset") -> "连接被服务器断开，可能并发过多或服务限制"
+            m.contains("ssl") || m.contains("tls") || m.contains("handshake") ||
+                m.contains("certificate") -> "加密握手失败：证书不受信任，或端口其实不是加密端口"
+            m.contains("unsupported") || m.contains("protocol") -> "服务器不支持这个协议，或地址写成了别的服务"
+            m.contains("550") -> "服务器拒绝该操作（通常是没权限或文件正被占用）"
+            m.contains("no such file") || m.contains("not found") -> "文件/目录不存在"
+            m.contains("space") -> "服务器空间不足"
+            else -> "连接失败：${t.message ?: t.javaClass.simpleName}"
+        }
+    }
+
+    fun open(entry: RemoteEntry): RemoteFs = when (entry.proto) {
+        "ftp" -> FtpFs(entry, secure = false)
+        "ftps" -> FtpFs(entry, secure = true)
+        "sftp" -> SftpFs(entry)
+        "smb" -> SmbFs(entry)
+        "alist" -> WebDavFs(entry.copy(proto = "webdav"), davBase = "/dav")
+        else -> WebDavFs(entry)
+    }
+
+    fun defaultPort(proto: String) = when (proto) {
+        "ftp" -> 21; "ftps" -> 990; "sftp" -> 22; "smb" -> 445; "webdav", "alist" -> 80; else -> 0
+    }
+
+    // ---------------- WebDAV ----------------
+    private class WebDavFs(val e: RemoteEntry, val davBase: String = "") : RemoteFs {
+        private fun baseUrl(): String {
+            var host = e.host.trim()
+            if (!host.startsWith("http://") && !host.startsWith("https://")) {
+                val https = e.proto == "webdavs" || e.port == 443
+                host = (if (https) "https://" else "http://") + host
+            }
+            var u = host.trimEnd('/')
+            if (e.port > 0 && e.port != 80 && e.port != 443 && !u.contains(":${e.port}")) {
+                u = if (u.startsWith("https://")) u.replaceFirst("https://", "https://") else u
+                u = u.substringBefore("/", u).let { schemeHost ->
+                    val scheme = schemeHost.substringBefore("://")
+                    val hp = schemeHost.substringAfter("://")
+                    val hostOnly = hp.substringBefore('/').substringBefore(':')
+                    "$scheme://$hostOnly:${e.port}"
+                } + u.substringAfter("://").let { it.substringAfter('/', "") }.let { if (it.isEmpty()) "" else "/$it" }
+            }
+            u += davBase
+            return u.trimEnd('/')
+        }
+
+        private fun pathUrl(path: String): String {
+            val base = baseUrl()
+            val clean = path.trim()
+            if (clean.startsWith("http://") || clean.startsWith("https://")) return clean
+            val p = if (clean.isEmpty() || clean == "/") "" else clean
+            return base + "/" + p.trim('/').split('/').joinToString("/") { URLEncoder.encode(it, "UTF-8").replace("+", "%20") }
+        }
+
+        private fun conn(url: String, method: String): HttpURLConnection {
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.requestMethod = method
+            c.connectTimeout = 12000
+            c.readTimeout = 20000
+            c.instanceFollowRedirects = true
+            if (e.user.isNotBlank()) {
+                val token = android.util.Base64.encodeToString("${e.user}:${e.pass}".toByteArray(), android.util.Base64.NO_WRAP)
+                c.setRequestProperty("Authorization", "Basic $token")
+            }
+            return c
+        }
+
+        override fun list(folder: String): List<RemoteNode> {
+            val c = conn(pathUrl(folder), "PROPFIND")
+            c.setRequestProperty("Depth", "1")
+            c.setRequestProperty("Content-Type", "application/xml; charset=utf-8")
+            c.doOutput = true
+            val body = """<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/><d:getcontentlength/><d:getlastmodified/><d:resourcetype/></d:prop></d:propfind>"""
+            c.outputStream.use { it.write(body.toByteArray()) }
+            val code = c.responseCode
+            if (code !in 200..299) {
+                val err = c.errorStream?.bufferedReader()?.readText() ?: ""
+                throw RuntimeException("HTTP $code $err")
+            }
+            val xml = c.inputStream.bufferedReader().readText()
+            val self = pathUrl(folder).let { URLDecoder.decode(it, "UTF-8") }.trimEnd('/')
+            val ns = Regex("<[^>]*response[^>]*>([\\s\\S]*?)</[^>]*response>", RegexOption.IGNORE_CASE)
+            val out = ArrayList<RemoteNode>()
+            ns.findAll(xml).forEach { m ->
+                val block = m.groupValues[1]
+                val href = Regex("<[^>]*href[^>]*>([^<]+)</[^>]*href>", RegexOption.IGNORE_CASE)
+                    .find(block)?.groupValues?.get(1)?.let { URLDecoder.decode(it.trim(), "UTF-8") } ?: return@forEach
+                val col = block.contains("collection", true)
+                val size = Regex("<[^>]*getcontentlength[^>]*>\\s*(\\d+)", RegexOption.IGNORE_CASE)
+                    .find(block)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+                val lm = Regex("<[^>]*getlastmodified[^>]*>([^<]+)", RegexOption.IGNORE_CASE)
+                    .find(block)?.groupValues?.get(1) ?: ""
+                // 自己这一条不算子项
+                val norm = href.substringBefore('?').trimEnd('/')
+                val selfNorm = self.substringAfter("://").substringAfter('/', "").trim('/')
+                val itemNorm = norm.substringAfter("://").substringAfter('/', "").trim('/')
+                if (itemNorm == selfNorm || (selfNorm.isEmpty() && itemNorm.isEmpty())) return@forEach
+                val name = norm.substringAfterLast('/').ifBlank { return@forEach }
+                out.add(RemoteNode(name, href, col, size, parseDate(lm)))
+            }
+            return out.sortedWith(compareByDescending<RemoteNode> { it.dir }.thenBy { it.name.lowercase() })
+        }
+
+        private fun parseDate(s: String): Long = try {
+            val fmt = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+            fmt.parse(s)?.time ?: 0L
+        } catch (_: Throwable) { 0L }
+
+        override fun download(node: RemoteNode, out: File) {
+            val c = conn(node.path, "GET")
+            if (c.responseCode !in 200..299) throw RuntimeException("HTTP ${c.responseCode}")
+            out.parentFile?.mkdirs()
+            c.inputStream.use { ins -> out.outputStream().use { ins.copyTo(it, 64 * 1024) } }
+        }
+
+        override fun upload(file: File, folder: String) {
+            val c = conn(pathUrl(folder.trimEnd('/') + "/" + file.name), "PUT")
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/octet-stream")
+            c.outputStream.use { os -> file.inputStream().use { it.copyTo(os, 64 * 1024) } }
+            if (c.responseCode !in 200..299) throw RuntimeException("HTTP ${c.responseCode}")
+        }
+
+        override fun delete(node: RemoteNode) {
+            val c = conn(node.path, "DELETE")
+            if (c.responseCode !in 200..299) throw RuntimeException("HTTP ${c.responseCode}")
+        }
+
+        override fun mkdir(folder: String) {
+            val c = conn(pathUrl(folder), "MKCOL")
+            if (c.responseCode !in 200..299 && c.responseCode != 405) throw RuntimeException("HTTP ${c.responseCode}")
+        }
+
+        override fun close() {}
+    }
+
+    // ---------------- FTP / FTPS ----------------
+    private class FtpFs(val e: RemoteEntry, val secure: Boolean) : RemoteFs {
+        private val client: org.apache.commons.net.ftp.FTPClient by lazy {
+            val c = if (secure) org.apache.commons.net.ftp.FTPSClient(false) else org.apache.commons.net.ftp.FTPClient()
+            c.connectTimeout = 12000
+            c.defaultTimeout = 20000
+            c.connect(e.host, if (e.port > 0) e.port else if (secure) 990 else 21)
+            if (secure) {
+                try { (c as org.apache.commons.net.ftp.FTPSClient).execPBSZ(0L); c.execPROT("P") } catch (_: Throwable) {}
+            }
+            c.enterLocalPassiveMode()
+            c.controlEncoding = "UTF-8"
+            val ok = c.login(e.user.ifBlank { "anonymous" }, e.pass.ifBlank { if (e.user.isBlank()) "anonymous@" else "" })
+            if (!ok) throw RuntimeException("login failed")
+            c
+        }
+
+        override fun list(folder: String): List<RemoteNode> {
+            val c = client
+            val dir = if (folder.isBlank()) (e.path.ifBlank { "/" }) else folder
+            val files: Array<org.apache.commons.net.ftp.FTPFile> = c.listFiles(dir) ?: throw RuntimeException("list failed ${c.replyString}")
+            return files.map {
+                RemoteNode(
+                    name = it.name, dir = it.isDirectory,
+                    path = if (dir.endsWith("/")) dir + it.name else "$dir/${it.name}",
+                    size = it.size, modified = it.timestamp?.timeInMillis ?: 0L
+                )
+            }.filter { it.name != "." && it.name != ".." }
+                .sortedWith(compareByDescending<RemoteNode> { it.dir }.thenBy { it.name.lowercase() })
+        }
+
+        override fun download(node: RemoteNode, out: File) {
+            out.parentFile?.mkdirs()
+            out.outputStream().use { os ->
+                if (!client.retrieveFile(node.path, os)) throw RuntimeException("download failed ${client.replyString}")
+            }
+        }
+
+        override fun upload(file: File, folder: String) {
+            val p = (if (folder.endsWith("/")) folder else "$folder/") + file.name
+            file.inputStream().use { ins ->
+                if (!client.storeFile(p, ins)) throw RuntimeException("upload failed ${client.replyString}")
+            }
+        }
+
+        override fun delete(node: RemoteNode) {
+            val ok = if (node.dir) client.removeDirectory(node.path) else client.deleteFile(node.path)
+            if (!ok) throw RuntimeException("delete failed ${client.replyString}")
+        }
+
+        override fun mkdir(folder: String) {
+            if (!client.makeDirectory(folder) && !client.changeWorkingDirectory(folder))
+                throw RuntimeException("mkdir failed ${client.replyString}")
+        }
+
+        override fun close() = try { client.disconnect() } catch (_: Throwable) {}
+    }
+
+    // ---------------- SFTP ----------------
+    private class SftpFs(val e: RemoteEntry) : RemoteFs {
+        private val session by lazy {
+            val jsch = com.jcraft.jsch.JSch()
+            val s = jsch.getSession(e.user, e.host, if (e.port > 0) e.port else 22)
+            s.setPassword(e.pass)
+            s.setConfig("StrictHostKeyChecking", "no")
+            s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
+            s.timeout = 20000
+            s.connect(15000)
+            s
+        }
+        private val ch by lazy {
+            val c = session.openChannel("sftp") as com.jcraft.jsch.ChannelSftp
+            c.connect(15000)
+            c
+        }
+
+        override fun list(folder: String): List<RemoteNode> {
+            val dir = if (folder.isBlank()) (e.path.ifBlank { "/" }) else folder
+            @Suppress("UNCHECKED_CAST")
+            val vec = ch.ls(dir) as Vector<com.jcraft.jsch.ChannelSftp.LsEntry>
+            return vec.filter { it.filename != "." && it.filename != ".." }.map {
+                val a = it.attrs
+                RemoteNode(
+                    name = it.filename, dir = a.isDir,
+                    path = if (dir.endsWith("/")) dir + it.filename else "$dir/${it.filename}",
+                    size = a.size, modified = a.mTime.toLong() * 1000L
+                )
+            }.sortedWith(compareByDescending<RemoteNode> { it.dir }.thenBy { it.name.lowercase() })
+        }
+
+        override fun download(node: RemoteNode, out: File) {
+            out.parentFile?.mkdirs()
+            ch.get(node.path, out.outputStream())
+        }
+
+        override fun upload(file: File, folder: String) {
+            val p = (if (folder.endsWith("/")) folder else "$folder/") + file.name
+            ch.put(file.inputStream(), p)
+        }
+
+        override fun delete(node: RemoteNode) {
+            if (node.dir) ch.rmdir(node.path) else ch.rm(node.path)
+        }
+
+        override fun mkdir(folder: String) { ch.mkdir(folder) }
+
+        override fun close() {
+            try { ch.disconnect() } catch (_: Throwable) {}
+            try { session.disconnect() } catch (_: Throwable) {}
+        }
+    }
+
+    // ---------------- SMB ----------------
+    private class SmbFs(val e: RemoteEntry) : RemoteFs {
+        private val client = com.hierynomus.smbj.SMBClient()
+        private var connection: com.hierynomus.smbj.connection.Connection? = null
+        private var session: com.hierynomus.smbj.session.Session? = null
+
+        private fun session(): com.hierynomus.smbj.session.Session {
+            session?.let { return it }
+            val c = client.connect(e.host, if (e.port > 0) e.port else 445)
+            connection = c
+            val auth = if (e.user.isBlank())
+                com.hierynomus.smbj.auth.AuthenticationContext.anonymous()
+            else com.hierynomus.smbj.auth.AuthenticationContext(e.user, e.pass.toCharArray(), null)
+            val s = c.authenticate(auth)
+            session = s
+            return s
+        }
+
+        private fun shareOf(path: String, defShare: String): com.hierynomus.smbj.share.DiskShare {
+            val shareName = path.trim('/').substringBefore('/').ifBlank { defShare.trim('/').substringBefore('/') }
+            return session().connectShare(shareName) as com.hierynomus.smbj.share.DiskShare
+        }
+
+        private fun subOf(path: String): String = path.trim('/').substringAfter('/', "")
+
+        override fun list(folder: String): List<RemoteNode> {
+            val full = folder.ifBlank { e.path }.trim('/')
+            // SMB 需要共享名；没填就明确说清楚，别给个空列表
+            if (full.isBlank()) throw RuntimeException("SMB 需要填写共享名，例如 share 或 share/子目录")
+            val shareName = full.substringBefore('/')
+            val sub = full.substringAfter('/', "").trim('/')
+            val sh = session().connectShare(shareName) as com.hierynomus.smbj.share.DiskShare
+            return sh.list(sub).map {
+                val nm = it.fileName
+                RemoteNode(nm, (if (sub.isEmpty()) "" else "$sub/") + nm, (it.fileAttributes and 0x10L) != 0L, it.endOfFile, 0)
+            }.filter { it.name != "." && it.name != ".." }
+                .sortedWith(compareByDescending<RemoteNode> { it.dir }.thenBy { it.name.lowercase() })
+        }
+
+        override fun download(node: RemoteNode, out: File) {
+            val sh = shareOf(node.path, e.path)
+            val sub = subOf(node.path)
+            out.parentFile?.mkdirs()
+            val f = sh.openFile(sub, java.util.EnumSet.of(com.hierynomus.msdtyp.AccessMask.GENERIC_READ),
+                null, com.hierynomus.mssmb2.SMB2ShareAccess.ALL,
+                com.hierynomus.mssmb2.SMB2CreateDisposition.FILE_OPEN, null)
+            try {
+                f.inputStream.use { ins -> out.outputStream().use { ins.copyTo(it, 64 * 1024) } }
+            } finally { try { f.close() } catch (_: Throwable) {} }
+        }
+
+        override fun upload(file: File, folder: String) {
+            val sh = shareOf(folder, e.path)
+            val sub = (subOf(folder).trimEnd('/') + "/" + file.name).trimStart('/')
+            val f = sh.openFile(sub, java.util.EnumSet.of(com.hierynomus.msdtyp.AccessMask.GENERIC_WRITE),
+                null, com.hierynomus.mssmb2.SMB2ShareAccess.ALL,
+                com.hierynomus.mssmb2.SMB2CreateDisposition.FILE_OVERWRITE_IF, null)
+            try {
+                file.inputStream().use { ins -> f.outputStream.use { ins.copyTo(it, 64 * 1024) } }
+            } finally { try { f.close() } catch (_: Throwable) {} }
+        }
+
+        override fun delete(node: RemoteNode) {
+            val sh = shareOf(node.path, e.path)
+            val sub = subOf(node.path)
+            if (node.dir) sh.rmdir(sub, true) else sh.rm(sub)
+        }
+
+        override fun mkdir(folder: String) {
+            val sh = shareOf(folder, e.path)
+            sh.mkdir(subOf(folder))
+        }
+
+        override fun close() {
+            try { connection?.close() } catch (_: Throwable) {}
+        }
+    }
+}

@@ -632,6 +632,7 @@ sealed class Screen {
     data class CleanCat(val cat: com.luogen.filehub.model.Cat) : Screen()
     object Vault : Screen()
     object Ftp : Screen()
+    data class Remote(val prefill: String? = null) : Screen()
     data class VaultViewer(val cachedPath: String, val name: String) : Screen()
 }
 
@@ -677,6 +678,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.CleanCat -> "clean|" + cat.name
     is Screen.Vault -> "vault"
     is Screen.Ftp -> "ftp"
+    is Screen.Remote -> "remote|" + enc(prefill ?: "")
     is Screen.VaultViewer -> "vv|" + enc(cachedPath) + "|" + enc(name)
 }
 
@@ -733,6 +735,7 @@ private fun routeToScreen(route: String): Screen? {
         "clean" -> catByName(p.getOrNull(1) ?: "")?.let { Screen.CleanCat(it) }
         "vault" -> Screen.Vault
         "ftp" -> Screen.Ftp
+        "remote" -> Screen.Remote(path(1)?.takeIf { it.isNotBlank() })
         "vv" -> {
             val c = path(1) ?: return null
             if (File(c).exists()) Screen.VaultViewer(c, dec(p.getOrNull(2) ?: "")) else null

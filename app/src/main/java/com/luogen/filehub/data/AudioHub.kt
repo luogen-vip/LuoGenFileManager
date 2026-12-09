@@ -82,6 +82,7 @@ object AudioHub {
         try {
             sp.edit()
                 .putString("queue", JSONArray(playlist).toString())
+                .putString("queuePlay", JSONArray(playPaths).toString())
                 .putInt("index", index)
                 .putLong("pos", player?.currentPosition ?: position)
                 .putBoolean("playing", player?.isPlaying == true)
@@ -108,12 +109,31 @@ object AudioHub {
             if (path.isNotEmpty() && File(path).exists()) q.add(path)
         }
         if (q.isEmpty()) return
-        playlist = q
-        index = sp.getInt("index", 0).coerceIn(0, q.lastIndex)
+        // 队列里的 lgxa 要接回去，必须放它的解包副本；只有名字没有可播副本时现场解一次
+        val qpArr = try { JSONArray(sp.getString("queuePlay", "[]") ?: "[]") } catch (_: Throwable) { JSONArray() }
+        val qp = ArrayList<String>()
+        for (i in 0 until qpArr.length()) {
+            val path = qpArr.optString(i, "")
+            if (path.isNotEmpty() && File(path).exists()) qp.add(path) else qp.add("")
+        }
+        playPaths = if (qp.size == q.size && qp.all { it.isNotEmpty() }) qp else q.map { path ->
+            val f = File(path)
+            try {
+                if (Lgx.isLgx(f)) (appCtx?.let { Lgx.extract(it, f)?.absolutePath }) ?: "" else path
+            } catch (_: Throwable) { path }
+        }
+        // 有一条解不开就整条剔除，保证 playlist 与播放器条目一一对应
+        val keep = q.indices.filter { playPaths[it].isNotEmpty() }.toList()
+        if (keep.isEmpty()) return
+        val q2 = keep.map { q[it] }
+        val qp2 = keep.map { playPaths[it] }
+        playlist = q2
+        playPaths = qp2
+        index = sp.getInt("index", 0).coerceIn(0, q2.lastIndex)
         repeatMode = sp.getInt("repeat", 0).coerceIn(0, 2)
         shuffleOn = repeatMode == 2
         applyRepeat(p)
-        q.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
+        qp2.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
         p.seekTo(index, sp.getLong("pos", 0L).coerceAtLeast(0L))
         p.prepare()
         val wasPlaying = sp.getBoolean("playing", false)
@@ -350,87 +370,88 @@ object AudioHub {
      * 播放：解包、探测加密、读文件都存在 IO 线程里做，界面线程只负责最后换队列。
      * 以前这些事全在主线程，队列里多几个 .lgxa 就会“点了没反应 / 返回卡死”。
      */
+    /** 与 playlist 一一对应的可播放路径：lgxa 放解包副本，普通文件放自己 */
+    private var playPaths: List<String> = emptyList()
+
+    private fun resolveOne(path: String, app: Context): String? = try {
+        val f = File(path)
+        if (Lgx.isLgx(f)) Lgx.extract(app, f)?.absolutePath else path
+    } catch (_: Throwable) { null }
+
+    /**
+     * 点哪首就播哪首：
+     * 1) 队列（界面）立刻一次到位，点的那首置顶，完整列表马上出现；
+     * 2) 只解「点的那一首」，解完立刻出声——绝不拿列表里别的歌顶替，也不按下标兜底；
+     * 3) 其余条目后台解析后按顺序追加到播放器，不打断正在响的这一首。
+     */
     fun play(rawList: List<String>, i: Int, ctx: Context) {
         if (rawList.isEmpty()) return
         val app = ctx.applicationContext
         val gen = ++playGen
-        if (rawList.size < 2) {
-            // 先把标题/高亮切到点的那首，别让播放页还停在上一首
-            playlist = rawList
-            index = i.coerceIn(0, rawList.lastIndex)
-            pushState()
-        }
+        val idx = i.coerceIn(0, rawList.lastIndex)
+        val clicked = rawList[idx]
+        val display = listOf(clicked) + rawList.filterIndexed { k, _ -> k != idx }
+
+        // 先把界面切到点的那首、完整队列一次显示（不是先一首、过会再补）
+        playlist = display
+        playPaths = emptyList()
+        index = 0
+        pausedAt = null
+        pushState()
+
         scope.launch {
-            val clicked = rawList.getOrNull(i.coerceIn(0, rawList.lastIndex)) ?: rawList.first()
-            // 传进来只有一首（常见于单独一个 lgxa）：先把整个音频库拿来当队列，
-            // 和点其他歌曲一样“一次到位”——列表和播放同时出现，不是先播再补
-            var base = rawList
-            if (base.size < 2) {
-                try {
-                    val all = FileRepo(app).audios().map { it.path }.filter { it.isNotEmpty() }
-                    if (all.size > base.size) base = all
-                } catch (_: Throwable) {}
-            }
-            // 点的这首必须排在最前：MediaStore 不收录 .lgxa，补库里找不到它时
-            // 以前会把下标算成 0，结果播的是库里第一首（看起来就是“播错歌/重播上一首”）
-            base = listOf(clicked) + base.filter { it != clicked }
-            val clickedIdx = 0
-            val resolved = resolvePaths(base, app)
-            val list = resolved.filter { File(it).isFile }
-            if (list.isEmpty()) {
-                toastMain("这些音频都打不开")
-                return@launch
-            }
-            var idx = list.indexOfFirst { it == resolved[clickedIdx] }.let { if (it >= 0) it else 0 }
-            var skippedName: String? = null
-            var skippedPath = ""
-            if (idx in list.indices && locked(list[idx])) {
-                val next = nextPlayable(list, idx)
-                if (next >= 0 && next != idx) {
-                    skippedName = titleOf(list[idx])
-                    skippedPath = list[idx]
-                    idx = next
+            val first = resolveOne(clicked, app)
+            if (gen != playGen) return@launch
+            if (first == null || !File(first).isFile) {
+                withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    if (gen != playGen) return@withContext
+                    toastMain("《${Lgx.displayName(File(clicked))}》打不开：罗根容器解包失败，文件可能已损坏")
                 }
+                return@launch
             }
             withContext(kotlinx.coroutines.Dispatchers.Main) {
                 if (gen != playGen) return@withContext
-                skippedName?.let { skipToast(skippedPath, "《$it》是加密音频，已跳过") }
-                startPlayNow(list, idx, ctx)
+                startPlayFirst(display, first, ctx)
+            }
+            if (display.size <= 1) return@launch
+
+            val rest = display.drop(1)
+            val resolvedRest = rest.map { resolveOne(it, app) }
+            val keepRest = resolvedRest.indices.filter { resolvedRest[it]?.let { r -> File(r).isFile } == true }
+            val newDisplay = listOf(clicked) + keepRest.map { rest[it] }
+            val newPlay = listOf(first) + keepRest.map { resolvedRest[it]!! }
+            val broken = rest.size - keepRest.size
+            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                if (gen != playGen) return@withContext
+                val p = player ?: return@withContext
+                if (p.mediaItemCount != 1) return@withContext
+                playlist = newDisplay
+                playPaths = newPlay
+                index = 0
+                if (newPlay.size > 1) {
+                    p.addMediaItems(newPlay.drop(1).map { MediaItem.fromUri(Uri.fromFile(File(it))) })
+                }
+                applyRepeat(p)
+                if (broken > 0) toastMain("队列里有 $broken 首打不开（罗根容器损坏），已跳过")
+                saveState(); pushState(); refreshNotification()
             }
         }
     }
 
-    /** 队列已经准备好，在主线程换播放器队列（真正轻的一步） */
-    private fun startPlayNow(list: List<String>, idx: Int, ctx: Context) {
+    /** 只把「点的那一首」放进播放器、立刻出声；队列其余条目稍后按顺序追加 */
+    private fun startPlayFirst(display: List<String>, first: String, ctx: Context) {
         val p = ensure(ctx)
-        val sameList = playlist == list
-        if (sameList && p.mediaItemCount == list.size) {
-            if (p.currentMediaItemIndex == idx) {
-                restart()
-                return
-            }
-            // 同一个队列里切歌：直接 seek，不再清空重建，点列表立刻响应
-            index = idx
-            revive(p)
-            // 顺序很重要：IDLE 时必须先 prepare 再 seek，否则 seek 会被忽略、停在原来的那首
-            if (p.playbackState == Player.STATE_IDLE) {
-                try { p.prepare() } catch (_: Throwable) {}
-            }
-            p.seekTo(idx, 0)
-            p.play()
-            saveState(); pushState(); startForegroundService(); refreshNotification()
-            return
-        }
-        playlist = list
-        index = idx
+        playlist = display
+        playPaths = listOf(first)
+        index = 0
         p.pause()
         p.clearMediaItems()
-        list.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
+        p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(first))))
         applyRepeat(p)
-        // 先 prepare 建立窗口，再 seek 到目标；反着来会停在队列第 0 首
         p.prepare()
-        p.seekTo(idx, 0)
+        p.seekTo(0, 0)
         p.playWhenReady = true
+        pausedAt = null
         saveState()
         pushState()
         startForegroundService()
@@ -494,7 +515,8 @@ object AudioHub {
         } else {
             // 队列被系统清掉/播放器进过 ENDED 时，按当前列表原地重建再播，不能点了没反应
             if (p.mediaItemCount == 0 && playlist.isNotEmpty()) {
-                playlist.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
+                val src = if (playPaths.size == playlist.size) playPaths else playlist
+                src.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
                 p.seekTo(index.coerceIn(0, playlist.size - 1), 0)
                 p.prepare()
             } else if (p.playbackState == Player.STATE_IDLE) {
@@ -637,7 +659,9 @@ object AudioHub {
             p.prepare()
         }
         add.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
+        val before = playlist.size
         playlist = playlist + add
+        if (playPaths.size == before) playPaths = playPaths + add else playPaths = emptyList()
         applyRepeat()
         p.shuffleModeEnabled = shuffleOn
         saveState()
@@ -652,6 +676,8 @@ object AudioHub {
         val p = player
         val removed = playlist[pos]
         playlist = playlist.toMutableList().also { it.removeAt(pos) }
+        if (playPaths.size > pos) playPaths = playPaths.toMutableList().also { it.removeAt(pos) }
+        if (playPaths.size != playlist.size) playPaths = emptyList()
         if (pausedAt == removed) pausedAt = null
         applyRepeat()
         if (playlist.isEmpty()) {

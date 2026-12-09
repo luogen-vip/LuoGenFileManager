@@ -90,6 +90,7 @@ private fun ScreenBody(ctx: Context, nav: NavStack, repo: FileRepo, s: Screen) {
         is Screen.CleanCat -> CleanCatScreen(ctx, nav, repo, s.cat)
         is Screen.Vault -> VaultScreen(ctx, nav, repo)
         is Screen.Ftp -> FtpScreen(ctx, nav)
+        is Screen.Remote -> RemoteScreen(ctx, nav, s.prefill)
         is Screen.VaultViewer -> ArchiveViewerScreen(ctx, nav, s.cachedPath)
     }
 }

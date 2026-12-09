@@ -409,17 +409,28 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
     var infoOpen by remember { mutableStateOf(false) }
 
     val hub = AudioHub
-    // 播放队列才是真实音源：从任何地方“加入播放列表”后，这里马上能看到新歌
-    val queuePaths = hub.playlist.ifEmpty { paths }
-    val index = hub.index.coerceIn(0, queuePaths.lastIndex.coerceAtLeast(0))
-    val currentPath = queuePaths.getOrNull(index) ?: paths[start.coerceIn(0, queuePaths.size - 1)]
+    val startIdx = start.coerceIn(0, paths.size - 1)
+    val target0 = paths[startIdx]
+    // 点的这首歌和播放器里正在响的是不是同一首（容器与其解包副本算同一首）
+    fun sameTrack(a: String?, b: String): Boolean {
+        if (a == null) return false
+        return try {
+            com.luogen.filehub.data.Lgx.containerOf(a) == com.luogen.filehub.data.Lgx.containerOf(b)
+        } catch (_: Throwable) { a == b }
+    }
+    val sameAsClicked = sameTrack(hub.currentPath(), target0)
+    // 关键：刚点进来、播放器里还是上一首时，页面必须先显示「你点的那首」，
+    // 不能再拿旧队列的 index 去渲染，否则一进来就是上一首的播放页（用户看到的就是“跳回原来那首”）
+    val queuePaths = if (!autoPlay || sameAsClicked) hub.playlist.ifEmpty { paths } else paths
+    val index = if (!autoPlay || sameAsClicked) hub.index.coerceIn(0, queuePaths.lastIndex.coerceAtLeast(0)) else startIdx
+    val currentPath = queuePaths.getOrNull(index) ?: target0
     // 首次进入：如果已经在播同一首就接着看，否则从当前这首开始播
     LaunchedEffect(Unit) {
         if (!autoPlay) return@LaunchedEffect
         val i = start.coerceIn(0, paths.size - 1)
         val target = paths[i]
         val cur = hub.currentPath()
-        if (cur == null || cur != target) {
+        if (!sameTrack(cur, target)) {
             hub.play(paths, i, ctx)
         } else {
             // 同一首歌：之前只是暂停了（或后台被清理后停在 IDLE），点进来就该接着播，

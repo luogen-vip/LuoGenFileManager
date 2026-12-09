@@ -895,8 +895,10 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                             webRef = this
                             val remembered = AppState.webLastUrl[entryKey]
                             when {
-                                remembered != null -> loadUrl(remembered)
+                                // 明确要打开某个网址时，必须以这个为准：
+                                // 以前 remembered 优先，输错/新输的地址会被“上次打开过的网站”顶掉
                                 startUrl != null -> loadUrl(startUrl)
+                                remembered != null && file.absolutePath.isBlank() -> loadUrl(remembered)
                                 else -> loadUrl(Uri.fromFile(file).toString())
                             }
                         }
