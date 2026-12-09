@@ -86,6 +86,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     var position by remember { mutableStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
+    var errorText by remember { mutableStateOf<String?>(null) }
     var infoFor by remember { mutableStateOf<String?>(null) }
     var renameFor by remember { mutableStateOf<String?>(null) }
     var selectMode by remember { mutableStateOf(false) }
@@ -109,6 +110,24 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
             }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                playing = false
+                duration = 0
+                position = 0
+                errorText = when (error.errorCode) {
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ->
+                        "系统解码器不支持这个视频的编码，内置播放器放不了（可分享或用电脑转成 MP4）"
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODING_FAILED ->
+                        "这个视频解码时报错（文件可能损坏或编码不完整）"
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
+                        "文件不存在或已被移动"
+                    androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
+                        "这个视频的封装/编码系统读不了（比如 Ogg Theora、RMVB 这类）"
+                    else -> "这个视频播不了：${error.errorCodeName}"
+                }
+            }
         }
         player.addListener(listener)
         onDispose {
@@ -121,6 +140,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     }
 
     fun togglePlay() {
+        if (errorText != null) return
         val p = player
         val ended = p.playbackState == Player.STATE_ENDED ||
             (p.duration > 0 && p.currentPosition >= p.duration - 80)
@@ -134,10 +154,31 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     fun load(i: Int) {
         if (i !in pages.indices) return
         index = i
-        Prefs.setLastViewer("video", pages[i])
-        player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(pages[i]))))
-        player.prepare()
-        player.playWhenReady = true
+        val path = pages[i]
+        Prefs.setLastViewer("video", path)
+        // 切到下一段时先把上一段的时长/进度/错误清干净：
+        // 否则上一段是 00:00 的黑屏，下一段会先显示它的旧数字，看着像“整组都坏了”
+        duration = 0
+        position = 0
+        playing = false
+        scrubbing = false
+        scrub = 0
+        errorText = null
+        try { player.stop(); player.clearMediaItems() } catch (_: Throwable) {}
+        scope.launch {
+            val reason = withContext(Dispatchers.IO) {
+                try { com.luogen.filehub.data.VideoProbe.unsupportedReason(File(path)) } catch (_: Throwable) { null }
+            }
+            // 探测期间用户可能已经滑到别的片子：以当前 index 为准，别把结果盖回去
+            if (index != i || pages.getOrNull(index) != path) return@launch
+            if (reason != null) {
+                errorText = reason
+                return@launch
+            }
+            player.setMediaItem(MediaItem.fromUri(Uri.fromFile(File(path))))
+            player.prepare()
+            player.playWhenReady = true
+        }
     }
 
     LaunchedEffect(Unit) { load(index) }
@@ -192,6 +233,36 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                     )
                 }
         )
+
+        errorText?.let { msg ->
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color(0xE6000000))
+                    .padding(horizontal = 28.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(Icons.Filled.ErrorOutline, null, tint = Color(0xFF7EA6FF), modifier = Modifier.size(42.dp))
+                Spacer(Modifier.height(14.dp))
+                Text("这个视频放不了", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Text(msg, color = Color(0xCCFFFFFF), fontSize = 13.sp, lineHeight = 20.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Spacer(Modifier.height(22.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(onClick = { infoFor = pages[index] }) { Text("详情") }
+                    OutlinedButton(onClick = { FileOps.openWith(ctx, pages[index]) }) { Text("用其它应用打开") }
+                    if (index < pages.size - 1) {
+                        Button(onClick = { load(index + 1) }) { Text("下一个") }
+                    }
+                }
+                if (pages.size > 1) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("左右滑仍可切到其它视频，这一段不会被影响", color = Color(0x66FFFFFF), fontSize = 11.sp)
+                }
+            }
+        }
 
         if (chrome) {
             // 顶栏：文件名 / 序号 / 上一个下一个
@@ -333,7 +404,7 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             title = com.luogen.filehub.data.Lgx.displayName(f),
             rows = com.luogen.filehub.data.Lgx.provenanceRows(f) + listOf(
                 "大小" to f.length().toSizeText(),
-                "时长" to fmtTime(player.duration.coerceAtLeast(0)),
+                "时长" to (if (player.duration > 0) fmtTime(player.duration) else "读不出来（可能是系统不支持的编码）"),
                 "文件类型" to (if (com.luogen.filehub.data.Lgx.provenance(f) != null)
                     "容器内文件 · " + TypeDetect.labelOf(f.name) else TypeDetect.labelOf(f.name)),
                 "修改时间" to f.lastModified().toFullTime(),
