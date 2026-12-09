@@ -11,6 +11,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,27 +60,49 @@ private val PROTOCOLS = listOf(
     "sftp" to "SFTP（SSH）", "smb" to "SMB / NAS"
 )
 
+/**
+ * 远程浏览的会话状态放在页面外面：
+ * 点预览、看图片/视频会 push 新页面，本页面被销毁重建——
+ * 若只放在 remember 里，回来就退回“连接列表”，正是用户说的“预览完返回全丢了”。
+ */
+private object RemoteKeep {
+    var conn by mutableStateOf<RemoteEntry?>(null)
+    var path by mutableStateOf("/")
+    var nodes by mutableStateOf<List<RemoteNode>>(emptyList())
+    var fs by mutableStateOf<RemoteFs?>(null)
+    val hist = mutableStateListOf<Pair<String, List<RemoteNode>>>()
+    /** 连接列表滚动到第几项，回来还在原位 */
+    var savedIndex by mutableStateOf(0)
+
+    fun reset(closeFs: Boolean) {
+        if (closeFs) { try { fs?.close() } catch (_: Throwable) {} }
+        fs = null; conn = null; path = "/"; nodes = emptyList(); hist.clear()
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     var saved by remember { mutableStateOf(RemoteStore.load(ctx)) }
     var editing by remember { mutableStateOf<RemoteEntry?>(null) }
     var showAdd by remember { mutableStateOf(false) }
-    var conn by remember { mutableStateOf<RemoteEntry?>(null) }
-    var path by remember { mutableStateOf("/") }
-    var nodes by remember { mutableStateOf<List<RemoteNode>>(emptyList()) }
+    var conn by RemoteKeep::conn
+    var path by RemoteKeep::path
+    var nodes by RemoteKeep::nodes
+    var fs by RemoteKeep::fs
     // 浏览历史：每一层目录连同列表一起记住，返回上一级直接用内存里的，不再发请求
     // （连接断掉/切后台回来时，联网取上一级必失败，就是“返回没反应”的原因）
-    val hist = remember { mutableStateListOf<Pair<String, List<RemoteNode>>>() }
+    val hist = RemoteKeep.hist
+    val savedListState = rememberLazyListState(initialFirstVisibleItemIndex = RemoteKeep.savedIndex)
     var busy by remember { mutableStateOf(false) }
     var stage by remember { mutableStateOf("") }
     var elapsed by remember { mutableStateOf(0) }
+    LaunchedEffect(savedListState.firstVisibleItemIndex) { RemoteKeep.savedIndex = savedListState.firstVisibleItemIndex }
     LaunchedEffect(busy) {
         if (busy) { elapsed = 0; while (busy) { kotlinx.coroutines.delay(1000); elapsed++ } }
     }
     var error by remember { mutableStateOf<String?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
-    var fs by remember { mutableStateOf<RemoteFs?>(null) }
     var menuFor by remember { mutableStateOf<RemoteNode?>(null) }
     var infoFor by remember { mutableStateOf<RemoteNode?>(null) }
     // 搜索 / 另存为 / 新建文件夹
@@ -89,8 +112,6 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     var saveNode by remember { mutableStateOf<RemoteNode?>(null) }
     var showMkdir by remember { mutableStateOf(false) }
     var mkdirText by remember { mutableStateOf("") }
-    // 预览缓存：每次预览前整目录清空，只留当前一个文件，退页面时再清一遍
-    DisposableEffect(Unit) { onDispose { clearPreviewCache(ctx) } }
     val scope = rememberCoroutineScope()
 
     // 从地址栏/搜索框带进来的地址：解析后直接弹连接确认
@@ -113,6 +134,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         saveEntry(e)
         val gen = ++reqGen[0]
         busy = true; error = null; nodes = emptyList()
+        searchOpen = false; searchText = ""; searchResults = null
         stage = "正在连接 ${e.host}${if (e.port > 0) ":" + e.port else ""}…"
         conn = e
         path = e.path.ifBlank { "/" }
@@ -144,6 +166,27 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         }
     }
 
+    /**
+     * 拿一个“活着”的连接：切后台、跳系统选择器都会让服务器把连接掐掉（Broken pipe）。
+     * 每次操作先用当前目录探一下，探不通就静默重连，再继续做事——不再直接红字报错。
+     */
+    suspend fun liveFs(entry: RemoteEntry, dir: String): RemoteFs {
+        val cur = RemoteKeep.fs
+        if (cur != null) {
+            val alive = withContext(Dispatchers.IO) {
+                try { RemoteHub.blockingTimeout(8000L) { cur.list(dir) }; true } catch (_: Throwable) { false }
+            }
+            if (alive) return cur
+            withContext(Dispatchers.IO) { try { cur.close() } catch (_: Throwable) {} }
+            RemoteKeep.fs = null
+        }
+        stage = "连接已断开，正在重新连接…"
+        val nf = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { RemoteHub.open(entry) } }
+        withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { nf.list(dir) } }
+        RemoteKeep.fs = nf
+        return nf
+    }
+
     fun contentName(uri: android.net.Uri): String {
         return try {
             ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
@@ -155,7 +198,6 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
 
     /** 把用户选的文件传到当前远程目录；没权限/只读会如实说明 */
     fun uploadUri(uri: android.net.Uri) {
-        val f = fs ?: return
         val entry = conn ?: return
         val dir = path
         val gen = ++reqGen[0]
@@ -173,6 +215,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     } ?: throw RuntimeException("读不到这个文件（可能没有访问权限）")
                 }
                 stage = "正在上传 ${name} …"
+                val f = liveFs(entry, dir)
                 withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(180000L) { f.upload(tf, dir) } }
                 val list = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(dir) } }
                 if (gen == reqGen[0]) {
@@ -195,7 +238,6 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     }
 
     fun previewNode(n: RemoteNode): Boolean {
-        val f = fs ?: return false
         val entry = conn ?: return false
         // 只对真能看的内容取预览；apk/exe/压缩包这类不偷偷下载、不误触安装，交给长按菜单
         val ext = n.name.substringAfterLast('.', "").lowercase()
@@ -211,6 +253,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         scope.launch {
             val out = File(File(ctx.cacheDir, "remote_prev"), safeName(n.name))
             try {
+                val f = liveFs(entry, path)
                 withContext(Dispatchers.IO) {
                     RemoteHub.blockingTimeout(if (n.size > 20L * 1024 * 1024) 300000L else 120000L) { f.download(n, out) }
                 }
@@ -232,7 +275,6 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     }
 
     fun saveAs(uri: android.net.Uri, n: RemoteNode) {
-        val f = fs ?: return
         val entry = conn ?: return
         val gen = ++reqGen[0]
         busy = true; error = null
@@ -240,6 +282,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         scope.launch {
             val tmp = File(File(ctx.cacheDir, "remote_prev"), safeName(n.name))
             try {
+                val f = liveFs(entry, path)
                 withContext(Dispatchers.IO) {
                     RemoteHub.blockingTimeout(if (n.size > 20L * 1024 * 1024) 300000L else 120000L) { f.download(n, tmp) }
                     ctx.contentResolver.openOutputStream(uri)?.use { os ->
@@ -258,7 +301,6 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
 
     /** 在当前目录下面逐层找（最多 4 层、最多 40 个目录、200 条结果），服务器不支持搜索也能用 */
     fun runSearch(q: String) {
-        val f = fs ?: return
         val entry = conn ?: return
         val word = q.trim()
         if (word.isBlank()) { toast = "先输入要搜索的关键字"; return }
@@ -269,6 +311,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         searchResults = null
         scope.launch {
             try {
+                val f = liveFs(entry, path)
                 val found = withContext(Dispatchers.IO) {
                     RemoteHub.blockingTimeout(90000L) {
                         val out = ArrayList<RemoteNode>()
@@ -307,7 +350,6 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     }
 
     fun doMkdir() {
-        val f = fs ?: return
         val entry = conn ?: return
         val nm = mkdirText.trim()
         if (nm.isBlank()) { toast = "给文件夹起个名字"; return }
@@ -319,6 +361,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         scope.launch {
             try {
                 val np = (if (dir.endsWith("/")) dir else "$dir/") + nm
+                val f = liveFs(entry, dir)
                 withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(30000L) { f.mkdir(np) } }
                 val list = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(dir) } }
                 if (gen == reqGen[0]) {
@@ -337,13 +380,13 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     }
 
     fun load(p: String) {
-        val f = fs ?: return
         val entry = conn ?: return
         val gen = ++reqGen[0]
         busy = true; error = null
         stage = "正在读取 ${p} …"
         scope.launch {
             try {
+                val f = liveFs(entry, p)
                 val list = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(p) } }
                 if (gen != reqGen[0]) return@launch
                 nodes = list
@@ -373,9 +416,10 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
             return
         }
         // 已经在最外层（或还没成功连上任何目录）：退出连接，回到连接列表
-        val old = fs
-        fs = null; conn = null; nodes = emptyList(); path = "/"
-        hist.clear()
+        searchOpen = false; searchText = ""; searchResults = null
+        clearPreviewCache(ctx)
+        val old = RemoteKeep.fs
+        RemoteKeep.reset(closeFs = false)
         if (old != null) scope.launch(Dispatchers.IO) { try { old.close() } catch (_: Throwable) {} }
     }
 
@@ -419,14 +463,25 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     }
                 }
                 if (searchOpen) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         OutlinedTextField(
-                            value = searchText, onValueChange = { searchText = it },
-                            placeholder = { Text("在当前目录里搜（往下 4 层）", fontSize = 12.sp) },
-                            singleLine = true, modifier = Modifier.weight(1f)
+                            value = searchText,
+                            onValueChange = { searchText = it },
+                            placeholder = { Text("在当前目录里搜…", fontSize = 12.sp, maxLines = 1) },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
+                            modifier = Modifier.weight(1f).height(52.dp)
                         )
                         Spacer(Modifier.width(8.dp))
-                        Button(onClick = { runSearch(searchText) }) { Text("搜索", fontSize = 12.sp) }
+                        Button(
+                            onClick = { runSearch(searchText) },
+                            shape = RoundedCornerShape(22.dp),
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                            modifier = Modifier.height(48.dp)
+                        ) { Text("搜索", fontSize = 13.sp) }
                     }
                 }
                 error?.let { msg ->
@@ -490,7 +545,11 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         Scaffold(containerColor = BgDeep, topBar = {
             TopAppBar(
                 title = { Text("远程存储", fontSize = 18.sp, fontWeight = FontWeight.SemiBold) },
-                navigationIcon = { IconButton(onClick = { nav.pop() }) { Icon(Icons.Filled.ArrowBack, "返回") } },
+                navigationIcon = { IconButton(onClick = {
+                    RemoteKeep.reset(closeFs = false)
+                    clearPreviewCache(ctx)
+                    nav.pop()
+                }) { Icon(Icons.Filled.ArrowBack, "返回") } },
                 actions = { IconButton(onClick = { showAdd = true }) { Icon(Icons.Filled.Add, "添加连接") } },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceDark)
             )
@@ -511,7 +570,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                         }
                     }
                 } else {
-                    LazyColumn {
+                    LazyColumn(state = savedListState) {
                         items(saved, key = { it.id }) { e ->
                             Row(
                                 Modifier.fillMaxWidth().clickable { openConnect(e) }.padding(16.dp, 12.dp),
@@ -571,21 +630,11 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                         label = { Text(if (proto == "smb") "主机 / IP" else "主机或完整地址（可带 http://）") },
                         singleLine = true, modifier = Modifier.fillMaxWidth()
                     )
-                    // 地址前缀能看出协议时给个提示：输在 SFTP 框里却写了 ftp://，一键切过去
+                    // 协议识别：看前缀、端口、域名特征（ftp. 开头这类），全部协议都生效
                     run {
-                        val low = host.trim().lowercase()
-                        val typed = when {
-                            low.startsWith("ftp://") -> "ftp"
-                            low.startsWith("ftps://") -> "ftps"
-                            low.startsWith("sftp://") -> "sftp"
-                            low.startsWith("smb://") -> "smb"
-                            low.startsWith("davs://") || low.startsWith("webdavs://") -> "webdav"
-                            low.startsWith("dav://") || low.startsWith("webdav://") -> "webdav"
-                            low.startsWith("alist://") -> "alist"
-                            low.startsWith("http://") || low.startsWith("https://") -> "webdav"
-                            else -> null
-                        }
-                        if (typed != null && typed != proto && !(typed == "webdav" && proto == "alist")) {
+                        val g = guessProtocols(host, port)
+                        if (g != null && proto !in g.protos) {
+                            val sug = g.protos.first()
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 shape = RoundedCornerShape(8.dp),
@@ -593,15 +642,15 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        "地址看起来是 ${typed.uppercase()} 的，当前选的是 ${proto.uppercase()}",
+                                        "${g.reason}，看起来是 ${protoLabel(g.protos)}，当前选的是 ${proto.uppercase()}",
                                         fontSize = 12.sp,
                                         modifier = Modifier.weight(1f).padding(start = 10.dp, top = 8.dp, bottom = 8.dp)
                                     )
                                     TextButton(onClick = {
-                                        proto = typed
-                                        port = RemoteHub.defaultPort(typed).toString()
-                                        if (typed != "webdav" && typed != "alist") host = host.substringAfter("://")
-                                    }) { Text("切换为 ${typed.uppercase()}") }
+                                        proto = sug
+                                        port = RemoteHub.defaultPort(sug).toString()
+                                        if (sug != "webdav" && sug != "alist") host = stripScheme(host)
+                                    }) { Text("切换为 ${sug.uppercase()}") }
                                 }
                             }
                         }
@@ -674,11 +723,12 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     if (!n.dir) TextButton(onClick = { menuFor = null; previewNode(n) }) { Text("预览") }
                     if (!n.dir) TextButton(onClick = { menuFor = null; saveNode = n; try { pickSave.launch(n.name) } catch (_: Throwable) { toast = "系统文件选择器打不开" } }) { Text("另存为…（选保存位置）") }
                     if (!n.dir) TextButton(onClick = {
-                        val f = fs ?: return@TextButton
                         val e = conn ?: return@TextButton
                         menuFor = null; busy = true
+                        stage = "正在下载 ${n.name} …"
                         scope.launch {
                             try {
+                                val f = liveFs(e, path)
                                 var dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                                 if (!dir.exists()) dir.mkdirs()
                                 if (!dir.canWrite()) dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
@@ -690,11 +740,12 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                         }
                     }) { Text("下载到手机") }
                     TextButton(onClick = {
-                        val f = fs ?: return@TextButton
                         val e = conn ?: return@TextButton
                         menuFor = null; busy = true
+                        stage = "正在删除 ${n.name} …"
                         scope.launch {
                             try {
+                                val f = liveFs(e, path)
                                 withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(30000L) { f.delete(n) } }
                                 toast = "已删除"
                                 val cur = path
@@ -752,6 +803,61 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
             text = { Text(it, fontSize = 13.sp) },
             confirmButton = { TextButton(onClick = { toast = null }) { Text("好") } }
         )
+    }
+}
+
+private fun stripScheme(h: String): String =
+    if (h.contains("://")) h.substringAfter("://").trimEnd('/') else h.trimEnd('/')
+
+private fun protoLabel(ps: Set<String>): String = when {
+    ps.contains("ftp") && ps.contains("ftps") -> "FTP / FTPS"
+    ps.contains("webdav") && ps.contains("alist") -> "WebDAV / AList"
+    ps.contains("alist") && ps.contains("webdav") -> "WebDAV / AList"
+    else -> ps.first().uppercase()
+}
+
+private data class ProtoGuess(val protos: Set<String>, val reason: String)
+
+/**
+ * 从地址/端口/域名特征猜协议：
+ * - 前缀最可靠（ftp:// 也兼容 FTPS，所以 ftp 与 ftps 互认，不误报）
+ * - 前缀没写时看端口（21/990/22/445/5244）
+ * - 再看域名特征（ftp.optimizaclick.com 这种一眼就是 FTP）
+ */
+private fun guessProtocols(host: String, port: String): ProtoGuess? {
+    val raw = host.trim().lowercase()
+    val byScheme: ProtoGuess? = when {
+        raw.startsWith("ftps://") -> ProtoGuess(setOf("ftps", "ftp"), "地址是 ftps:// 开头")
+        raw.startsWith("ftp://") -> ProtoGuess(setOf("ftp", "ftps"), "地址是 ftp:// 开头")
+        raw.startsWith("sftp://") -> ProtoGuess(setOf("sftp"), "地址是 sftp:// 开头")
+        raw.startsWith("smb://") || raw.startsWith("cifs://") -> ProtoGuess(setOf("smb"), "地址是 smb:// 开头")
+        raw.startsWith("alist://") -> ProtoGuess(setOf("alist", "webdav"), "地址是 alist:// 开头")
+        raw.startsWith("webdavs://") || raw.startsWith("davs://") -> ProtoGuess(setOf("webdav", "alist"), "地址是 webdavs:// 开头")
+        raw.startsWith("webdav://") || raw.startsWith("dav://") -> ProtoGuess(setOf("webdav", "alist"), "地址是 webdav:// 开头")
+        raw.startsWith("http://") || raw.startsWith("https://") -> ProtoGuess(setOf("webdav", "alist"), "地址是 http(s):// 开头")
+        else -> null
+    }
+    if (byScheme != null) return byScheme
+
+    val p = port.trim().toIntOrNull()
+    if (p != null) {
+        when (p) {
+            21 -> return ProtoGuess(setOf("ftp", "ftps"), "端口 21 是 FTP 的")
+            990 -> return ProtoGuess(setOf("ftps", "ftp"), "端口 990 是 FTPS 的")
+            22 -> return ProtoGuess(setOf("sftp"), "端口 22 是 SFTP 的")
+            445 -> return ProtoGuess(setOf("smb"), "端口 445 是 SMB 的")
+            5244 -> return ProtoGuess(setOf("alist", "webdav"), "端口 5244 是 AList 的")
+        }
+    }
+    val hostName = raw.substringBefore('/').substringBefore(':')
+    return when {
+        hostName.startsWith("ftp.") || hostName.startsWith("ftp-") || hostName.contains(".ftp.") ||
+            hostName.endsWith("-ftp") -> ProtoGuess(setOf("ftp", "ftps"), "域名 ${hostName} 就是 FTP 主机")
+        hostName.startsWith("sftp.") -> ProtoGuess(setOf("sftp"), "域名 ${hostName} 是 SFTP 主机")
+        hostName.startsWith("smb.") || hostName.startsWith("cifs.") -> ProtoGuess(setOf("smb"), "域名 ${hostName} 是 SMB 主机")
+        hostName.startsWith("webdav.") || hostName.startsWith("dav.") ||
+            hostName.contains("nextcloud") || hostName.contains("owncloud") -> ProtoGuess(setOf("webdav", "alist"), "域名 ${hostName} 是 WebDAV 服务")
+        else -> null
     }
 }
 

@@ -223,28 +223,61 @@ object RemoteHub {
     }
 
     fun explain(t: Throwable, e: RemoteEntry): String {
-        val m = (t.message ?: "").lowercase()
+        var cur: Throwable? = t
+        var depth = 0
+        // 有的库把真实原因包在 cause 里，往下钻两层再判断
+        while (cur?.cause != null && cur.cause !== cur && depth < 2) { cur = cur.cause; depth++ }
+        val real = cur ?: t
+        val m = ((t.message ?: "") + " " + (real.message ?: "")).lowercase()
+        val cls = real.javaClass.simpleName.lowercase()
         return when {
-            m.contains("auth") || m.contains("login") || m.contains("password") || m.contains("530") || m.contains("401") ->
-                "账号或密码不对，服务器拒绝了登录"
-            m.contains("403") -> "登录成功，但这个目录没有权限（服务器禁止访问）"
-            m.contains("404") -> "路径不存在，检查一下目录名"
-            m.contains("timeout") || m.contains("timed out") -> "连接超时：地址/端口不通，或被防火墙挡住"
-            m.contains("unknown host") || m.contains("unable to resolve") || m.contains("host is unresolved") ->
-                "找不到这个主机名，检查地址是否输错、网络是否可用"
-            m.contains("connection refused") -> "对方端口没开（服务未启动或被防火墙拒绝）"
-            m.contains("reset") -> "连接被服务器断开，可能并发过多或服务限制"
-            m.contains("ssl") || m.contains("tls") || m.contains("handshake") ||
-                m.contains("certificate") -> "加密握手失败：证书不受信任，或端口其实不是加密端口"
-            m.contains("unsupported") || m.contains("protocol") -> "服务器不支持这个协议，或地址写成了别的服务"
-            m.contains("425") || m.contains("can't open data") -> "服务器拒绝了数据连接（425）：公共 FTP 常做限制，或防火墙挡住了被动端口"
-            m.contains("550") -> "服务器拒绝该操作（通常是没权限或文件正被占用）"
+            real is java.net.UnknownHostException || m.contains("unknown host") || m.contains("unable to resolve") ||
+                m.contains("host is unresolved") || m.contains("no address associated") ->
+                "找不到主机 ${e.host}（域名解析失败）：检查地址有没有拼错，或换个网络（部分网络会拦 DNS）"
+            real is java.net.NoRouteToHostException || m.contains("no route to host") || m.contains("network is unreachable") ->
+                "网络不通：到 ${e.host}:${e.port} 没有路由（检查网络、代理或 VPN）"
+            real is java.net.SocketTimeoutException || m.contains("timed out") || m.contains("timeout") || m.contains("超时") ->
+                "连接超时：${e.host}:${e.port} 没有响应（端口不通、被防火墙挡，或服务器太慢）"
+            real is java.net.ConnectException && (m.contains("refused") || m.contains("拒绝")) ->
+                "对方端口没开：${e.host}:${e.port} 拒绝连接（服务没启动，或端口填错了）"
+            real is java.net.ConnectException ->
+                "连不上 ${e.host}:${e.port}（网络或服务器不接受连接）"
+            m.contains("broken pipe") || m.contains("socket closed") || m.contains("connection closed") ||
+                m.contains("connection reset") || m.contains("connection shutdown") || m.contains("eof") ||
+                cls.contains("eofexception") ->
+                "连接被服务器断开了（切后台、跳系统选择器或空闲超时都会这样），已自动重连，请再点一次"
+            real is javax.net.ssl.SSLException || m.contains("ssl") || m.contains("tls") ||
+                m.contains("handshake") || m.contains("certificate") ->
+                "加密握手失败：证书不被信任，或这个端口其实不是加密端口（FTPS 常是 990，HTTPS 是 443）"
+            m.contains("status_logon_failure") || m.contains("status_wrong_password") ->
+                "账号或密码不对（SMB 返回登录失败），也可能是共享名写错"
+            m.contains("status_access_denied") -> "没有权限：这个共享/目录不让你访问或写入"
+            m.contains("status_bad_network_name") -> "SMB 共享名不存在，检查“共享名/子目录”那一栏"
+            m.contains("status_object_name_not_found") || m.contains("status_object_path_not_found") ->
+                "SMB 路径不存在：检查共享名和子目录"
+            m.contains("status_not_supported") -> "SMB 服务器不支持这个操作（可能只读或版本不兼容）"
+            m.contains("auth") || m.contains("login") || m.contains("password") || m.contains("530") || m.contains("401") ||
+                m.contains("not logged in") ->
+                "账号或密码不对，服务器拒绝了登录（匿名服务器请勾“匿名登录”）"
+            m.contains("403") || m.contains("forbidden") -> "登录成功，但这个目录没有权限（服务器禁止访问/写入）"
+            m.contains("404") -> "路径不存在，检查一下起始目录或文件名"
+            m.contains("405") || m.contains("not allowed") ->
+                "服务器不支持这个操作（WebDAV 的 PROPFIND 被拒）：这个地址可能不是 WebDAV 服务"
+            m.contains("507") || m.contains("insufficient storage") -> "服务器空间不足"
+            m.contains("552") || m.contains("452") || m.contains("storage allocation") -> "服务器分配存储失败（可能磁盘满或配额用完）"
+            m.contains("500") || m.contains("502") || m.contains("503") || m.contains("504") ->
+                "服务器内部错误/网关错误（不是你的地址问题，稍后再试或联系服务器管理员）"
+            m.contains("421") || m.contains("too many") || m.contains("max connections") ->
+                "服务器连接数已满（公共 FTP 常见），等一会儿再试"
+            m.contains("425") || m.contains("can't open data") ->
+                "服务器拒绝了数据连接（425）：公共 FTP 常限制被动端口，或防火墙挡住了"
+            m.contains("550") -> "服务器拒绝该操作（550）：没权限、目录不存在，或文件正被占用"
             m.contains("553") || m.contains("permission denied") || m.contains("access denied") ||
                 m.contains("not permitted") || m.contains("read-only") || m.contains("eacces") ->
                 "服务器不允许写入：这个目录/账号没有上传权限（或文件只读）"
-            m.contains("no such file") || m.contains("not found") -> "文件/目录不存在"
+            m.contains("no such file") || m.contains("not found") || m.contains("not a directory") -> "文件/目录不存在"
             m.contains("space") -> "服务器空间不足"
-            else -> "连接失败：${t.message ?: t.javaClass.simpleName}"
+            else -> "操作失败（${real.javaClass.simpleName}）：${real.message ?: t.message ?: "服务器没有给出原因"}"
         }
     }
 
