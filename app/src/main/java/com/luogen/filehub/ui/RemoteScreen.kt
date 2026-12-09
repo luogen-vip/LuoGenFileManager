@@ -62,6 +62,9 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     var conn by remember { mutableStateOf<RemoteEntry?>(null) }
     var path by remember { mutableStateOf("/") }
     var nodes by remember { mutableStateOf<List<RemoteNode>>(emptyList()) }
+    // 浏览历史：每一层目录连同列表一起记住，返回上一级直接用内存里的，不再发请求
+    // （连接断掉/切后台回来时，联网取上一级必失败，就是“返回没反应”的原因）
+    val hist = remember { mutableStateListOf<Pair<String, List<RemoteNode>>>() }
     var busy by remember { mutableStateOf(false) }
     var stage by remember { mutableStateOf("") }
     var elapsed by remember { mutableStateOf(0) }
@@ -116,6 +119,8 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 }
                 fs = f
                 nodes = list
+                hist.clear()
+                hist.add((e.path.ifBlank { "/" }) to list)
             } catch (t: Throwable) {
                 if (gen == reqGen[0]) error = RemoteHub.explain(t, e)
             } finally {
@@ -136,6 +141,8 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 if (gen != reqGen[0]) return@launch
                 nodes = list
                 path = p
+                if (hist.isNotEmpty() && hist.last().first == p) hist[hist.lastIndex] = p to list
+                else hist.add(p to list)
             } catch (t: Throwable) {
                 if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
             } finally {
@@ -144,49 +151,25 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         }
     }
 
-    // 返回上一级：和右上角箭头走同一套逻辑。
-    // 路径可能是相对路径（如 sub、sub/deep），也可能是连接里的起始目录（如 /music）。
+    // 返回上一级：优先用浏览历史里记住的上一级（不发请求，连接断了也能退）
     fun goUp() {
         reqGen[0]++          // 作废正在进行的加载，返回立刻生效
         busy = false
         error = null
-        val c = conn ?: return
-        val base = c.path.trim().trimEnd('/').ifBlank { "/" }
-        val cur = path.trim().trimEnd('/').ifBlank { "/" }
-        val parentRaw = cur.substringBeforeLast('/', "")
-        val atBase = cur == base || (base == "/" && (cur == "/" || cur.isBlank()))
-        if (atBase) {
-            val old = fs
-            fs = null; conn = null; nodes = emptyList(); path = "/"
-            if (old != null) scope.launch(Dispatchers.IO) { try { old.close() } catch (_: Throwable) {} }
+        stage = ""
+        if (conn == null) return
+        if (hist.size >= 2) {
+            hist.removeAt(hist.lastIndex)
+            val top = hist.last()
+            path = top.first
+            nodes = top.second
             return
         }
-        val parent = when {
-            parentRaw.isBlank() -> base
-            parentRaw.startsWith("/") -> parentRaw
-            else -> "/" + parentRaw
-        }
-        if (parent == cur) {
-            val old = fs
-            fs = null; conn = null; nodes = emptyList(); path = "/"
-            if (old != null) scope.launch(Dispatchers.IO) { try { old.close() } catch (_: Throwable) {} }
-        } else {
-            val f = fs ?: return
-            val gen = ++reqGen[0]
-            busy = true
-            stage = "正在返回上一级…"
-            scope.launch {
-                try {
-                    val list = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(parent) } }
-                    if (gen != reqGen[0]) return@launch
-                    nodes = list; path = parent
-                } catch (t: Throwable) {
-                    if (gen == reqGen[0]) error = RemoteHub.explain(t, c)
-                } finally {
-                    if (gen == reqGen[0]) { busy = false; stage = "" }
-                }
-            }
-        }
+        // 已经在最外层（或还没成功连上任何目录）：退出连接，回到连接列表
+        val old = fs
+        fs = null; conn = null; nodes = emptyList(); path = "/"
+        hist.clear()
+        if (old != null) scope.launch(Dispatchers.IO) { try { old.close() } catch (_: Throwable) {} }
     }
 
     BackHandler(enabled = conn != null) { goUp() }
@@ -348,6 +331,40 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                         label = { Text(if (proto == "smb") "主机 / IP" else "主机或完整地址（可带 http://）") },
                         singleLine = true, modifier = Modifier.fillMaxWidth()
                     )
+                    // 地址前缀能看出协议时给个提示：输在 SFTP 框里却写了 ftp://，一键切过去
+                    run {
+                        val low = host.trim().lowercase()
+                        val typed = when {
+                            low.startsWith("ftp://") -> "ftp"
+                            low.startsWith("ftps://") -> "ftps"
+                            low.startsWith("sftp://") -> "sftp"
+                            low.startsWith("smb://") -> "smb"
+                            low.startsWith("davs://") || low.startsWith("webdavs://") -> "webdav"
+                            low.startsWith("dav://") || low.startsWith("webdav://") -> "webdav"
+                            low.startsWith("alist://") -> "alist"
+                            else -> null
+                        }
+                        if (typed != null && typed != proto && !(typed == "webdav" && proto == "alist")) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.padding(top = 6.dp).fillMaxWidth()
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "地址看起来是 ${typed.uppercase()} 的，当前选的是 ${proto.uppercase()}",
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.weight(1f).padding(start = 10.dp, top = 8.dp, bottom = 8.dp)
+                                    )
+                                    TextButton(onClick = {
+                                        proto = typed
+                                        port = RemoteHub.defaultPort(typed).toString()
+                                        if (typed != "webdav" && typed != "alist") host = host.substringAfter("://")
+                                    }) { Text("切换为 ${typed.uppercase()}") }
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(
                         value = port, onValueChange = { port = it.filter { c -> c.isDigit() } },
                         label = { Text("端口") }, singleLine = true, modifier = Modifier.fillMaxWidth()
@@ -377,7 +394,11 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     val p = port.toIntOrNull() ?: RemoteHub.defaultPort(proto)
                     return RemoteEntry(
                         id = editing?.id ?: UUID.randomUUID().toString(),
-                        proto = proto, host = host.trim(), port = p,
+                        proto = proto,
+                        host = host.trim().let { h ->
+                            if (proto == "webdav" || proto == "alist") h
+                            else if (h.contains("://")) h.substringAfter("://") else h
+                        }, port = p,
                         user = if (anon) "" else user.trim(), pass = if (anon) "" else pass,
                         path = pathText.trim().ifBlank { if (proto == "smb") "" else "/" }, name = name.trim()
                     )
