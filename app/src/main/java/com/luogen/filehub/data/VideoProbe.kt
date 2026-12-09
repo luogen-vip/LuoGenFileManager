@@ -15,7 +15,7 @@ object VideoProbe {
 
     /** media3(ExoPlayer) 本身没有这些容器的解封装器，交给它只会黑屏 */
     private val NO_DEMUX_EXT = setOf(
-        "avi", "rmvb", "rm", "asf", "wmv", "vob", "mpg", "mpeg", "m1v", "m2v",
+        "rmvb", "rm", "asf", "wmv", "vob", "mpg", "mpeg", "m1v", "m2v",
         "mpv", "m2p", "dv", "mxf", "wtv", "nsv", "amv", "mve", "fli", "flc",
         "rpl", "bik", "bk2", "usm", "y4m", "ivf"
     )

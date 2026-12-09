@@ -752,6 +752,14 @@ private fun playableAudioName(name: String): Boolean {
     return com.luogen.filehub.data.AudioView.playable(name)
 }
 
+/** 真能播才进播放器：AIFF/CAF 未压缩走桥接，WMA/SPX/ALAC 之类直接讲清楚原因 */
+private fun audioBlockReason(ctx: android.content.Context, f: File): String? =
+    try { com.luogen.filehub.data.AudioBridge.reason(f) } catch (_: Throwable) { null }
+
+private fun tellCantPlay(ctx: android.content.Context, f: File, reason: String) {
+    android.widget.Toast.makeText(ctx, reason, android.widget.Toast.LENGTH_LONG).show()
+}
+
 /**
  * 播放队列：优先用当前页的兄弟列表（音频分类/搜索结果都算）；没有兄弟时扫同一目录补全。
  * 只放“真能播”的（滤掉 0 字节和放不了的格式），避免队列里混进 0:00 的条目。
@@ -930,6 +938,14 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             nav.push(Screen.WebView(com.luogen.filehub.data.DrmAudio.page(ctx, file.absolutePath, drm)))
             return
         }
+        // 先按真实内容判断：WMA/SPX/ALAC、压缩的 AIFC/CAF 直接讲原因，不塞给播放器
+        // （ape/wv 这些“能出标签页”的格式不做拦截，照旧走下面的信息页）
+        val earlyExt = item.name.substringAfterLast('.', "").lowercase()
+        if (earlyExt in com.luogen.filehub.data.AudioBridge.EXT ||
+            earlyExt in setOf("wma", "wmv", "asf", "spx", "alac")
+        ) {
+            audioBlockReason(ctx, file)?.let { r -> tellCantPlay(ctx, file, r); return }
+        }
         if (com.luogen.filehub.data.AudioView.playable(item.name)) {
             if (try { file.length() } catch (_: Throwable) { 0L } <= 0L) {
                 android.widget.Toast.makeText(ctx, "这个音频是 0 字节的空文件，播放不了：${item.name}", android.widget.Toast.LENGTH_LONG).show()
@@ -1066,6 +1082,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 android.widget.Toast.makeText(ctx, "这个音频是 0 字节的空文件，播放不了：${item.name}", android.widget.Toast.LENGTH_LONG).show()
                 return
             }
+            audioBlockReason(ctx, file)?.let { r -> tellCantPlay(ctx, file, r); return }
             if (!playableAudioName(item.name)) {
                 // 分类时被认成音频、但解码器放不了的（mod/xm/dss/vox/tak…）：
                 // 不要硬塞给播放器显示 0:00，能出波形/标签就给页面，不能就明说

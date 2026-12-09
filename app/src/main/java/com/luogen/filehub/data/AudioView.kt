@@ -18,11 +18,13 @@ object AudioView {
 
     fun supports(name: String): Boolean {
         val e = name.substringAfterLast('.', "").lowercase()
-        return e in PCM_EXT || e in META_EXT
+        return e in PCM_EXT || e in META_EXT || e in AudioBridge.EXT
     }
 
     fun page(ctx: Context, f: File): String? {
         val ext = f.name.substringAfterLast('.', "").lowercase()
+        // AIFF/CAF 不做“猜波形”（它们的 PCM 布局和 WAV 不同），宁可返回空也不给一张错图
+        if (ext == "aiff" || ext == "aif" || ext == "aifc" || ext == "caf") return null
         return if (ext in PCM_EXT) pcmPage(ctx, f, ext) else metaPage(ctx, f)
     }
 
@@ -148,7 +150,9 @@ object AudioView {
         "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus",
         "wav", "wave", "amr", "mka", "m4r", "3gp", "mp2", "mpeg3",
         // 这几个也是 ExoPlayer 能直接解的（3ga/awb 是 amr 家族，spx 是 ogg 家族，mp1/mpga 是老 MPEG 音频）
-        "3ga", "awb", "spx", "mp1", "mpga", "alac", "caf",
+        "3ga", "awb", "mp1", "mpga",
+        // 未压缩 PCM 的 AIFF / CAF 走 PcmBridge 转 WAV 后播放（真支持，不是假放行）
+        "aiff", "aif", "aifc", "caf",
         // 后缀写错成 ogv/ogm/ogx 的纯音频 Ogg：类型判定已经按包头改成 AUDIO，这里放行
         "ogv", "ogm", "ogx"
     )

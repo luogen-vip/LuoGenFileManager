@@ -375,7 +375,13 @@ object AudioHub {
 
     private fun resolveOne(path: String, app: Context): String? = try {
         val f = File(path)
-        if (Lgx.isLgx(f)) Lgx.extract(app, f)?.absolutePath else path
+        val real = if (Lgx.isLgx(f)) Lgx.extract(app, f) else f
+        when {
+            real == null -> null
+            // 明确放不了的（WMA/SPX/ALAC、压缩 CAF/AIFC）不进队列，免得播放器报错把整队列卡住
+            com.luogen.filehub.data.AudioBridge.hardBlocked(real) -> null
+            else -> com.luogen.filehub.data.AudioBridge.prepare(app, real).absolutePath
+        }
     } catch (_: Throwable) { null }
 
     /**
@@ -405,7 +411,7 @@ object AudioHub {
             if (first == null || !File(first).isFile) {
                 withContext(kotlinx.coroutines.Dispatchers.Main) {
                     if (gen != playGen) return@withContext
-                    toastMain("《${Lgx.displayName(File(clicked))}》打不开：罗根容器解包失败，文件可能已损坏")
+                    toastMain("《${Lgx.displayName(File(clicked))}》放不了：格式不支持或文件已损坏（可分享出去转码）")
                 }
                 return@launch
             }
@@ -432,7 +438,7 @@ object AudioHub {
                     p.addMediaItems(newPlay.drop(1).map { MediaItem.fromUri(Uri.fromFile(File(it))) })
                 }
                 applyRepeat(p)
-                if (broken > 0) toastMain("队列里有 $broken 首打不开（罗根容器损坏），已跳过")
+                if (broken > 0) toastMain("队列里有 $broken 首打不开（格式不支持或文件损坏），已跳过")
                 saveState(); pushState(); refreshNotification()
             }
         }
