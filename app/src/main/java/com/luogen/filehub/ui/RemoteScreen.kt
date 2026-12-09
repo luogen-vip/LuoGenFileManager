@@ -64,6 +64,10 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
     var nodes by remember { mutableStateOf<List<RemoteNode>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var stage by remember { mutableStateOf("") }
+    var elapsed by remember { mutableStateOf(0) }
+    LaunchedEffect(busy) {
+        if (busy) { elapsed = 0; while (busy) { kotlinx.coroutines.delay(1000); elapsed++ } }
+    }
     var error by remember { mutableStateOf<String?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var fs by remember { mutableStateOf<RemoteFs?>(null) }
@@ -213,7 +217,10 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 if (busy) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (nodes.isEmpty()) {
-                        Text(stage, fontSize = 12.sp, color = TextDim, modifier = Modifier.padding(16.dp))
+                        Text(
+                            if (elapsed > 0) "$stage  已等 ${elapsed}s（最多 20s 会给结果）" else stage,
+                            fontSize = 12.sp, color = TextDim, modifier = Modifier.padding(16.dp)
+                        )
                     }
                 }
                 error?.let { msg ->
