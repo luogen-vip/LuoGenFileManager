@@ -146,7 +146,9 @@ object AudioView {
     /** 这些格式系统解码器基本都能放，直接进播放器而不是只给一页文字 */
     private val PLAYABLE_EXT = setOf(
         "mp3", "m4a", "m4b", "aac", "flac", "ogg", "oga", "opus",
-        "wav", "wave", "amr", "mka", "m4r", "3gp", "mp2", "mpeg3"
+        "wav", "wave", "amr", "mka", "m4r", "3gp", "mp2", "mpeg3",
+        // 这几个也是 ExoPlayer 能直接解的（3ga/awb 是 amr 家族，spx 是 ogg 家族，mp1/mpga 是老 MPEG 音频）
+        "3ga", "awb", "spx", "mp1", "mpga", "alac", "caf"
     )
 
     fun playable(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in PLAYABLE_EXT

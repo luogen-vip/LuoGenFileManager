@@ -798,8 +798,12 @@ private fun PlayQueueDialog(
             if (queue.isEmpty()) {
                 Text("播放列表是空的", color = TextDim, fontSize = 13.sp)
             } else {
+                val listState = androidx.compose.foundation.lazy.rememberLazyListState(
+                    initialFirstVisibleItemIndex = current.coerceIn(0, (queue.size - 3).coerceAtLeast(0))
+                )
                 androidx.compose.foundation.lazy.LazyColumn(
-                    Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                    Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    state = listState
                 ) {
                     items(count = queue.size, key = { i -> "$i|${queue[i]}" }) { i ->
                         val name = com.luogen.filehub.data.Lgx.displayName(File(queue[i]))
