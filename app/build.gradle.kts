@@ -12,8 +12,8 @@ android {
         applicationId = "com.luogen.filehub"
         minSdk = 24
         targetSdk = 34
-        versionCode = 347
-        versionName = "2.16.52"
+        versionCode = 348
+        versionName = "2.16.53"
         ndk {
             // libarchive 只带这两个 ABI 的原生库，避免包体白胖
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
@@ -47,6 +47,8 @@ android {
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        // jsch 与 bcprov 都带多版本 OSGI MANIFEST，打包会撞名
+        resources.pickFirsts += "**/OSGI-INF/MANIFEST.MF"
         jniLibs {
             // 模拟器内核是预编译的第三方 .so，别让 AGP 再去 strip，避免改坏 ELF
             keepDebugSymbols += "**/libcore_*.so"
@@ -91,6 +93,11 @@ dependencies {
     implementation("me.zhanghai.android.libarchive:library:1.1.5")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("com.caverock:androidsvg-aar:1.4")
+    // 远程存储：FTP/FTPS、SFTP、SMB
+    implementation("commons-net:commons-net:3.11.1")
+    implementation("com.github.mwiede:jsch:0.2.20")
+    implementation("com.hierynomus:smbj:0.13.0")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.78.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
