@@ -188,6 +188,33 @@ object RemoteHub {
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
     )
 
+    /**
+     * 先把主机解析成具体地址，再用 5 秒短超时逐个试连，IPv4 优先。
+     * 安卓上 Socket.connect(host, port) 只会拿解析结果里的第一个地址；
+     * 万一第一个是 IPv6 而当前网络没有 IPv6（多数 4G/热点），就会一直卡到超时——
+     * 这就是「一直正在连接」的根因之一。
+     */
+    fun reachableAddress(host: String, port: Int): java.net.InetAddress {
+        val addrs = try {
+            java.net.InetAddress.getAllByName(host)
+        } catch (t: Throwable) {
+            throw RuntimeException("找不到主机 $host（域名解析失败），检查地址是否输错")
+        }
+        if (addrs.isEmpty()) throw RuntimeException("找不到主机 $host（域名解析失败）")
+        val v4 = addrs.filterIsInstance<java.net.Inet4Address>().take(2)
+        val v6 = addrs.filterIsInstance<java.net.Inet6Address>().take(1)
+        val tried = ArrayList<String>()
+        var last: Throwable? = null
+        for (a in v4 + v6) {
+            tried.add(a.hostAddress ?: "")
+            try {
+                java.net.Socket().use { sk -> sk.connect(java.net.InetSocketAddress(a, port), 5000) }
+                return a
+            } catch (t: Throwable) { last = t }
+        }
+        throw RuntimeException("连不上 $host:$port（试过 ${tried.joinToString("/")}），端口被屏蔽或服务器已停用", last)
+    }
+
     suspend fun <T> guard(ms: Long, block: () -> T): T {
         val d = kotlinx.coroutines.CompletableDeferred<T>()
         bg.launch {
@@ -358,7 +385,8 @@ object RemoteHub {
             val c = if (secure) org.apache.commons.net.ftp.FTPSClient(false) else org.apache.commons.net.ftp.FTPClient()
             c.connectTimeout = 12000
             c.defaultTimeout = 20000
-            c.connect(e.host, if (e.port > 0) e.port else if (secure) 990 else 21)
+            val port = if (e.port > 0) e.port else if (secure) 990 else 21
+            c.connect(reachableAddress(e.host, port), port)
             if (secure) {
                 try { (c as org.apache.commons.net.ftp.FTPSClient).execPBSZ(0L); c.execPROT("P") } catch (_: Throwable) {}
             }
