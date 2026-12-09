@@ -104,6 +104,20 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         if (busy) { elapsed = 0; while (busy) { kotlinx.coroutines.delay(1000); elapsed++ } }
     }
     var error by remember { mutableStateOf<String?>(null) }
+    var errorAuto by remember { mutableStateOf(false) }
+    fun showErr(msg: String) {
+        error = msg
+        // 已经能看到目录/文件：只是一次操作失败或连接被断，几秒后自己收起来
+        // 一开始就连不上、没有任何内容：常驻，等你去改地址
+        errorAuto = nodes.isNotEmpty() || hist.isNotEmpty()
+    }
+    LaunchedEffect(error, errorAuto) {
+        if (error != null && errorAuto) {
+            kotlinx.coroutines.delay(4000)
+            error = null
+            errorAuto = false
+        }
+    }
     var toast by remember { mutableStateOf<String?>(null) }
     var menuFor by remember { mutableStateOf<RemoteNode?>(null) }
     var infoFor by remember { mutableStateOf<RemoteNode?>(null) }
@@ -177,7 +191,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 hist.clear()
                 hist.add((e.path.ifBlank { "/" }) to list)
             } catch (t: Throwable) {
-                if (gen == reqGen[0]) error = RemoteHub.explain(t, e)
+                if (gen == reqGen[0]) showErr(RemoteHub.explain(t, e))
             } finally {
                 if (gen == reqGen[0]) { busy = false; stage = "" }
             }
@@ -242,7 +256,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     toast = "已上传：$name"
                 }
             } catch (t: Throwable) {
-                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+                if (gen == reqGen[0]) showErr(RemoteHub.explain(t, entry))
             } finally {
                 try { tmp?.delete() } catch (_: Throwable) {}
                 if (gen == reqGen[0]) { busy = false; stage = "" }
@@ -290,7 +304,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 }
             } catch (t: Throwable) {
                 if (gen == reqGen[0]) {
-                    error = RemoteHub.explain(t, entry) + "（可以先长按「下载到手机」）"
+                    showErr(RemoteHub.explain(t, entry) + "（可以先长按「下载到手机」）")
                     try { out.delete() } catch (_: Throwable) {}
                 }
             } finally {
@@ -318,7 +332,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 }
                 if (gen == reqGen[0]) toast = "已保存：${n.name}"
             } catch (t: Throwable) {
-                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+                if (gen == reqGen[0]) showErr(RemoteHub.explain(t, entry))
             } finally {
                 try { tmp.delete() } catch (_: Throwable) {}
                 if (gen == reqGen[0]) { busy = false; stage = "" }
@@ -383,7 +397,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     searching = false
                     searchNote = ""
                     if (found.isEmpty() && failed > 0) {
-                        error = "搜索没搜到内容：有 $failed 个目录打不开（服务器限制目录列举或没权限），换个关键字或先点进去看看"
+                        showErr("搜索没搜到内容：有 $failed 个目录打不开（服务器限制目录列举或没权限），换个关键字或先点进去看看")
                     } else {
                         toast = if (found.isEmpty()) "没找到「$word」（在当前目录往下 3 层内）" else "找到 ${found.size} 个，点一下直接进/预览"
                     }
@@ -392,7 +406,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 if (gen == searchGen[0]) {
                     searching = false
                     searchNote = ""
-                    error = "搜索没完成：" + RemoteHub.explain(t, entry)
+                    showErr("搜索没完成：" + RemoteHub.explain(t, entry))
                 }
             } finally {
                 val o = own
@@ -433,7 +447,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     toast = "已重命名为：$nm"
                 }
             } catch (t: Throwable) {
-                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+                if (gen == reqGen[0]) showErr(RemoteHub.explain(t, entry))
             } finally {
                 if (gen == reqGen[0]) { busy = false; stage = "" }
             }
@@ -463,7 +477,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     toast = "已新建文件夹：$nm"
                 }
             } catch (t: Throwable) {
-                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+                if (gen == reqGen[0]) showErr(RemoteHub.explain(t, entry))
             } finally {
                 if (gen == reqGen[0]) { busy = false; stage = "" }
             }
@@ -485,7 +499,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 if (hist.isNotEmpty() && hist.last().first == p) hist[hist.lastIndex] = p to list
                 else hist.add(p to list)
             } catch (t: Throwable) {
-                if (gen == reqGen[0]) error = RemoteHub.explain(t, entry)
+                if (gen == reqGen[0]) showErr(RemoteHub.explain(t, entry))
             } finally {
                 if (gen == reqGen[0]) { busy = false; stage = "" }
             }
@@ -596,7 +610,17 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 }
                 error?.let { msg ->
                     Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.padding(12.dp).clip(RoundedCornerShape(10.dp))) {
-                        Text(msg, color = MaterialTheme.colorScheme.onErrorContainer, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                msg,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                fontSize = 12.sp,
+                                modifier = Modifier.weight(1f).padding(start = 10.dp, top = 10.dp, bottom = 10.dp)
+                            )
+                            IconButton(onClick = { error = null; errorAuto = false }) {
+                                Icon(Icons.Filled.Close, "关闭", tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                 }
                 val shown = searchResults ?: nodes
