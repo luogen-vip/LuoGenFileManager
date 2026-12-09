@@ -2,6 +2,7 @@ package com.luogen.filehub.ui
 
 import android.content.Context
 import android.os.Environment
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -108,6 +109,20 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         }
     }
 
+    // 返回上一级：和右上角箭头走同一套逻辑，系统返回键也按层级退，不再一下跳回首页
+    fun goUp() {
+        val p = path
+        val parent = p.trimEnd('/').substringBeforeLast('/', "")
+        if (p == "/" || p.isBlank() || parent.isBlank() || parent == p) {
+            try { fs?.close() } catch (_: Throwable) {}
+            fs = null; conn = null; nodes = emptyList(); error = null
+        } else {
+            load(if (parent.startsWith("/")) parent else "/$parent")
+        }
+    }
+
+    BackHandler(enabled = conn != null) { goUp() }
+
     if (conn != null) {
         // ---------- 浏览远程目录 ----------
         Scaffold(containerColor = BgDeep, topBar = {
@@ -119,13 +134,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = {
-                        val parent = path.trimEnd('/').substringBeforeLast('/', "")
-                        if (path == "/" || path.isBlank() || parent.isBlank() || parent == path) {
-                            try { fs?.close() } catch (_: Throwable) {}
-                            fs = null; conn = null; nodes = emptyList()
-                        } else load(if (parent.startsWith("/")) parent else "/$parent")
-                    }) { Icon(Icons.Filled.ArrowBack, "返回") }
+                    IconButton(onClick = { goUp() }) { Icon(Icons.Filled.ArrowBack, "返回") }
                 },
                 actions = {
                     IconButton(onClick = { load(path) }) { Icon(Icons.Filled.Cloud, "刷新") }
