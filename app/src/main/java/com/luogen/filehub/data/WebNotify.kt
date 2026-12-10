@@ -302,9 +302,9 @@ class WebNotifyBridge(
             val cleanTag = WebNotify.clean(tag, 80)
             val key = if (cleanTag.isBlank()) "" else "$o|$cleanTag"
             val id = if (key.isBlank()) {
-                20000 + (seq.incrementAndGet() % 200000)
+                300000 + (seq.incrementAndGet() % 200000)
             } else {
-                ids.getOrPut(key) { 20000 + (seq.incrementAndGet() % 200000) }
+                ids.getOrPut(key) { 300000 + (seq.incrementAndGet() % 200000) }
             }
             val ok = WebNotify.post(
                 appCtx, o, u,
@@ -323,7 +323,7 @@ class WebNotifyBridge(
         return try {
             if (!valid(t)) return "bad-token"
             val n = id?.toIntOrNull() ?: return "bad-id"
-            if (n < 20000 || n > 300000) return "bad-id"
+            if (n < 300000 || n > 500000) return "bad-id"
             WebNotify.cancel(appCtx, n)
             val dead = ids.entries.filter { it.value == n }.map { it.key }
             dead.forEach { ids.remove(it) }
@@ -339,10 +339,11 @@ class WebNotifyBridge(
 (function(){
   try {
     if (window.__luogenNotifyInstalled) return;
-    window.__luogenNotifyInstalled = true;
     var T = __TOKEN__;
     var B = window.LuogenNotify;
+    // 桥还没注入成功时不要标记已安装，onPageFinished 还会再补一次
     if (!B) return;
+    window.__luogenNotifyInstalled = true;
     var seq = 0;
     var cbs = {};
     window.__luogenNotifyResult = function(id, result) {
@@ -354,6 +355,25 @@ class WebNotifyBridge(
     function perm() {
       try { return B.permission(T) || 'denied'; } catch(e) { return 'denied'; }
     }
+    // 很多站点先查 Permissions API，WebView 默认会把 notifications 当成不支持
+    try {
+      if (window.navigator && navigator.permissions && navigator.permissions.query) {
+        var oldQuery = navigator.permissions.query.bind(navigator.permissions);
+        navigator.permissions.query = function(desc) {
+          try {
+            if (desc && desc.name === 'notifications') {
+              return Promise.resolve({
+                state: perm(),
+                onchange: null,
+                addEventListener: function() {},
+                removeEventListener: function() {}
+              });
+            }
+          } catch(e) {}
+          return oldQuery(desc);
+        };
+      }
+    } catch(e) {}
     function req(cb) {
       var p = perm();
       if (p === 'granted' || p === 'denied') {

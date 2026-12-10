@@ -1720,8 +1720,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
                                     addrErr = null
                                     webError = null
-                                    // 上一页错误时把 WebView 藏了；新页面开始加载就恢复显示
-                                    try { v?.visibility = View.VISIBLE } catch (_: Throwable) {}
+                                    // 新页面开始加载时先藏住 WebView：系统默认错误页会先闪一下白底英文页，
+                                    // 必须等 onPageCommitVisible / onPageFinished 确认没有错误后再显示自己的内容。
+                                    try { v?.visibility = View.INVISIBLE } catch (_: Throwable) {}
                                     // 本地页面才允许 file:// 跨目录读；远程网页一律关掉，否则恶意网页能读全盘
                                     try {
                                         val local = url?.startsWith("file:") == true || url?.startsWith("content:") == true
@@ -1832,6 +1833,14 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     webError = httpWebError(u, code, errorResponse?.reasonPhrase)
                                 }
 
+                                override fun onPageCommitVisible(v: WebView?, url: String?) {
+                                    super.onPageCommitVisible(v, url)
+                                    // 页面已经有可显示内容；错误页/401/证书拦截时保持隐藏，交给 App 自己的面板
+                                    if (webError == null && httpAuthAsk == null && sslBlock == null) {
+                                        try { v?.visibility = View.VISIBLE } catch (_: Throwable) {}
+                                    }
+                                }
+
                                 override fun onPageFinished(v: WebView?, url: String?) {
                                     super.onPageFinished(v, url)
                                     val pgTitle = v?.title
@@ -1871,6 +1880,10 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                             null
                                         )
                                     } catch (_: Throwable) {}
+                                    // 极少数内核没有回调 onPageCommitVisible 时兜底：确认没错误再显示
+                                    if (webError == null && httpAuthAsk == null && sslBlock == null) {
+                                        try { v?.visibility = View.VISIBLE } catch (_: Throwable) {}
+                                    }
                                 }
 
                                 override fun shouldOverrideUrlLoading(
