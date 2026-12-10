@@ -55,6 +55,8 @@ object ExtMime {
             "font" -> Cat.FILE
             "chemical" -> Cat.FILE
             "application" -> when {
+                // apk 的 MIME 里也含 archive，必须先判，不然永远归压缩包
+                sub.contains("vnd.android.package-archive") -> Cat.APP
                 sub.contains("zip") || sub.contains("rar") || sub.contains("7z") || sub.contains("tar") ||
                     sub.contains("gzip") || sub.contains("x-gzip") || sub.contains("x-bzip") || sub.contains("x-xz") ||
                     sub.contains("zstd") || sub.contains("compress") || sub.contains("archive") ||
@@ -68,7 +70,6 @@ object ExtMime {
                     sub.contains("x-httpd-php") || sub.contains("graphql") || sub.contains("x-sh") ||
                     sub.contains("x-shellscript") || sub.contains("x-perl") || sub.contains("x-python") ||
                     sub.contains("x-ruby") -> Cat.DOC
-                sub.contains("vnd.android.package-archive") -> Cat.APP
                 else -> Cat.FILE
             }
             else -> Cat.FILE

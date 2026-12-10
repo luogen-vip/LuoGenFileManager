@@ -530,14 +530,14 @@ object CodeLang {
             emptySet()
         ),
         Lang(
-            "Prolog", setOf("pl", "pro"),
+            "Prolog", setOf("pro", "plg"),
             listOf("%"),
             "/*" to "*/",
             kw("is not mod assert retract findall fail true"),
             emptySet()
         ),
         Lang(
-            "Raku / Perl", setOf("pl6", "p6", "pm", "t"),
+            "Raku / Perl", setOf("pl", "pl6", "p6", "pm", "t"),
             listOf("#"),
             null,
             kw("use my our sub if else elsif unless while for foreach return last next package require strict warnings"),

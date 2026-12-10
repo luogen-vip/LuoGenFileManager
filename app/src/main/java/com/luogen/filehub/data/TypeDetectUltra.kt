@@ -6,9 +6,9 @@ package com.luogen.filehub.data
  */
 object TypeDetectUltra {
 
-    val IMAGE_EXT = setOf("jxl", "avif", "heic", "heif", "hif", "jp2", "j2k", "jpx", "jpf", "jpm", "dds", "exr", "hdr", "rad", "tga", "icb", "vda", "vst", "pcx", "xbm", "xpm", "wbmp", "qoi", "pfm", "pnm", "ppm", "pgm", "pbm", "pxm", "cr2", "cr3", "crw", "nef", "arw", "sr2", "srf", "dng", "raf", "orf", "rw2", "rwl", "3fr", "mef", "mos", "mrw", "x3f", "pef", "kdc", "dcr", "r3d", "braw", "insv", "lrv", "psd", "psb", "xcf", "kra", "krz", "kdi", "clip", "ase", "afphoto", "afdesign", "cdr", "cmx", "emf", "wmf", "apng", "mng", "jng", "jfif", "jpe", "jif", "pict", "sgi", "rgb", "rgba", "bw", "jbg", "jbig", "jbig2", "wdp", "hdp", "jxr", "liff", "svgz")
-    val VIDEO_EXT = setOf("mkv", "mp4", "m4v", "mov", "qt", "avi", "flv", "f4v", "webm", "wmv", "asf", "mpg", "mpeg", "mpe", "m1v", "m2v", "mpv", "m2ts", "mts", "vob", "rm", "rmvb", "3gp", "3g2", "3gpp", "ogv", "divx", "xvid", "dv", "mxf", "hevc", "h264", "h265", "avc", "av1", "y4m", "ivf", "gifv", "m3u8", "f4p", "m2p", "m2t", "wtv", "nsv", "amv", "mtv", "mve", "fli", "flc", "rpl", "bik", "bk2", "usm", "mp4v", "mpg2", "hdmov", "mod", "tod", "vro", "ifo")
-    val AUDIO_EXT = setOf("mp3", "flac", "wav", "wave", "aac", "m4a", "m4b", "ogg", "oga", "opus", "wma", "ape", "alac", "aiff", "aif", "aifc", "amr", "awb", "mid", "midi", "kar", "mod", "xm", "s3m", "it", "mtm", "umx", "vgm", "vgz", "spc", "nsf", "gbs", "hes", "kss", "ay", "sap", "sid", "psid", "psf", "minipsf", "2sf", "usf", "dsf", "dff", "wv", "tta", "tak", "mka", "ra", "au", "snd", "caf", "8svx", "svx", "voc", "mpc", "mpp", "ofr", "ofs", "shn", "w64", "rf64", "ac3", "eac3", "dts", "mlp", "thd", "at3", "at9", "oma", "aa3", "slk", "smf", "htk", "m4r", "xm2", "stm", "nst", "ultra", "669", "far", "itz", "ita", "mpt", "okta")
+    val IMAGE_EXT = setOf("jxl", "avif", "heic", "heif", "hif", "jp2", "j2k", "jpx", "jpf", "jpm", "dds", "exr", "hdr", "rad", "tga", "icb", "vda", "vst", "pcx", "xbm", "xpm", "wbmp", "qoi", "pfm", "pnm", "ppm", "pgm", "pbm", "pxm", "cr2", "cr3", "crw", "nef", "arw", "sr2", "srf", "dng", "raf", "orf", "rw2", "rwl", "3fr", "mef", "mos", "mrw", "x3f", "pef", "kdc", "dcr", "insv", "lrv", "psd", "psb", "xcf", "kra", "krz", "kdi", "clip", "ase", "afphoto", "afdesign", "cdr", "cmx", "emf", "wmf", "apng", "mng", "jng", "jfif", "jpe", "jif", "pict", "sgi", "rgb", "rgba", "bw", "jbg", "jbig", "jbig2", "wdp", "hdp", "jxr", "liff", "svgz")
+    val VIDEO_EXT = setOf("mkv", "mp4", "m4v", "mov", "qt", "avi", "flv", "f4v", "webm", "wmv", "asf", "mpg", "mpeg", "mpe", "m1v", "m2v", "mpv", "m2ts", "mts", "vob", "rm", "rmvb", "3gp", "3g2", "3gpp", "ogv", "divx", "xvid", "dv", "mxf", "hevc", "h264", "h265", "avc", "av1", "y4m", "ivf", "gifv", "m3u8", "f4p", "m2p", "m2t", "wtv", "nsv", "amv", "mtv", "mve", "fli", "flc", "rpl", "bik", "bk2", "usm", "mp4v", "mpg2", "hdmov", "tod", "vro", "ifo")
+    val AUDIO_EXT = setOf("mp3", "flac", "wav", "wave", "aac", "m4a", "m4b", "ogg", "oga", "opus", "wma", "ape", "alac", "aiff", "aif", "aifc", "amr", "awb", "mid", "midi", "kar", "mod", "xm", "s3m", "it", "mtm", "umx", "vgm", "vgz", "spc", "nsf", "gbs", "hes", "kss", "ay", "sap", "sid", "psid", "psf", "minipsf", "2sf", "usf", "dsf", "dff", "wv", "tta", "tak", "mka", "ra", "au", "snd", "caf", "8svx", "svx", "voc", "mpc", "ofr", "ofs", "shn", "w64", "rf64", "ac3", "eac3", "dts", "mlp", "thd", "at3", "at9", "oma", "aa3", "slk", "smf", "htk", "m4r", "xm2", "stm", "nst", "ultra", "669", "far", "itz", "ita", "okta")
     val DOC_EXT = setOf("txt", "text", "log", "logs", "nfo", "diz", "me", "readme", "rst", "rest", "tex", "latex", "bib", "adoc", "asciidoc", "org", "markdown", "md", "mdx", "mdwn", "csv", "tsv", "psv", "tab", "json", "json5", "jsonc", "jsonl", "ndjson", "geojson", "topojson", "yaml", "yml", "toml", "ini", "cfg", "config", "conf", "cnf", "properties", "prop", "env", "envrc", "gitignore", "gitattributes", "gitmodules", "dockerignore", "npmrc", "editorconfig", "htaccess", "htpasswd", "robots", "sitemap", "xml", "xsd", "xsl", "xslt", "dtd", "rss", "atom", "svg", "rdf", "owl", "htm", "html", "shtml", "xhtml", "wml", "mht", "mhtml", "sql", "mysql", "pgsql", "plsql", "psql", "hql", "cql", "ddl", "dml", "graphql", "gql", "proto", "protobuf", "thrift", "capnp", "avsc", "wsdl", "map", "fbs", "asn1", "abnf", "bnf", "ebnf", "g4", "y", "l", "yacc", "lex", "bison", "peg", "smt2", "dot", "gv", "puml", "plantuml", "mmd", "mermaid", "drawio", "dia", "vsdx", "md5", "sha1", "sha256", "sha512", "crt", "pem", "cer", "der", "p12", "csr", "key", "pub", "asc", "sig", "gpg", "asc", "ovpn", "kt", "kts", "java", "scala", "groovy", "gradle", "swift", "m", "mmm", "dart", "cs", "csx", "fs", "fsx", "vb", "vbs", "c", "cc", "cpp", "cxx", "h", "hpp", "hxx", "hh", "ino", "ipp", "pde", "lua", "luau", "pl", "pm", "perl", "raku", "rb", "rbw", "gemspec", "erb", "haml", "slim", "r", "jl", "clj", "cljs", "cljc", "edn", "scm", "ss", "sls", "rkt", "el", "lisp", "lsp", "fnl", "vim", "vimrc", "nvim", "awk", "sed", "tcl", "exp", "tk", "pas", "pp", "inc", "dpr", "dfm", "bas", "frm", "cls", "f95", "f90", "f77", "for", "f03", "f08", "ada", "adb", "ads", "cbl", "cob", "hlasm", "asm", "s", "s68", "nasm", "masm", "wasm", "wat", "go", "rs", "zig", "nim", "cr", "v", "sv", "svh", "vhd", "vhdl", "ps1", "psm1", "psd1", "bat", "cmd", "sh", "bash", "zsh", "fish", "ksh", "csh", "tcsh", "ash", "dash", "nu", "elv", "py", "pyw", "ipynb", "rpy", "pyi", "vala", "vapi", "hx", "hxml", "lsl", "ml", "mli", "re", "rei", "res", "resi", "coffee", "ls", "ts", "tsx", "jsx", "js", "mjs", "cjs", "hbs", "mustache", "ejs", "pug", "jade", "twig", "liquid", "njk", "tpl", "razor", "cshtml", "vbhtml", "xaml", "sln", "csproj", "vbproj", "fsproj", "vcxproj", "pbxproj", "xcconfig", "cmake", "mk", "mak", "ninja", "bzl", "starlark", "meson", "gn", "gni", "nix", "dockerfile", "jenkinsfile", "fastfile", "podfile", "brewfile", "gemfile", "rakefile")
     val ARCHIVE_EXT = setOf("zip", "zipx", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz", "lz", "lzma", "zst", "zstd", "tzst", "lz4", "br", "brotli", "lzo", "lzop", "lzh", "lha", "arj", "zoo", "ace", "arc", "pak", "vpk", "wad", "iso", "img", "bin", "cue", "ccd", "sub", "mds", "mdf", "nrg", "toc", "gdi", "chd", "cso", "zso", "dax", "pbp", "wbfs", "wia", "gcz", "rvz", "nsp", "xci", "nca", "pk3", "pk4", "pk7", "iwd", "scs", "001", "002", "003", "r00", "r01", "z00", "z01", "par", "par2", "rev")
     val DATA_EXT = setOf("db", "sqlite", "sqlite3", "db3", "s3db", "sl3", "db-wal", "db-shm", "db-journal", "sqlite-wal", "sqlite-shm", "sqlite-journal", "wal", "shm", "journal", "realm", "mdb", "accdb", "mdbx", "lmdb", "leveldb", "rocksdb", "bdb", "gdbm", "dbf", "ibd", "myd", "myi", "dat", "data", "blob", "bundle", "uasset", "umap", "unity3d", "godot", "pck", "gmx", "yy", "yyz", "cdb", "tdb", "rdb", "aof")
@@ -157,7 +157,7 @@ object TypeDetectUltra {
         "mp4v" to "MPEG-4 视频",
         "mpg2" to "MPEG-2 视频",
         "hdmov" to "高清 QuickTime",
-        "mod" to "音轨模块音乐",
+        "mod" to "音轨模块音乐（也可能是 JVC 摄像机视频）",
         "tod" to "JVC 摄像机视频",
         "vro" to "DVD 录制视频",
         "ifo" to "DVD 导航信息",
@@ -182,7 +182,7 @@ object TypeDetectUltra {
         "mid" to "MIDI 音乐",
         "midi" to "MIDI 音乐",
         "kar" to "MIDI 卡拉OK",
-        "mod" to "音轨模块音乐",
+        "mod" to "音轨模块音乐（也可能是 JVC 摄像机视频）",
         "xm" to "FastTracker 音轨",
         "s3m" to "ScreamTracker 音轨",
         "it" to "Impulse Tracker 音轨",
@@ -217,7 +217,7 @@ object TypeDetectUltra {
         "svx" to "IFF 8SVX 音频",
         "voc" to "VOC 音频",
         "mpc" to "Musepack 音频",
-        "mpp" to "Musepack 音频",
+        "mpp" to "MS Project 工程（也可能是 Musepack 音频）",
         "ofr" to "OptimFROG 无损",
         "ofs" to "OptimFROG 无损",
         "shn" to "Shorten 无损",
@@ -244,7 +244,7 @@ object TypeDetectUltra {
         "far" to "Farandole 音轨",
         "itz" to "IT 压缩音轨",
         "ita" to "IT 音轨",
-        "mpt" to "MPT 音轨",
+        "mpt" to "MS Project 工程模板",
         "okta" to "Okta 音轨",
         "txt" to "文本 · TXT",
         "text" to "文本 · TEXT",

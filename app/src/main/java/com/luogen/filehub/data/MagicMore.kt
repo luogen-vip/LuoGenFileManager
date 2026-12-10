@@ -11,7 +11,8 @@ object MagicMore {
 
     private fun tag(b: ByteArray, n: Int): String {
         val sb = StringBuilder()
-        for (i in 0 until n) {
+        val cnt = minOf(n, b.size)   // 8~18 字节的小文件不能让循环越界
+        for (i in 0 until cnt) {
             val c = b[i].toInt() and 0xFF
             sb.append(c.toChar())
         }
