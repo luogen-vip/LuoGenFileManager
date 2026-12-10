@@ -880,7 +880,8 @@ object ArchiveUtil {
         return try {
             val file = CrxUnwrap.unwrap(rawFile)
             if (!destDir.exists()) destDir.mkdirs()
-            val target = File(destDir, entryName)
+            val target = SafePath.resolve(destDir, entryName)
+                ?: return ArchiveResult(false, "压缩包里的路径不安全，已拒绝解压")
             val e = effExt(file)
             if (e in ZIPLIKE) {
                 val z = zip4jOf(file, password)
@@ -1115,13 +1116,7 @@ object ArchiveUtil {
         }
     }
 
-    private fun safeTarget(destDir: File, name: String): File {
-        val clean = name.replace('\\', '/').trimStart('/')
-        val out = File(destDir, clean)
-        val canonDest = destDir.canonicalPath + File.separator
-        if (!out.canonicalPath.startsWith(canonDest)) return File(destDir, out.name)
-        return out
-    }
+    private fun safeTarget(destDir: File, name: String): File = SafePath.safeOrFlat(destDir, name)
 
     private fun extractZip(
         file: File, dest: File, skipBroken: Boolean, total: Long, done: LongArray,
@@ -1156,6 +1151,9 @@ object ArchiveUtil {
             } catch (t: Throwable) {
                 val p = pwdError(t, !password.isNullOrEmpty())
                 if (p != null) throw p
+                // 磁盘满/写不进去属于环境错误，不能当成“这个文件坏了”悄悄跳过
+                val msg = (t.message ?: "").lowercase()
+                if (t is java.io.IOException && (msg.contains("no space") || msg.contains("enospc") || msg.contains("space left"))) throw t
                 if (!skipBroken) throw t
             }
         }

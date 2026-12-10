@@ -14,6 +14,46 @@ object TextSniff {
 
     private val GB: Charset? = try { Charset.forName("GB18030") } catch (_: Throwable) { null }
 
+    data class Sniffed(val charset: Charset, val bom: ByteArray)
+
+    /** 嗅出编码和 BOM：保存时按原编码写回，GBK/UTF-16 文件不会被悄悄转成 UTF-8 */
+    fun sniff(bytes: ByteArray): Sniffed {
+        if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte())
+            return Sniffed(Charsets.UTF_8, byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()))
+        if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte())
+            return Sniffed(Charsets.UTF_16LE, byteArrayOf(0xFF.toByte(), 0xFE.toByte()))
+        if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte())
+            return Sniffed(Charsets.UTF_16BE, byteArrayOf(0xFE.toByte(), 0xFF.toByte()))
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+            Sniffed(Charsets.UTF_8, ByteArray(0))
+        } catch (_: CharacterCodingException) {
+            Sniffed(GB ?: Charsets.ISO_8859_1, ByteArray(0))
+        }
+    }
+
+    fun sniffFile(f: File): Sniffed {
+        val n = minOf(f.length(), 8192L).toInt()
+        if (n <= 0) return Sniffed(Charsets.UTF_8, ByteArray(0))
+        val b = ByteArray(n)
+        var got = 0
+        return try {
+            java.io.FileInputStream(f).use { ins ->
+                while (got < n) {
+                    val r = ins.read(b, got, n - got)
+                    if (r <= 0) break
+                    got += r
+                }
+            }
+            sniff(b.copyOf(got))
+        } catch (_: Throwable) {
+            Sniffed(Charsets.UTF_8, ByteArray(0))
+        }
+    }
+
     fun decode(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
         // BOM

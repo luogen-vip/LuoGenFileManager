@@ -249,11 +249,20 @@ object DownloadHub {
         }
     }
 
+    /** 服务器给的名字不可信：去掉路径、控制字符和系统不允许的符号，免得写到下载目录外面 */
+    private fun fileName(raw: String, id: Long): String {
+        var n = raw.replace('\\', '/').substringAfterLast('/')
+        n = n.map { c -> if (c.code < 32 || c in "\u0000:*?\"<>|") '_' else c }.joinToString("")
+        n = n.trim().trimEnd('.')
+        if (n.isEmpty() || n == "." || n == "..") n = "文件_$id"
+        return n.take(180)
+    }
+
     private fun start(ctx: Context, item: DlItem, cookie: String?, ua: String?) {
         val appCtx = ctx.applicationContext
         val job = scope.launch {
             val dir = dirOf(appCtx)
-            val safeName = item.name.ifBlank { "文件_${item.id}" }
+            val safeName = fileName(item.name, item.id)
             val part = File(dir, "$safeName.part")
             val partsDir = File(dir, ".$safeName.parts")
             try {

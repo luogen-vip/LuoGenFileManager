@@ -45,11 +45,21 @@ object MailView {
             sb.append("</ul>")
         }
         sb.append("<div class=\"k\">正文</div><div class=\"body\">")
-        sb.append(m.bodyHtml)
+        sb.append(sanitize(m.bodyHtml))
         sb.append("</div></body></html>")
         val out = File(File(ctx.cacheDir, "mailview").apply { mkdirs() }, f.name.hashCode().toString() + ".html")
         out.writeText(sb.toString())
         return out.absolutePath
+    }
+
+    /** 邮件正文是外部内容：去掉脚本、内嵌页面和 on* 事件，避免在本地 WebView 里执行 */
+    private fun sanitize(html: String): String {
+        var h = html
+        h = Regex("(?is)<\\s*(script|iframe|object|embed|frame|frameset|link|meta)[^>]*>.*?<\\s*/\\s*\\1\\s*>").replace(h, "")
+        h = Regex("(?is)<\\s*(script|iframe|object|embed|frame|frameset|link|meta)[^>]*/?>").replace(h, "")
+        h = Regex("(?i)\\son[a-z]+\\s*=\\s*(\"[^\"]*\"|'[^']*'|[^\\s>]+)").replace(h, "")
+        h = Regex("(?i)javascript\\s*:").replace(h, "")
+        return h
     }
 
     fun parse(rawText: String): Mail? {

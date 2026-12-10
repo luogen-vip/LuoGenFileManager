@@ -212,7 +212,7 @@ fun MediaSelectScreen(
                         val n = withContext(Dispatchers.IO) { FileOps.copy(list.map { itemOf(it) }, File(dest)) }
                         busy = false
                         AppState.markDataChanged()
-                        toast = if (n > 0) "已复制 $n 项到「$label」" else "复制失败（目标不可写）"
+                        toast = if (n > 0) "已复制 $n 项到「$label」" + (FileOps.lastOpError?.let { "（$it）" } ?: "") else "复制失败（目标不可写）"
                     }
                 }
             )
@@ -236,7 +236,7 @@ fun MediaSelectScreen(
                             AppState.countsDirty = true
                             onRemoved(selected, "已移动 $n 项到「$label」")
                         } else {
-                            toast = "移动失败（目标不可写或已在同一目录）"
+                            toast = FileOps.lastOpError ?: "移动失败（目标不可写或已在同一目录）"
                         }
                     }
                 }

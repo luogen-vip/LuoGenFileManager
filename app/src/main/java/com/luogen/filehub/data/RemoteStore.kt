@@ -305,14 +305,17 @@ object RemoteHub {
                 host = (if (https) "https://" else "http://") + host
             }
             var u = host.trimEnd('/')
-            if (e.port > 0 && e.port != 80 && e.port != 443 && !u.contains(":${e.port}")) {
-                u = if (u.startsWith("https://")) u.replaceFirst("https://", "https://") else u
-                u = u.substringBefore("/", u).let { schemeHost ->
-                    val scheme = schemeHost.substringBefore("://")
-                    val hp = schemeHost.substringAfter("://")
-                    val hostOnly = hp.substringBefore('/').substringBefore(':')
-                    "$scheme://$hostOnly:${e.port}"
-                } + u.substringAfter("://").let { it.substringAfter('/', "") }.let { if (it.isEmpty()) "" else "/$it" }
+            if (e.port > 0 && e.port != 80 && e.port != 443) {
+                // 用 URI 重拼，别用字符串切分：带路径的地址会被切成 "http://http:端口"
+                u = try {
+                    val uri = java.net.URI(u)
+                    java.net.URI(
+                        uri.scheme ?: "http", null, uri.host ?: uri.authority ?: "",
+                        e.port, uri.path, uri.query, uri.fragment
+                    ).toString()
+                } catch (_: Throwable) {
+                    u
+                }
             }
             u += davBase
             return u.trimEnd('/')
@@ -589,9 +592,11 @@ object RemoteHub {
             val shareName = full.substringBefore('/')
             val sub = full.substringAfter('/', "").trim('/')
             val sh = session().connectShare(shareName) as com.hierynomus.smbj.share.DiskShare
+            // 路径必须带上共享名：下载/删除/重命名都靠第一段找共享，丢了就全失败
+            val prefix = shareName + "/" + (if (sub.isEmpty()) "" else "$sub/")
             return sh.list(sub).map {
                 val nm = it.fileName
-                RemoteNode(nm, (if (sub.isEmpty()) "" else "$sub/") + nm, (it.fileAttributes and 0x10L) != 0L, it.endOfFile, 0)
+                RemoteNode(nm, prefix + nm, (it.fileAttributes and 0x10L) != 0L, it.endOfFile, 0)
             }.filter { it.name != "." && it.name != ".." }
                 .sortedWith(compareByDescending<RemoteNode> { it.dir }.thenBy { it.name.lowercase() })
         }

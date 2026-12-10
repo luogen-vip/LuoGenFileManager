@@ -11,6 +11,19 @@ import java.io.File
 
 object FileOps {
 
+    /** 最近一次复制/移动的失败原因（全成功时为 null），给界面提示用 */
+    var lastOpError: String? = null
+        private set
+
+    /** dest 是否在 src 里面（含 src 自身），用来挡住“把文件夹复制/移动到它自己里” */
+    private fun inside(child: File, parent: File): Boolean = try {
+        val c = child.canonicalPath
+        val p = parent.canonicalPath
+        c == p || c.startsWith(p + File.separator)
+    } catch (_: Throwable) {
+        false
+    }
+
     fun uniqueTarget(dir: File, name: String): File {
         var f = File(dir, name)
         if (!f.exists()) return f
@@ -24,11 +37,15 @@ object FileOps {
         return f
     }
 
-    fun copyRecursive(src: File, dst: File, onBytes: (Long) -> Unit = {}): Boolean = try {
+    fun copyRecursive(src: File, dst: File, onBytes: (Long) -> Unit = {}): Boolean {
+        return try {
         if (src.isDirectory) {
-            dst.mkdirs()
-            (src.listFiles() ?: emptyArray()).forEach { copyRecursive(it, File(dst, it.name), onBytes) }
-            true
+            if (!dst.mkdirs() && !dst.isDirectory) return false
+            var all = true
+            (src.listFiles() ?: emptyArray()).forEach {
+                if (!copyRecursive(it, File(dst, it.name), onBytes)) all = false
+            }
+            all
         } else {
             dst.parentFile?.mkdirs()
             src.inputStream().use { ins ->
@@ -44,8 +61,9 @@ object FileOps {
             }
             true
         }
-    } catch (_: Throwable) {
-        false
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun deleteRecursive(f: File): Boolean {
@@ -73,30 +91,48 @@ object FileOps {
     }
 
     fun copy(items: List<FileItem>, destDir: File, onProgress: (Long, Long, String) -> Unit = { _, _, _ -> }): Int {
+        lastOpError = null
         val total = items.sumOf { sizeOf(File(it.path)) }
         var done = 0L
         var ok = 0
         items.forEach { item ->
             val src = File(item.path)
             if (!src.exists()) return@forEach
+            if (src.isDirectory && inside(destDir, src)) {
+                lastOpError = "不能把文件夹复制到它自己里面"
+                return@forEach
+            }
             val target = uniqueTarget(destDir, src.name)
             val before = done
             val success = copyRecursive(src, target) { b ->
                 done += b
                 onProgress(done, total, src.name)
             }
-            if (success) ok++ else done = before
+            if (success) ok++ else {
+                done = before
+                lastOpError = "有文件没复制完（可能是空间不足或权限被拒）"
+                try { deleteRecursive(target) } catch (_: Throwable) {}
+            }
         }
         return ok
     }
 
     fun move(items: List<FileItem>, destDir: File, onProgress: (Long, Long, String) -> Unit = { _, _, _ -> }): Int {
+        lastOpError = null
         var ok = 0
         items.forEach { item ->
             val src = File(item.path)
             if (!src.exists()) return@forEach
             if (src.absolutePath == destDir.absolutePath) return@forEach
+            if (src.isDirectory && inside(destDir, src)) {
+                lastOpError = "不能把文件夹移动到它自己里面"
+                return@forEach
+            }
             val target = uniqueTarget(destDir, src.name)
+            if (inside(target, src)) {
+                lastOpError = "目标位置在源文件夹里面，已跳过"
+                return@forEach
+            }
             if (src.renameTo(target)) {
                 ok++
                 Prefs.moveOriginal(item.path, target.absolutePath)
@@ -114,6 +150,9 @@ object FileOps {
                         Prefs.addFav(target.absolutePath)
                     }
                     ok++
+                } else {
+                    lastOpError = "有文件没复制完，源文件已保留（可能是空间不足或权限被拒）"
+                    try { deleteRecursive(target) } catch (_: Throwable) {}
                 }
             }
         }

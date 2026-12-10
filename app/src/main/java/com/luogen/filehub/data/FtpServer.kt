@@ -320,6 +320,11 @@ class FtpServer(
                 val sp = line.indexOf(' ')
                 val cmd = (if (sp < 0) line else line.substring(0, sp)).uppercase(Locale.US)
                 val arg = if (sp < 0) "" else line.substring(sp + 1)
+                // 没登录之前只允许握手类命令，否则谁都能免密读写
+                val preAuth = cmd == "USER" || cmd == "PASS" || cmd == "QUIT" || cmd == "NOOP" ||
+                    cmd == "FEAT" || cmd == "AUTH" || cmd == "PBSZ" || cmd == "PROT" ||
+                    cmd == "SYST" || cmd == "OPTS" || cmd == "TYPE"
+                if (!logged && !preAuth) { reply("530 请先登录"); continue }
                 when (cmd) {
                     "USER" -> {
                         user = arg.trim()

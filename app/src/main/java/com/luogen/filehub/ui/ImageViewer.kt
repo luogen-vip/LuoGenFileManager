@@ -1041,7 +1041,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 runOp("正在复制") { p ->
                     withContext(Dispatchers.IO) {
                         val ok = FileOps.copy(list, File(dest)) { d, t, n -> p(if (t > 0) d.toFloat() / t else 0f, n) }
-                        "已复制 $ok 项"
+                        "已复制 $ok 项" + (FileOps.lastOpError?.let { "（$it）" } ?: "")
                     }
                 }
             }
@@ -1060,7 +1060,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 runOp("正在移动") { p ->
                     withContext(Dispatchers.IO) {
                         val ok = FileOps.move(list, File(dest)) { d, t, n -> p(if (t > 0) d.toFloat() / t else 0f, n) }
-                        "已移动 $ok 项"
+                        "已移动 $ok 项" + (FileOps.lastOpError?.let { "（$it）" } ?: "")
                     }
                 }
             }

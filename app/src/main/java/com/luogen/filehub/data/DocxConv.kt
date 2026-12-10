@@ -126,7 +126,8 @@ internal object DocxConv {
             if (strike) css.append("text-decoration:line-through;")
             if (szPt > 0f) css.append("font-size:").append(fmt(szPt)).append("pt;")
             color?.let { css.append("color:#$it;") }
-            val body = esc(t).replace("  ", "&nbsp;&nbsp;")
+            // docx 的文本里本身带 &amp; 这类实体，先还原再转义，否则会显示成 &amp;amp;
+            val body = esc(DocHtml.unesc(t)).replace("  ", "&nbsp;&nbsp;")
             para.append(if (css.isEmpty()) body else "<span style=\"$css\">$body</span>")
         }
 

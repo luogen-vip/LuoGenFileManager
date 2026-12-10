@@ -20,7 +20,9 @@ object FileCrypt {
 
     const val EXT = "lgc"
     private const val MAGIC = "LGC1"
-    private const val VERSION = 1
+    // 版本号同时记录 KDF：1 = SHA256（API 26+），2 = SHA1（API 24/25）
+    private const val VERSION_SHA256 = 1
+    private const val VERSION_SHA1 = 2
     private const val ITER = 120_000
     private const val SALT = 16
     private const val IV = 12
@@ -33,9 +35,12 @@ object FileCrypt {
     fun isEncrypted(name: String): Boolean = name.endsWith(".lgc", true)
     fun innerName(name: String): String = if (isEncrypted(name)) name.dropLast(4) else name
 
-    private fun keyOf(pwd: String, salt: ByteArray, iter: Int): ByteArray {
+    private fun kdfOf(version: Int): String =
+        if (version == VERSION_SHA1) "PBKDF2WithHmacSHA1" else "PBKDF2WithHmacSHA256"
+
+    private fun keyOf(pwd: String, salt: ByteArray, iter: Int, algo: String): ByteArray {
         val spec = PBEKeySpec(pwd.toCharArray(), salt, iter, 256)
-        val f = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val f = SecretKeyFactory.getInstance(algo)
         val k = f.generateSecret(spec).encoded
         spec.clearPassword()
         return k
@@ -51,11 +56,13 @@ object FileCrypt {
     fun encrypt(src: File, out: File, pwd: String, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
         val salt = ByteArray(SALT).also { SecureRandom().nextBytes(it) }
         val iv = ByteArray(IV).also { SecureRandom().nextBytes(it) }
-        val key = keyOf(pwd, salt, ITER)
+        val algo = Crypto.defaultKdf()
+        val version = if (algo == "PBKDF2WithHmacSHA1") VERSION_SHA1 else VERSION_SHA256
+        val key = keyOf(pwd, salt, ITER, algo)
         out.parentFile?.mkdirs()
         FileOutputStream(out).use { fos ->
             fos.write(MAGIC.toByteArray())
-            fos.write(VERSION)
+            fos.write(version)
             fos.write(salt)
             fos.write(iv)
             fos.write(intBytes(ITER))
@@ -82,9 +89,15 @@ object FileCrypt {
 
     fun verify(src: File, pwd: String): Boolean = try {
         val h = readHeader(src)
-        val key = keyOf(pwd, h.salt, h.iter)
-        val ok = MessageDigest.isEqual(checkOf(key), h.check)
-        key.fill(0)
+        val first = kdfOf(h.version)
+        val second = Crypto.otherKdf(first)
+        var ok = false
+        for (a in listOf(first, second)) {
+            val key = try { keyOf(pwd, h.salt, h.iter, a) } catch (_: Throwable) { continue }
+            ok = MessageDigest.isEqual(checkOf(key), h.check)
+            key.fill(0)
+            if (ok) break
+        }
         ok
     } catch (_: Throwable) {
         false
@@ -92,17 +105,21 @@ object FileCrypt {
 
     fun decrypt(src: File, out: File, pwd: String, onProgress: (Long, Long) -> Unit = { _, _ -> }) {
         val h = readHeader(src)
-        val key = keyOf(pwd, h.salt, h.iter)
-        if (!MessageDigest.isEqual(checkOf(key), h.check)) {
-            key.fill(0)
-            throw BadPassword()
+        val algos = listOf(kdfOf(h.version), Crypto.otherKdf(kdfOf(h.version)))
+        var key: ByteArray? = null
+        for (a in algos) {
+            val k = try { keyOf(pwd, h.salt, h.iter, a) } catch (_: Throwable) { continue }
+            if (MessageDigest.isEqual(checkOf(k), h.check)) { key = k; break }
+            k.fill(0)
         }
+        if (key == null) throw BadPassword()
+        val useKey = key!!
         out.parentFile?.mkdirs()
         try {
             FileInputStream(src).use { fis ->
                 skipFully(fis, HEADER.toLong())
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, h.iv))
+                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(useKey, "AES"), GCMParameterSpec(128, h.iv))
                 FileOutputStream(out).use { fos ->
                     CipherInputStream(fis, cipher).use { cis ->
                         val buf = ByteArray(128 * 1024)
@@ -123,7 +140,7 @@ object FileCrypt {
             if (t is BadPassword) throw t
             throw BadPassword()
         } finally {
-            key.fill(0)
+            useKey.fill(0)
         }
     }
 
@@ -137,7 +154,7 @@ object FileCrypt {
         return out
     }
 
-    private class Header(val salt: ByteArray, val iv: ByteArray, val iter: Int, val check: ByteArray)
+    private class Header(val salt: ByteArray, val iv: ByteArray, val iter: Int, val check: ByteArray, val version: Int)
 
     private fun readHeader(src: File): Header {
         FileInputStream(src).use { fis ->
@@ -149,13 +166,14 @@ object FileCrypt {
                 read += r
             }
             if (String(head, 0, 4) != MAGIC) throw Broken("不是本应用加密的文件")
+            val version = head[4].toInt() and 0xFF
             var p = 5
             val salt = head.copyOfRange(p, p + SALT); p += SALT
             val iv = head.copyOfRange(p, p + IV); p += IV
             val iter = ((head[p].toInt() and 0xFF) shl 24) or ((head[p + 1].toInt() and 0xFF) shl 16) or
                 ((head[p + 2].toInt() and 0xFF) shl 8) or (head[p + 3].toInt() and 0xFF)
             val check = head.copyOfRange(p + 4, p + 4 + CHECK)
-            return Header(salt, iv, iter, check)
+            return Header(salt, iv, iter, check, version)
         }
     }
 

@@ -57,11 +57,14 @@ object VaultStore {
                     )
                 )
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            // 索引读坏了：留备份，避免下一次 save 把整张表覆盖成空
+            try { f.renameTo(File(f.parentFile, "vault.json.broken-" + System.currentTimeMillis())) } catch (_: Throwable) {}
+        }
         return out.sortedByDescending { it.time }
     }
 
-    private fun save(ctx: Context, list: List<Entry>) {
+    private fun save(ctx: Context, list: List<Entry>): Boolean {
         val arr = JSONArray()
         list.forEach { e ->
             arr.put(
@@ -69,7 +72,7 @@ object VaultStore {
                     .put("size", e.size).put("time", e.time).put("orig", e.orig)
             )
         }
-        try { metaFile(ctx).writeText(arr.toString()) } catch (_: Exception) {}
+        return AtomicWrite.text(metaFile(ctx), arr.toString())
     }
 
     fun add(ctx: Context, src: File, key: SecretKey): Boolean {
@@ -88,7 +91,11 @@ object VaultStore {
                 size = src.length(), time = System.currentTimeMillis(), orig = src.absolutePath
             )
         )
-        save(ctx, list)
+        if (!save(ctx, list)) {
+            // 记录没写进去，加密文件也不能留着，否则文件既不在原处也进不了保险箱
+            try { target.delete() } catch (_: Throwable) {}
+            return false
+        }
         return true
     }
 
@@ -117,8 +124,9 @@ object VaultStore {
     }
 
     fun delete(ctx: Context, entry: Entry) {
-        File(dir(ctx), entry.id).delete()
-        save(ctx, list(ctx).filterNot { it.id == entry.id })
+        val ok = save(ctx, list(ctx).filterNot { it.id == entry.id })
+        // 先改索引再删密文：索引失败时密文还在，文件不会凭空消失
+        if (ok) File(dir(ctx), entry.id).delete()
     }
 
     fun clear(ctx: Context) {
@@ -139,7 +147,8 @@ object VaultManager {
         val salt: String,
         val iter: Int,
         val iv: String,
-        val wrapped: String
+        val wrapped: String,
+        val kdf: String = ""
     )
 
     fun creds(): List<Cred> {
@@ -156,7 +165,8 @@ object VaultManager {
                         salt = o.optString("salt"),
                         iter = o.optInt("iter", Crypto.iter()),
                         iv = o.optString("iv"),
-                        wrapped = o.optString("wrapped")
+                        wrapped = o.optString("wrapped"),
+                        kdf = o.optString("kdf")
                     )
                 )
             }
@@ -169,7 +179,8 @@ object VaultManager {
         list.forEach { c ->
             arr.put(
                 JSONObject().put("id", c.id).put("type", c.type).put("label", c.label)
-                    .put("salt", c.salt).put("iter", c.iter).put("iv", c.iv).put("wrapped", c.wrapped)
+                    .put("salt", c.salt).put("iter", c.iter).put("iv", c.iv)
+                    .put("wrapped", c.wrapped).put("kdf", c.kdf)
             )
         }
         Prefs.setVaultCreds(arr.toString())
@@ -189,14 +200,20 @@ object VaultManager {
         return null
     }
 
-    private fun unwrap(c: Cred, payload: String): SecretKey? = try {
-        val salt = Crypto.unb64(c.salt)
-        val derive = Crypto.deriveKey(payload, salt, c.iter)
-        val plain = Crypto.decrypt(derive, Crypto.unb64(c.iv) + Crypto.unb64(c.wrapped))
-            ?: null
-        if (plain == null) null else SecretKeySpec(plain, "AES")
-    } catch (_: Throwable) {
-        null
+    private fun unwrap(c: Cred, payload: String): SecretKey? {
+        val salt = try { Crypto.unb64(c.salt) } catch (_: Throwable) { return null }
+        // 老记录没存 kdf：两种算法都试一遍，避免系统升级后保险箱打不开
+        val algos = if (c.kdf.isNotEmpty()) listOf(c.kdf, Crypto.otherKdf(c.kdf)) else
+            listOf("PBKDF2WithHmacSHA256", "PBKDF2WithHmacSHA1")
+        for (a in algos) {
+            try {
+                val derive = Crypto.deriveKey(payload, salt, c.iter, a)
+                val plain = Crypto.decrypt(derive, Crypto.unb64(c.iv) + Crypto.unb64(c.wrapped))
+                if (plain != null) return SecretKeySpec(plain, "AES")
+            } catch (_: Throwable) {
+            }
+        }
+        return null
     }
 
     /** 新增一个凭证（包裹同一个主密钥） */
@@ -210,7 +227,7 @@ object VaultManager {
             val c = Cred(
                 id = "c_" + System.currentTimeMillis() + "_" + (Math.random() * 1000).toInt(),
                 type = type, label = label,
-                salt = Crypto.b64(salt), iter = Crypto.iter(),
+                salt = Crypto.b64(salt), iter = Crypto.iter(), kdf = Crypto.defaultKdf(),
                 iv = Crypto.b64(iv), wrapped = Crypto.b64(wrapped)
             )
             save(creds() + c)
@@ -230,7 +247,10 @@ object VaultManager {
             val wrapped = enc.copyOfRange(12, enc.size)
             save(
                 creds().map {
-                    if (it.id == credId) it.copy(salt = Crypto.b64(salt), iter = Crypto.iter(), iv = Crypto.b64(iv), wrapped = Crypto.b64(wrapped))
+                    if (it.id == credId) it.copy(
+                        salt = Crypto.b64(salt), iter = Crypto.iter(), kdf = Crypto.defaultKdf(),
+                        iv = Crypto.b64(iv), wrapped = Crypto.b64(wrapped)
+                    )
                     else it
                 }
             )

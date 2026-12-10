@@ -204,6 +204,10 @@ object TypeDetect {
             e == "ccd" -> Cat.DOC
             // .sub 有两种：MicroDVD 文字字幕（纯文本）与 VobSub 图形字幕（二进制子通道）——都不能当压缩包
             e == "sub" -> Cat.DOC
+            // OLE2 复合文档（doc/xls/ppt/msi 同一外壳）统一按文档
+            e == "ole2" -> Cat.DOC
+            // OpenDocument 家族是 zip 外壳，但用户眼里是文档，不能当压缩包
+            e in setOf("odt", "ods", "odp", "odg", "odf", "odc", "odi", "odm", "odb", "ott", "ots", "otp", "otg", "sxw", "sxc", "sxi", "sxd", "sdc", "sfc", "fodt", "fods", "fodp", "fodg") -> Cat.DOC
             e == "ts" && isTsCode(mime) -> Cat.DOC
             e in VIDEO_EXT || e in TypeDetectExtra.VIDEO_EXT || e in TypeDetectWide.VIDEO_EXT || e in TypeDetectUltra.VIDEO_EXT || e in TypeDetectUltra3.U3_VIDEO || e in TypeDetectUltra4.U4_VIDEO || mime.startsWith("video/") -> Cat.VIDEO
             e in AUDIO_EXT || e in TypeDetectExtra.AUDIO_EXT || e in TypeDetectWide.AUDIO_EXT || e in TypeDetectUltra.AUDIO_EXT || e in TypeDetectUltra3.U3_AUDIO || e in TypeDetectUltra4.U4_AUDIO || mime.startsWith("audio/") -> Cat.AUDIO
@@ -1440,7 +1444,8 @@ object TypeDetect {
     private val ZIP_FAMILY = setOf(
         "zip", "apk", "xapk", "apks", "jar", "war", "docx", "xlsx", "pptx", "epub",
         "odt", "ods", "odp", "whl", "crx", "zipx", "egg", "vsix", "nupkg", "xpi", "oxt",
-        "sb3", "love", "rpa", "hap", "hsp", "cba"
+        "sb3", "love", "rpa", "hap", "hsp", "cba",
+        "ipa", "aab", "apkm", "kmz", "3mf", "epub3", "cb7", "ora", "krz", "sketch"
     )
 
     /** 读文件头判断真实类型，和扩展名对不上就返回提示，对的返回 null */
@@ -1450,7 +1455,7 @@ object TypeDetect {
         val e = ext.lowercase()
         if (m == e) return true
         return when (m) {
-            "zip" -> e in ZIP_FAMILY || e in setOf("apk", "jar", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "cbz", "whl", "xpi", "kepub")
+            "zip" -> e in ZIP_FAMILY
             "jpg" -> e in setOf("jpg", "jpeg", "jfif", "jpe")
             "tiff" -> e in setOf("tif", "tiff")
             "heic" -> e in setOf("heic", "heif")
@@ -1500,7 +1505,7 @@ object TypeDetect {
             else -> null
         } ?: return null
         val same = when (real) {
-            "zip" -> e in ZIP_FAMILY || e == "cbz" || e == "kepub"
+            "zip" -> e in ZIP_FAMILY
             "7z" -> e == "7z" || e == "cb7"
             "pdf" -> e == "pdf"
             "jpg" -> e in setOf("jpg", "jpeg", "jfif", "jpe")
