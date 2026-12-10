@@ -33,20 +33,23 @@ object WebPermissionStore {
         return try {
             val u = Uri.parse(url)
             val scheme = u.scheme?.lowercase().orEmpty()
+            // 只认真正的网页和本地文件页。about:blank / data: / blob: / null / 自定义协议
+            // 都是不透明来源，不能共用一份权限，也不能写进存储。
+            if (scheme !in setOf("http", "https", "file", "content")) return ""
             val host = u.host.orEmpty()
             when {
-                host.isNotEmpty() -> {
+                scheme == "http" || scheme == "https" -> {
+                    if (host.isEmpty()) return ""
                     val h = host.lowercase()
                     // 端口要算进 origin，否则同一个域名下不同端口的站点会共用一份权限
                     val p = u.port
                     val defaultPort = (scheme == "https" && p == 443) || (scheme == "http" && p == 80)
                     "$scheme://$h" + if (p > 0 && !defaultPort) ":$p" else ""
                 }
-                scheme == "file" || scheme == "content" -> "local://file"
-                else -> url.substringBefore('#').substringBefore('?').take(240)
+                else -> "local://file"
             }
         } catch (_: Throwable) {
-            url.take(240)
+            ""
         }
     }
 
@@ -57,6 +60,8 @@ object WebPermissionStore {
         prefs(ctx).getInt(key(origin, perm), ASK)
 
     fun set(ctx: Context, origin: String, perm: String, mode: Int) {
+        // 空来源一旦写进去，会变成所有“没有来源”的页面共用的一份权限
+        if (origin.isBlank()) return
         try { prefs(ctx).edit().putInt(key(origin, perm), mode).apply() } catch (_: Throwable) {}
     }
 
