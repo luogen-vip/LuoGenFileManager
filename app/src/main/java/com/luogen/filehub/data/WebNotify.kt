@@ -155,6 +155,7 @@ object WebNotify {
         if (origin.isBlank()) return "网页"
         return try {
             val u = Uri.parse(origin)
+            if (origin == "local://file") return "本地网页"
             val host = u.host.orEmpty()
             if (host.isBlank()) "网页" else host
         } catch (_: Throwable) {
@@ -239,6 +240,7 @@ class WebNotifyBridge(
                     complete(id, "denied")
                     return@post
                 }
+                WebPermissionStore.markSeen(appCtx, o, listOf(WebPermissionStore.NOTIFY))
                 val mode = WebPermissionStore.get(appCtx, o, WebPermissionStore.NOTIFY)
                 val sys = WebNotify.systemAllowed(appCtx)
                 when {
