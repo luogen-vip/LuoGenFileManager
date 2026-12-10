@@ -366,9 +366,22 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             val stillPending = webPermAsk?.id == p.ask.id
             val ok = hasAppPermission(ctx, p.ask.keys)
             if (ok && stillPending) {
-                webPermAsk = p.ask
+                if (p.ask.autoGrant) {
+                    // 这个网站之前已经「始终允许」，系统权限刚刚补上：直接放行，不再二次弹网页权限
+                    try {
+                        val req = p.ask.request
+                        if (req != null) req.grant(req.resources ?: emptyArray())
+                        else p.ask.geo?.invoke(p.ask.geoOrigin ?: p.ask.origin, true, false)
+                    } catch (_: Throwable) {
+                        try { p.ask.request?.deny() } catch (_: Throwable) {}
+                    }
+                    webPermAsk = null
+                } else {
+                    webPermAsk = p.ask
+                }
             } else {
                 // 系统权限被拒 / 页面已经切走：这个网页请求必须明确拒绝，不能悬着
+                if (webPermAsk?.id == p.ask.id) webPermAsk = null
                 try { p.ask.request?.deny() } catch (_: Throwable) {}
                 try { p.ask.geo?.invoke(p.ask.geoOrigin ?: p.ask.origin, false, false) } catch (_: Throwable) {}
                 if (!ok) toast = "系统没有授予" + p.ask.keys.joinToString("、") { webPermLabel(it) } + "，网页权限已拒绝"
@@ -384,7 +397,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     fun grantWebAsk(ask: WebPermAsk) {
         try {
             val req = ask.request
-            if (req != null) req.grant(req.resources)
+            if (req != null) req.grant(req.resources ?: emptyArray())
             else ask.geo?.invoke(ask.geoOrigin ?: ask.origin, true, false)
         } catch (_: Throwable) {}
     }
@@ -402,7 +415,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             try {
                 val req = ask.request
                 if (req != null) {
-                    val grant = req.resources.filter { r ->
+                    val grant = (req.resources ?: emptyArray()).filter { r ->
                         val k = WebPermissionStore.keyOf(r)
                         (k != null && k in selected) || r == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
                     }
@@ -426,14 +439,15 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             try { geo?.invoke(originRaw ?: origin, false, false) } catch (_: Throwable) {}
             return
         }
-        if (modes.values.all { it == WebPermissionStore.ALLOW }) {
+        val allAllowed = modes.values.all { it == WebPermissionStore.ALLOW }
+        if (allAllowed && hasAppPermission(ctx, keys)) {
             try {
-                if (request != null) request.grant(request.resources)
+                if (request != null) request.grant(request.resources ?: emptyArray())
                 else geo?.invoke(originRaw ?: origin, true, false)
             } catch (_: Throwable) {}
             return
         }
-        val ask = WebPermAsk(System.currentTimeMillis(), origin, keys, request, geo, originRaw)
+        val ask = WebPermAsk(System.currentTimeMillis(), origin, keys, request, geo, originRaw, allAllowed)
         webPermAsk = ask
         if (!hasAppPermission(ctx, keys)) {
             val need = appPermissionsFor(keys)
@@ -604,7 +618,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         }
     )
 
-    webPermAsk?.let { ask ->
+    // 系统权限还没回来时先不显示网页权限窗，避免两个弹窗同时抢用户操作
+    webPermAsk?.takeIf { pendingRuntime == null }?.let { ask ->
         WebPermissionDialog(
             ask = ask,
             onDecision = { selected, remember, allow ->
@@ -1086,7 +1101,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                         }
                                         if (unknown.isNotEmpty()) { request.deny(); return }
                                         val keys = resources.mapNotNull { WebPermissionStore.keyOf(it) }.toSet()
-                                        if (keys.isEmpty()) { request.grant(request.resources); return }
+                                        if (keys.isEmpty()) { request.grant(request.resources ?: emptyArray()); return }
                                         askWebPermission(request.origin?.toString(), keys, request, null)
                                     } catch (_: Throwable) {
                                         try { request.deny() } catch (_: Throwable) {}
@@ -1395,7 +1410,8 @@ private data class WebPermAsk(
     val keys: Set<String>,
     val request: PermissionRequest?,
     val geo: GeolocationPermissions.Callback?,
-    val geoOrigin: String? = null
+    val geoOrigin: String? = null,
+    val autoGrant: Boolean = false
 )
 
 private data class PendingRuntime(
