@@ -13,6 +13,9 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
         private set
 
     private var track: AudioTrack? = null
+    /** 内核是否真的跑起来过：没起来就存档/读档会得到误导性的“不支持即时存档” */
+    @Volatile
+    private var running = false
     private var audioThread: Thread? = null
 
     @Volatile
@@ -64,6 +67,9 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
         if (!RetroPlayer.setup(loadPath, sys.absolutePath, sav.absolutePath)) {
             error = RetroPlayer.lastError()
             EmuLog.log(ctx, "fail: setup ${RetroPlayer.lastError()}")
+            // 内核已经 dlopen 过但 load_game 失败：必须收尾卸载，否则下一次换内核
+            // loadCore 会复用旧 handle，dlsym 出来的还是上一个内核的函数
+            runCatching { RetroPlayer.stop() }
             return false
         }
         EmuLog.log(ctx, "load_game ok")
@@ -72,6 +78,7 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
         try { RetroPlayer.setScanlines(false) } catch (_: Throwable) { }
         startAudio()
         RetroPlayer.start()
+        running = true
         EmuLog.log(ctx, "run thread started")
         return true
     }
@@ -135,6 +142,7 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
     }
 
     fun stop() {
+        running = false
         audioRun = false
         try { audioThread?.join(600) } catch (_: Throwable) { }
         try { track?.pause() } catch (_: Throwable) { }
@@ -147,17 +155,22 @@ class RetroSession(private val ctx: Context, val romPath: String, val core: Retr
     }
 
     fun stateFile(slot: Int): File {
+        // 以前只用 ROM 文件名：同名的两个 ROM（不同目录 / 不同内核）会共用同一份存档，
+        // 读档时被内核判“不匹配”。这里带上内核 id 和路径哈希，互不干扰。
         val name = File(romPath).name
-        return File(stateDir, "$name.$slot.st")
+        val tag = core.id + "-" + Integer.toHexString(romPath.hashCode())
+        return File(stateDir, "$tag-$name.$slot.st")
     }
 
     fun save(slot: Int): String {
+        if (!running) return "游戏还没启动，等画面出来再存档"
         val f = stateFile(slot)
         return if (RetroPlayer.saveState(f.absolutePath)) "已存档到槽位 $slot（${f.length() / 1024} KB）"
         else RetroPlayer.lastError()
     }
 
     fun load(slot: Int): String {
+        if (!running) return "游戏还没启动，等画面出来再读档"
         val f = stateFile(slot)
         if (!f.exists()) return "槽位 $slot 还没有存档"
         return if (RetroPlayer.loadState(f.absolutePath)) "已读取槽位 $slot" else RetroPlayer.lastError()

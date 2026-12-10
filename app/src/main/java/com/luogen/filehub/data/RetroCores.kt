@@ -62,6 +62,9 @@ object RetroCores {
         // .iso 不再靠“目录里有没有 psp”这种猜测，交给 DiscProbe 读卷描述符判断平台
         if (e == "cso") return byId["ppsspp"]
         if (e == "md") return null
+        // .iso / .chd 同一个后缀能装 PS1、PS2、PSP、DC 任何平台，只按后缀配内核必然配错：
+        // 一律交给 DiscProbe 读盘判定（coreForDisc），不再在这里瞎猜
+        if (e == "iso" || e == "chd") return null
         return exts[e]
     }
 

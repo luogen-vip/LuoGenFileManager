@@ -249,6 +249,10 @@ object TypeDetect {
         if (byName == Cat.IMAGE && f.name.substringAfterLast('.', "").lowercase() == "img") {
             if (DiscProbe.probe(f).isDisc) return Cat.ARCHIVE
         }
+        // .vhd 既是虚拟硬盘也是 VHDL 源码：文本（library/entity/-- 注释）就按代码看
+        if (byName == Cat.ARCHIVE && f.name.substringAfterLast('.', "").lowercase() == "vhd") {
+            try { if (looksText(f)) return Cat.DOC } catch (_: Throwable) {}
+        }
         // .dts 既是 DTS 音频也是设备树源码：真去读内容，文本就按代码打开，别甩给播放器
         if (byName == Cat.AUDIO && f.name.substringAfterLast('.', "").lowercase() == "dts") {
             try { if (looksText(f)) return Cat.DOC } catch (_: Throwable) {}
@@ -1404,6 +1408,12 @@ object TypeDetect {
             if (dir != null && listOf("img", "ccd", "cue").any { File(dir, "$base.$it").exists() })
                 return "光盘子通道 · SUB"
         }
+        if (e == "vhd" && file != null) {
+            val vhdl = try { looksText(file) } catch (_: Throwable) { false }
+            if (vhdl) return "VHDL 硬件描述语言源码"
+        }
+        // CHD 无法内置解压：标签直接说清楚，别让用户以为是能直接玩的镜像
+        if (e == "chd") return "压缩光盘镜像 · CHD（内置内核不解 CHD，需转 ISO/CUE）"
         // 光盘镜像按真实内容命名：PSP 盘就叫 PSP 盘，系统盘就叫数据盘，别一律叫“磁盘镜像/图片”
         if (file != null && (e == "iso" || e == "img" || e == "mdf" || e == "bin")) {
             val p = DiscProbe.probe(file)

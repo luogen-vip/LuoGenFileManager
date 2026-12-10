@@ -54,15 +54,6 @@ object DiscProbe {
         return r
     }
 
-    fun labelOrNull(f: File?): String? = probe(f).takeIf { it.isDisc }?.kind?.let { k ->
-        when (k) {
-            Kind.PSP, Kind.PS1, Kind.PS2, Kind.GC, Kind.WII, Kind.DC -> k.label
-            Kind.RAW -> "裸光盘镜像"
-            Kind.DATA -> "数据 / 系统光盘镜像"
-            else -> null
-        }
-    }
-
     // ---------------- 实际探测 ----------------
 
     private fun extOf(f: File) = f.name.substringAfterLast('.', "").lowercase()

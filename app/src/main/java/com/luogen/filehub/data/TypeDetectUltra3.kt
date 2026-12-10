@@ -1076,5 +1076,6 @@ object TypeDetectUltra3 {
         return LABELS_EXTRA[e]
     }
 
-    fun allKeys(): Set<String> = LANG_EXT + LABELS_EXTRA.keys
+    fun allKeys(): Set<String> = LANG_EXT + LABELS_EXTRA.keys +
+        U3_IMAGE + U3_VIDEO + U3_AUDIO + U3_ARCHIVE + U3_DATA + U3_MISC + U3_DOC
 }

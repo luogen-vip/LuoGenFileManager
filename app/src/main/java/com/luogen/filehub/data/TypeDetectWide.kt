@@ -9,7 +9,7 @@ object TypeDetectWide {
     val IMAGE_EXT = setOf(
         // 老式与专业位图 / 矢量 / 相机原始
         "sgi", "rgb", "rgba", "bw", "int", "inta", "vda", "icb", "vst", "pix", "pct", "pict", "pic",
-        "gem", "img", "tim", "spu", "viff", "fpx", "jbig", "jbg", "jb2", "mng", "jng", "bpg", "hif",
+        "img", "tim", "spu", "viff", "fpx", "jbig", "jbg", "jb2", "mng", "jng", "bpg", "hif",
         "hif2", "heifs", "heics", "avifs", "svgz", "xpm", "xbm", "xwd", "rle", "dib", "emf", "wmf",
         "jp2", "j2k", "jpx", "jpm", "jpf", "jxr", "hdp", "wdp", "qoi", "dds", "ktx", "ktx2", "basis",
         "astc", "pvr", "pkm", "crn", "dds2", "exr", "hdr", "dpx", "cin", "tga", "psb", "xcf", "kra", "ora",

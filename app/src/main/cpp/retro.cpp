@@ -837,10 +837,29 @@ static void installCrashHandler() {
     sigaction(SIGFPE, &sa, nullptr);
 }
 
+// 序列化期间暂停运行线程；无论从哪个 return 出去都要恢复，否则游戏会永久卡住
+struct PauseGuard {
+    PauseGuard() {
+        g_pause.store(true);
+        usleep(40000);
+    }
+    ~PauseGuard() { g_pause.store(false); }
+};
+
 // ---------------- JNI ----------------
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_loadCore(JNIEnv *env, jobject, jstring path) {
     const char *p = env->GetStringUTFChars(path, nullptr);
+    // 上一个内核还留着句柄（上一局 load_game 失败、或异常退出没走到 stop）：
+    // 必须先关掉，否则这里会复用旧 handle，dlsym 出来还是旧内核的函数
+    if (g_core.handle) {
+        if (g_loaded && g_core.unload) g_core.unload();
+        g_loaded = false;
+        if (g_inited && g_core.deinit) g_core.deinit();
+        g_inited = false;
+        dlclose(g_core.handle);
+        g_core = Core();
+    }
     g_corePath = p ? p : "";
     if (!g_core.handle) {
         g_core.handle = dlopen(p, RTLD_NOW | RTLD_LOCAL);
@@ -1109,37 +1128,35 @@ Java_com_luogen_filehub_data_RetroPlayer_stateSize(JNIEnv *, jobject) {
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_saveState(JNIEnv *env, jobject, jstring path) {
+    if (!g_loaded) { g_errm = "游戏还没加载，先等画面出来"; return JNI_FALSE; }
     if (!g_core.ssize || !g_core.ser) { g_errm = "这个内核不支持即时存档"; return JNI_FALSE; }
-    // 先让运行线程停一帧，避免内核在序列化时被 retro_run 并发改内存
-    g_pause.store(true);
-    usleep(40000);
+    // 先让运行线程停一帧，避免内核在序列化时被 retro_run 并发改内存（PauseGuard 保证一定恢复）
+    PauseGuard pause;
     size_t n = g_core.ssize();
     if (!n) { g_errm = "这个内核不支持即时存档"; return JNI_FALSE; }
     std::vector<uint8_t> buf(n);
     if (!g_core.ser(buf.data(), n)) { g_errm = "存档失败"; return JNI_FALSE; }
     const char *p = env->GetStringUTFChars(path, nullptr);
-    bool ok = writeFile(p, buf.data(), n);
-    env->ReleaseStringUTFChars(path, p);
+    bool ok = p && writeFile(p, buf.data(), n);
+    if (p) env->ReleaseStringUTFChars(path, p);
     if (!ok) g_errm = "写不进存档文件";
-    g_pause.store(false);
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_luogen_filehub_data_RetroPlayer_loadState(JNIEnv *env, jobject, jstring path) {
+    if (!g_loaded) { g_errm = "游戏还没加载，先等画面出来"; return JNI_FALSE; }
     if (!g_core.ssize || !g_core.unser) { g_errm = "这个内核不支持即时存档"; return JNI_FALSE; }
-    g_pause.store(true);
-    usleep(40000);
+    PauseGuard pause;
     size_t n = g_core.ssize();
-    if (!n) return JNI_FALSE;
+    if (!n) { g_errm = "这个内核不支持即时存档"; return JNI_FALSE; }
     std::vector<uint8_t> buf(n);
     const char *p = env->GetStringUTFChars(path, nullptr);
-    bool ok = readFile(p, buf.data(), n);
-    env->ReleaseStringUTFChars(path, p);
-    if (!ok) { g_errm = "存档文件不存在"; g_pause.store(false); return JNI_FALSE; }
+    bool ok = p && readFile(p, buf.data(), n);
+    if (p) env->ReleaseStringUTFChars(path, p);
+    if (!ok) { g_errm = "存档文件不存在"; return JNI_FALSE; }
     bool r = g_core.unser(buf.data(), n);
     if (!r) g_errm = "读档被内核拒绝（存档不匹配）";
-    g_pause.store(false);
     return r ? JNI_TRUE : JNI_FALSE;
 }
 

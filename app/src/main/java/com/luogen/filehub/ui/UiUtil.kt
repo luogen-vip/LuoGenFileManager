@@ -205,18 +205,6 @@ fun docIcon(ext: String): ImageVector = when (ext.lowercase()) {
     else -> Icons.Filled.Article
 }
 
-/** 文档按格式给不同颜色 */
-fun docColor(ext: String): Color = when (ext.lowercase()) {
-    "pdf" -> Color(0xFFDC2626)
-    "doc", "docx", "odt", "rtf", "pages" -> Color(0xFF2563EB)
-    "xls", "xlsx", "csv", "tsv", "ods", "numbers" -> Color(0xFF0E9F6E)
-    "ppt", "pptx", "odp", "key" -> Color(0xFFEA580C)
-    "txt", "md", "markdown", "log" -> Color(0xFF64748B)
-    "html", "htm", "xml", "json", "yaml", "yml", "toml", "ini", "conf", "cfg" -> Color(0xFF7C3AED)
-    "epub", "mobi", "azw3" -> Color(0xFFB45309)
-    else -> Color(0xFF334155)
-}
-
 object Thumbs {
     // 按“字节”计量的缓存：以前默认每条算 1 个，能塞进几万张大图，翻十几张照片就开始 GC 卡顿
     private val cache = object : LruCache<String, ImageBitmap>(

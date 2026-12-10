@@ -49,14 +49,6 @@ object DrmAudio {
     /** 是否是会被这类壳包装的音频后缀 */
     fun audioExt(name: String): String = name.substringAfterLast('.', "").lowercase()
 
-    fun relevant(name: String): Boolean {
-        val e = audioExt(name)
-        if (e in setOf("flac", "mp3", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav", "ape", "wma", "aif", "aiff", "amr", "mka")) return true
-        // 单个后缀就是壳（song.kgg / song.ncm / song.qflac …）
-        val tokens = name.lowercase().split('.')
-        return tokens.any { it in SHELL_EXTS }
-    }
-
     private val SHELL_EXTS = setOf(
         "kgg", "kgm", "kgma", "kgtemp",            // 酷狗
         "ncm",                                      // 网易云

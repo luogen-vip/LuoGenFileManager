@@ -181,8 +181,4 @@ object QuickFind {
         put(k, out)
         return out
     }
-
-    /** 兼容旧调用：快段 + 全盘段合起来 */
-    fun search(cat: Cat, q: String, limit: Int = 400): List<FileItem> =
-        (searchQuick(cat, q, limit) + searchDeep(cat, q, limit)).distinctBy { it.path }.take(limit)
 }
