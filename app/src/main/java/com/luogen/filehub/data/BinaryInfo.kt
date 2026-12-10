@@ -60,21 +60,21 @@ object BinaryInfo {
                 kind = "XM 音乐模块"
                 rows.add("标题" to ascii(b, 17, 20).trim().ifBlank { "（未命名）" })
                 rows.add("跟踪器" to ascii(b, 38, 20).trim())
-                rows.add("版本" to String.format("0x%02X%02X", b[58].toInt() and 0xFF, b[59].toInt() and 0xFF))
-                rows.add("通道数" to be16(b, 68).toString())
+                rows.add("版本" to String.format("0x%04X", le16(b, 58)))
+                rows.add("通道数" to le16(b, 68).toString())
             }
             b.size > 64 && ascii(b, 0, 4) == "IMPM" -> {
                 kind = "IT 音乐模块"
                 rows.add("标题" to ascii(b, 4, 26).trim().ifBlank { "（未命名）" })
-                rows.add("序号数" to be16(b, 32).toString())
-                rows.add("乐器数" to be16(b, 34).toString())
-                rows.add("采样数" to be16(b, 36).toString())
+                rows.add("序号数" to le16(b, 30).toString())
+                rows.add("乐器数" to le16(b, 32).toString())
+                rows.add("采样数" to le16(b, 34).toString())
             }
             b.size > 48 && ascii(b, 44, 4) == "SCRM" -> {
                 kind = "S3M 音乐模块"
                 rows.add("标题" to ascii(b, 0, 28).trim().ifBlank { "（未命名）" })
-                rows.add("序号数" to (b[32].toInt() and 0xFF).toString())
-                rows.add("乐器数" to be16(b, 34).toString())
+                rows.add("序号数" to le16(b, 32).toString())
+                rows.add("乐器数" to le16(b, 34).toString())
             }
             ext == "tgs" || ext == "lottie" -> {
                 kind = "Lottie / TGS 矢量动画"

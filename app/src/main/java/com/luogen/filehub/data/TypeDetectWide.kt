@@ -226,9 +226,8 @@ object TypeDetectWide {
         if (a(0, 4) == "AC10") return "dwg"
         // 科学 / 医学
         if (a(0, 4) == "PAR1") return "parquet"
-        if (a(0, 3) == "DIC") return "dcm"
         if (m(0) == 0x4F && m(1) == 0x62 && m(2) == 0x6A && m(3) == 0x01) return "avro"
-        if (a(0, 4) == "ORC!") return "orc"
+        if (a(0, 3) == "ORC") return "orc"
         if (a(0, 4) == "GGUF") return "gguf"
         if (a(0, 2) == "PK" && b.size > 30) {
             // 交给上层继续判断（zip 家族）
@@ -241,7 +240,6 @@ object TypeDetectWide {
         // 邮件
         if (a(0, 4) == "!BDN") return "pst"
         // 光盘
-        if (b.size > 0x8006 && a(0x8001, 0x8006) == "CD001") return "iso"
         // 音频
         if (a(0, 4) == "MO3 ") return "mo3"
         if (a(0, 4) == "MAC ") return "ape"

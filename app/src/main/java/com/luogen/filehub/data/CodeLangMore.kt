@@ -217,7 +217,7 @@ object CodeLangMore {
             emptySet()
         ),
         CodeLang.Lang(
-            "systemd 单元", setOf("service", "socket", "timer", "mount", "target2", "slice", "path", "automount", "swap", "netdev", "network", "link"),
+            "systemd 单元", setOf("service", "socket", "timer", "mount", "target", "slice", "path", "automount", "swap", "netdev", "network", "link"),
             listOf("#", ";"), null,
             kw("Unit Service Install Socket Timer ExecStart ExecStop ExecReload ExecStartPre ExecStartPost User Group WorkingDirectory Restart RestartSec Type Environment EnvironmentFile WantedBy RequiredBy Also ListenStream ListenDatagram OnCalendar"),
             emptySet()
@@ -270,13 +270,13 @@ object CodeLangMore {
         ),
         CodeLang.Lang(
             "OCaml", setOf("ml", "mli", "mly", "mll"),
-            listOf("//"), "(*" to "*)",
+            listOf(), "(*" to "*)",
             kw("let rec in match with function fun type module struct sig end open include val mutable and if then else for to downto while do done begin exception raise try"),
             emptySet()
         ),
         CodeLang.Lang(
-            "Standard ML", setOf("sml", "sig2", "fun2"),
-            listOf("(*"), "(*" to "*)",
+            "Standard ML", setOf("sml"),
+            listOf(), "(*" to "*)",
             kw("fun val type datatype structure signature end let in if then else case of and open local"),
             emptySet()
         ),
@@ -609,7 +609,7 @@ object CodeLangMore {
             emptySet()
         ),
         CodeLang.Lang(
-            "Mathematica", setOf("nb2", "wl", "m2"),
+            "Mathematica", setOf("nb", "wl", "m2"),
             listOf("(*"), "(*" to "*)",
             kw("Module Block If Which Switch Table Do While For Function With Set Delayed Print"),
             emptySet()
@@ -723,14 +723,14 @@ object CodeLangMore {
             emptySet()
         ),
         CodeLang.Lang(
-            "Coq / Rocq", setOf("v2", "coq"),
-            listOf("(*"), "(*" to "*)",
+            "Coq / Rocq", setOf("v", "coq"),
+            listOf(), "(*" to "*)",
             kw("Theorem Lemma Definition Fixpoint Inductive Record Section End Import Require Proof Qed Admitted intros apply simpl rewrite destruct induction auto"),
             emptySet()
         ),
         CodeLang.Lang(
             "Isabelle", setOf("thy"),
-            listOf("--", "(*"), "(*" to "*)",
+            listOf(), "(*" to "*)",
             kw("theory imports begin end lemma theorem proof qed assumes shows fixes defines primrec fun datatype instantiation"),
             emptySet()
         ),

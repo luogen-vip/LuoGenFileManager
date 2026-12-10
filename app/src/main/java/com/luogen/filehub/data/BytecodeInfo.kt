@@ -63,6 +63,15 @@ object BytecodeInfo {
             val classSize = u4(96).toInt()
             val classOff = u4(100).toInt()
 
+            // DEX 的所有索引/偏移都是小端；RandomAccessFile.readInt() 是大端，必须自己转
+            fun le32(off: Long): Int {
+                raf.seek(off)
+                val q = ByteArray(4)
+                raf.readFully(q)
+                return (q[0].toInt() and 0xFF) or ((q[1].toInt() and 0xFF) shl 8) or
+                    ((q[2].toInt() and 0xFF) shl 16) or ((q[3].toInt() and 0xFF) shl 24)
+            }
+
             fun uleb(off: Int): Pair<Int, Int> {
                 raf.seek(off.toLong())
                 var result = 0
@@ -82,8 +91,7 @@ object BytecodeInfo {
 
             fun stringAt(idx: Int): String? {
                 if (idx < 0 || idx >= stringIdsSize) return null
-                raf.seek((stringIdsOff + idx * 4).toLong())
-                val dataOff = raf.readInt().let { ((it.toLong() and 0xFFFFFFFFL)) }.toInt()
+                val dataOff = le32((stringIdsOff + idx * 4).toLong())
                 val (_, used) = uleb(dataOff)
                 raf.seek((dataOff + used).toLong())
                 val buf = java.io.ByteArrayOutputStream()
@@ -98,15 +106,13 @@ object BytecodeInfo {
 
             fun typeName(typeIdx: Int): String? {
                 if (typeIdx < 0 || typeIdx >= typeIdsSize) return null
-                raf.seek((typeIdsOff + typeIdx * 4).toLong())
-                return stringAt(raf.readInt())
+                return stringAt(le32((typeIdsOff + typeIdx * 4).toLong()))
             }
 
             val classes = ArrayList<String>()
             var i = 0
             while (i < classSize && classes.size < 5000) {
-                raf.seek((classOff + i * 32).toLong())
-                val classIdx = raf.readInt()
+                val classIdx = le32((classOff + i * 32).toLong())
                 val n = typeName(classIdx)
                 if (n != null) classes.add(pretty(n))
                 i++
@@ -156,7 +162,9 @@ object BytecodeInfo {
                     7 -> classRef[idx] = u2()
                     8, 16, 19, 20 -> u2()
                     15 -> { u1(); u2() }
-                    3, 4, 9, 10, 11, 12, 17, 18 -> { u4(); u4() }
+                    3, 4 -> { u4() }
+                    // tag 9/10/11/12/17/18 都是两个 u2（共 4 字节），不是两个 u4
+                    9, 10, 11, 12, 17, 18 -> { u2(); u2() }
                     5, 6 -> { u4(); u4(); idx++ }
                     else -> return Report("class", "Java 字节码", listOf(Field("格式", "class"), Field("说明", "常量池标签 $tag 不认识，可能不是标准 class 文件")), emptyList(), "")
                 }
@@ -328,11 +336,15 @@ object BytecodeInfo {
             val extra = ArrayList<String>()
             if (kind == "oat") {
                 try {
-                    raf.seek(8)
+                    // OatHeader: magic[4] + version[4] + adler32[4]，instruction_set 在偏移 12，是 int32 枚举
+                    raf.seek(12)
                     val meta = ByteArray(4)
                     raf.readFully(meta)
-                    extra.add("架构: " + when (String(meta, Charsets.US_ASCII)) {
-                        "064" -> "ARM"; "086" -> "x86"; "124" -> "ARM64"; "088" -> "x86-64"; else -> String(meta, Charsets.US_ASCII)
+                    val iset = (meta[0].toInt() and 0xFF) or ((meta[1].toInt() and 0xFF) shl 8) or
+                        ((meta[2].toInt() and 0xFF) shl 16) or ((meta[3].toInt() and 0xFF) shl 24)
+                    extra.add("架构: " + when (iset) {
+                        1 -> "ARM"; 2 -> "ARM64"; 3 -> "Thumb-2"; 4 -> "x86"; 5 -> "x86-64"; 6 -> "MIPS"; 7 -> "MIPS64"; 8 -> "RISC-V 64"
+                        else -> "未知（$iset）"
                     })
                 } catch (_: Throwable) {
                 }

@@ -491,7 +491,8 @@ object FormatMore3 {
         }
     }
 
-    val DOC_EXT = setOf("ktx", "ktx2", "pcap", "cap", "pcapng", "pyc", "pyo", "qcow2", "vmdk", "las")
+    // 这些是纹理/抓包/字节码/虚拟磁盘/点云，不是文档；不再塞进文档筛选器
+    val DOC_EXT = emptySet<String>()
 
     val LABELS: Map<String, String> = mapOf(
         "ktx" to "纹理 · KTX", "ktx2" to "纹理 · KTX2",

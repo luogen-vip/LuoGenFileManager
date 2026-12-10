@@ -157,7 +157,9 @@ object TypeDetectExtra {
         if (ascii(b, 0, 3) == "FWS" || ascii(b, 0, 3) == "CWS" || ascii(b, 0, 3) == "ZWS") return "swf"
         // 压缩 / 安装包
         if (ascii(b, 0, 4) == "MSCF") return "cab"
-        if (ascii(b, 0, 7) == "!<arch>") return "deb"
+        if (ascii(b, 0, 7) == "!<arch>") {
+            return if (ascii(b, 8, 21).startsWith("debian-binary")) "deb" else "ar"
+        }
         if (m(0) == 0xED && m(1) == 0xAB && m(2) == 0xEE && m(3) == 0xDB) return "rpm"
         if (m(0) == 0x28 && m(1) == 0xB5 && m(2) == 0x2F && m(3) == 0xFD) return "zst"
         if (m(0) == 0x04 && m(1) == 0x22 && m(2) == 0x4D && m(3) == 0x18) return "lz4"
@@ -172,7 +174,10 @@ object TypeDetectExtra {
         if (ascii(b, 0, 4) == "8BPS") return "psd"
         // 程序
         if (ascii(b, 0, 4) == "dex\n") return "dex"
-        if (m(0) == 0xCA && m(1) == 0xFE && m(2) == 0xBA && m(3) == 0xBE) return "class"
+        if (m(0) == 0xCA && m(1) == 0xFE && m(2) == 0xBA && m(3) == 0xBE) {
+            val major = if (b.size >= 8) ((b[6].toInt() and 0xFF) shl 8) or (b[7].toInt() and 0xFF) else 0
+            return if (major in 45..90) "class" else "macho"
+        }
         if (m(0) == 0x00 && ascii(b, 1, 4) == "asm") return "wasm"
         if (m(0) == 0x7F && ascii(b, 1, 4) == "ELF") return "elf"
         return null

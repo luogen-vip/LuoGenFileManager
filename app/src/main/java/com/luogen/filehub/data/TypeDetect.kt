@@ -49,7 +49,7 @@ object TypeDetect {
         "vsd", "vsdx", "pub", "one", "onetoc2", "mpp", "xmind", "drawio", "mmd", "plantuml", "puml",
         "fb2", "lit", "pdb", "cbz", "cbr", "cb7", "kepub", "ibooks",
         "psb", "kra", "clip", "sai", "ai", "indd", "sketch", "fig", "xd", "cdr", "eps", "afdesign", "afphoto", "afpub",
-        "sqlite", "sqlite3", "db", "db3", "mdb", "accdb", "dbf", "parquet", "avro", "orc",
+        // 数据库/列式数据不是文本，别塞进文档筛选器
         "npmrc", "yarnrc", "gemfile", "podfile", "vagrantfile", "jenkinsfile", "htaccess", "htpasswd",
         "repo", "service", "timer", "socket", "desktop", "plist", "strings", "storyboard", "xib", "resx", "rc",
         "diff", "patch", "rej", "orig", "bak", "tmp", "part", "crdownload", "download",
@@ -165,7 +165,7 @@ object TypeDetect {
         "desktop" to "Linux 桌面快捷方式", "rules" to "udev 规则",
         // 虚拟机 / 磁盘镜像
         "qcow2" to "QEMU 虚拟磁盘", "vmdk" to "VMware 虚拟磁盘", "vdi" to "VirtualBox 虚拟磁盘",
-        "ova" to "虚拟机导出包 · OVA", "ovf" to "虚拟机描述 · OVF", "raw" to "磁盘原始镜像",
+        "ova" to "虚拟机导出包 · OVA", "ovf" to "虚拟机描述 · OVF", "raw" to "相机原片 / 磁盘原始镜像",
         "img" to "磁盘镜像 · IMG", "iso" to "光盘镜像 · ISO", "toast" to "macOS 光盘映像",
         // 固件 / 刷机
         "mbn" to "高通固件 · MBN", "elf" to "ELF 可执行/固件", "hex" to "Intel HEX 固件",
@@ -310,7 +310,7 @@ object TypeDetect {
     /** 通过文件头（magic bytes）识别真实类型，返回推测扩展名，识别不出返回 null */
     fun detectByMagic(f: File): String? {
         if (!f.isFile || f.length() < 8) return null
-        val b = head(f, 16)
+        val b = head(f, 32)
         fun m(i: Int) = b[i].toInt() and 0xFF
 
         // 罗根容器 LGX1
@@ -320,9 +320,13 @@ object TypeDetect {
         // 图片
         if (m(0) == 0xFF && m(1) == 0xD8 && m(2) == 0xFF) return "jpg"
         if (m(0) == 0x89 && m(1) == 0x50 && m(2) == 0x4E && m(3) == 0x47) return "png"
-        if (m(0) == 0x47 && m(1) == 0x49 && m(2) == 0x46) return "gif"
-        if (m(0) == 0x42 && m(1) == 0x4D) return "bmp"
-        if ((m(0) == 0x49 && m(1) == 0x49 && m(2) == 0x2A) || (m(0) == 0x4D && m(1) == 0x4D && m(3) == 0x2A)) return "tiff"
+        if (m(0) == 0x47 && m(1) == 0x49 && m(2) == 0x46 && m(3) == 0x38) return "gif"
+        if (m(0) == 0x42 && m(1) == 0x4D && b.size >= 18) {
+            val dib = m(14) or (m(15) shl 8)
+            if (dib in setOf(12, 16, 40, 52, 56, 64, 108, 124)) return "bmp"
+        }
+        if ((m(0) == 0x49 && m(1) == 0x49 && m(2) == 0x2A && m(3) == 0x00) ||
+            (m(0) == 0x4D && m(1) == 0x4D && m(2) == 0x00 && m(3) == 0x2A)) return "tiff"
         // RIFF 家族
         if (m(0) == 0x52 && m(1) == 0x49 && m(2) == 0x46 && m(3) == 0x46) {
             // 认得出的 RIFF 子类型直接返回；认不出（CDXA 的 .dat、QLCM 的 .qcp 等）
@@ -342,6 +346,7 @@ object TypeDetect {
                 brand.startsWith("avif") -> "avif"
                 brand.startsWith("qt") -> "mov"
                 brand.startsWith("M4A") -> "m4a"
+                brand.startsWith("3g2") -> "3g2"
                 brand.startsWith("3gp") -> "3gp"
                 else -> "mp4"
             }
@@ -367,25 +372,10 @@ object TypeDetect {
         } catch (_: Throwable) {}
         if (m(0) == 0x37 && m(1) == 0x7A && m(2) == 0xBC && m(3) == 0xAF) return "7z"
         if (m(0) == 0x50 && m(1) == 0x4B) {
-            // zip 家族（可能是 docx/xlsx/apk）
-            if (f.length() > 30) {
-                val tail = StringBuilder()
-                try {
-                    RandomAccessFile(f, "r").use { raf ->
-                        val len = 16
-                        raf.seek(f.length() - len)
-                        val buf = ByteArray(len)
-                        raf.read(buf)
-                        for (i in buf.indices) {
-                            val c = buf[i].toInt() and 0xFF
-                            if (c in 32..126) tail.append(c.toChar())
-                        }
-                    }
-                } catch (_: Exception) {
-                }
-                // 无法可靠区分，默认 zip
-            }
-            return "zip"
+            // 必须是 ZIP 的三种合法开头之一；光有 PK 两个字母的普通文本不能算压缩包
+            val zipSig = (m(2) == 0x03 && m(3) == 0x04) || (m(2) == 0x05 && m(3) == 0x06) ||
+                (m(2) == 0x07 && m(3) == 0x08)
+            if (zipSig) return "zip"
         }
         if (m(0) == 0x1F && m(1) == 0x8B) return "gz"
         if (m(0) == 0x42 && m(1) == 0x5A && m(2) == 0x68) return "bz2"
@@ -396,6 +386,17 @@ object TypeDetect {
         try { TypeDetectExtra.magicOf(b) } catch (_: Throwable) { null }?.let { return it }
         // 第三批魔数（视频/音频/字体/可执行/抓包/镜像/归档）
         try { MagicMore.detect(f) } catch (_: Throwable) { null }?.let { return it }
+        // VHD 的 cookie 在文件最后 512 字节，不在文件头；放最后查，避免和 VHDL 源码抢 .vhd
+        try {
+            if (f.length() >= 512) {
+                RandomAccessFile(f, "r").use { raf ->
+                    raf.seek(f.length() - 512)
+                    val v = ByteArray(8)
+                    raf.readFully(v)
+                    if (String(v, Charsets.ISO_8859_1) == "conectix") return "vhd"
+                }
+            }
+        } catch (_: Throwable) {}
         // 纯文本：前 64 字节可打印比例
         return if (looksText(f)) "txt" else null
     }
@@ -1459,7 +1460,6 @@ object TypeDetect {
         TypeDetectUltra4.label(e)?.let { return it }
         TypeDetectUltra3.label(e)?.let { return it }
         TypeDetectUltra2.label(e)?.let { return it }
-        ExtMime.label(e)?.let { return it }
         moreLabel(e)?.let { return it }
         more2Label(e)?.let { return it }
         more3Label(e)?.let { return it }
@@ -1468,6 +1468,7 @@ object TypeDetect {
         more6Label(e)?.let { return it }
         more7Label(e)?.let { return it }
         FormatMore.labelOf(e)?.let { return it }
+        ExtMime.label(e)?.let { return it }
         CodeLangMore.labelOf(e)?.let { return it }
         CodeLang.labelOf(e)?.let { return it }
         TypeDetectWide.labelOf(e)?.let { return it }
@@ -1575,7 +1576,7 @@ object TypeDetect {
             return true
         }
         val real = when {
-            sig(0x50, 0x4B, 0x03, 0x04) || sig(0x50, 0x4B, 0x05, 0x06) -> "zip"
+            sig(0x50, 0x4B, 0x03, 0x04) || sig(0x50, 0x4B, 0x05, 0x06) || sig(0x50, 0x4B, 0x07, 0x08) -> "zip"
             sig(0x25, 0x50, 0x44, 0x46) -> "pdf"
             sig(0xFF, 0xD8, 0xFF) -> "jpg"
             sig(0x89, 0x50, 0x4E, 0x47) -> "png"
