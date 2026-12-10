@@ -35,7 +35,13 @@ object WebPermissionStore {
             val scheme = u.scheme?.lowercase().orEmpty()
             val host = u.host.orEmpty()
             when {
-                host.isNotEmpty() -> "$scheme://$host"
+                host.isNotEmpty() -> {
+                    val h = host.lowercase()
+                    // 端口要算进 origin，否则同一个域名下不同端口的站点会共用一份权限
+                    val p = u.port
+                    val defaultPort = (scheme == "https" && p == 443) || (scheme == "http" && p == 80)
+                    "$scheme://$h" + if (p > 0 && !defaultPort) ":$p" else ""
+                }
                 scheme == "file" || scheme == "content" -> "local://file"
                 else -> url.substringBefore('#').substringBefore('?').take(240)
             }
