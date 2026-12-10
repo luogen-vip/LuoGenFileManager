@@ -66,6 +66,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.graphics.asImageBitmap
@@ -427,6 +429,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     val sslHandlers = remember { mutableListOf<SslErrorHandler>() }
     var pendingLaunch by remember { mutableStateOf<PendingLaunch?>(null) }
     var jsDialog by remember { mutableStateOf<JsDialogState?>(null) }
+    var webError by remember { mutableStateOf<WebErrorInfo?>(null) }
     var blockedCount by remember { mutableIntStateOf(0) }
     var blockedNote by remember { mutableStateOf<String?>(null) }
     // blob 下载的一次性令牌；只有 App 自己发起的下载流程才能写文件（可同时支持多个下载）
@@ -1455,6 +1458,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
                                     addrErr = null
+                                    webError = null
                                     // 本地页面才允许 file:// 跨目录读；远程网页一律关掉，否则恶意网页能读全盘
                                     try {
                                         val local = url?.startsWith("file:") == true || url?.startsWith("content:") == true
@@ -1500,7 +1504,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     super.onReceivedError(v, request, error)
                                     if (request?.isForMainFrame == true) {
                                         val u = request.url?.toString()
-                                        addrErr = "这个地址没打开：" + (error?.description?.toString() ?: "网络不通")
+                                        val code = error?.errorCode ?: WebViewClient.ERROR_UNKNOWN
+                                        val desc = error?.description?.toString()
                                         // 主页面都没连上，安全结论只能是“无法验证”，不能留着“安全”
                                         secToken++
                                         secLoading = false
@@ -1509,16 +1514,37 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                             u ?: "", try { u?.let { Uri.parse(it).host } ?: "" } catch (_: Throwable) { "" },
                                             SecLevel.UNKNOWN, "无法验证", "页面没有加载成功，无法确认这个连接是否安全。"
                                         )
-                                        // 很多站第一次请求会被抖动/重定向打断，自动再拉一次，别直接甩个错误页
-                                        if (!u.isNullOrBlank() && errRetriedFor != u) {
-                                            errRetriedFor = u
-                                            try {
-                                                v?.postDelayed({
-                                                    try { v.loadUrl(u) } catch (_: Throwable) {}
-                                                }, 800)
-                                            } catch (_: Throwable) {}
+                                        if (u.isNullOrBlank()) {
+                                            addrErr = "这个地址没打开：" + (desc ?: "网络不通")
+                                        } else {
+                                            addrErr = null
+                                            // 很多站第一次请求会被抖动/重定向打断，自动再拉一次；
+                                            // 只有第一次、且属于网络抖动类错误才重试，格式错误重试也没用。
+                                            if (shouldAutoRetryNetwork(code, u) && errRetriedFor != u) {
+                                                errRetriedFor = u
+                                                try {
+                                                    v?.postDelayed({
+                                                        try { v.loadUrl(u) } catch (_: Throwable) {}
+                                                    }, 800)
+                                                } catch (_: Throwable) {}
+                                            } else {
+                                                webError = networkWebError(u, code, desc)
+                                            }
                                         }
                                     }
+                                }
+
+                                override fun onReceivedHttpError(
+                                    v: WebView?,
+                                    request: android.webkit.WebResourceRequest?,
+                                    errorResponse: android.webkit.WebResourceResponse?
+                                ) {
+                                    super.onReceivedHttpError(v, request, errorResponse)
+                                    if (request?.isForMainFrame != true) return
+                                    val u = request.url?.toString() ?: return
+                                    val code = errorResponse?.statusCode ?: return
+                                    if (code < 400) return
+                                    webError = httpWebError(u, code, errorResponse?.reasonPhrase)
                                 }
 
                                 override fun onPageFinished(v: WebView?, url: String?) {
@@ -1815,6 +1841,102 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                         } catch (_: Throwable) {}
                     }
                 )
+                webError?.let { e ->
+                    Box(
+                        Modifier.fillMaxSize().background(BgDeep),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            color = SurfaceDark,
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.fillMaxWidth().padding(20.dp)
+                        ) {
+                            Column(
+                                Modifier.padding(20.dp).verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Icon(
+                                    Icons.Filled.Warning, contentDescription = null,
+                                    tint = DangerRed, modifier = Modifier.size(44.dp)
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Text(
+                                    e.title,
+                                    fontSize = 21.sp, fontWeight = FontWeight.Bold,
+                                    color = TextMain, textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    e.reasonZh,
+                                    fontSize = 13.sp, color = TextDim,
+                                    textAlign = TextAlign.Center, lineHeight = 20.sp
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                Surface(
+                                    color = SurfaceDark2,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        Text(
+                                            "技术信息（英文）",
+                                            fontSize = 10.5.sp, color = TextDim
+                                        )
+                                        Spacer(Modifier.height(3.dp))
+                                        Text(
+                                            e.technical,
+                                            fontSize = 12.sp, color = TextMain
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            "链接：${e.url.take(280)}",
+                                            fontSize = 10.5.sp, color = TextDim
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(18.dp))
+                                Button(
+                                    onClick = {
+                                        webError = null
+                                        try { webRef?.loadUrl(e.url) } catch (_: Throwable) {}
+                                    },
+                                    enabled = e.url.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().height(46.dp)
+                                ) { Text("重新加载", fontSize = 14.sp) }
+                                if (e.canViewContent) {
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        onClick = { webError = null },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                                    ) { Text("仍要查看网页内容", fontSize = 13.sp) }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly
+                                ) {
+                                    TextButton(onClick = {
+                                        try {
+                                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("网页地址", e.url))
+                                            toast = "地址已复制"
+                                        } catch (_: Throwable) { toast = "复制失败" }
+                                    }) { Text("复制地址", fontSize = 12.sp, color = TextDim) }
+                                    TextButton(onClick = {
+                                        webError = null
+                                        addrEditing = true
+                                    }) { Text("修改地址", fontSize = 12.sp, color = TextDim) }
+                                    TextButton(onClick = { nav.pop() }) {
+                                        Text("返回", fontSize = 12.sp, color = TextDim)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 }
             }
             (dlHint ?: toast)?.let {
@@ -2020,6 +2142,128 @@ private data class JsDialogState(
     val alert: android.webkit.JsResult? = null,
     val prompt: android.webkit.JsPromptResult? = null
 )
+
+/** 网页自身错误页统一由 App 接管；中文说明 + 英文技术信息都保留 */
+private data class WebErrorInfo(
+    val url: String,
+    val title: String,
+    val reasonZh: String,
+    val technical: String,
+    val canViewContent: Boolean = false
+)
+
+/** 识别“看起来像 IP、但其实写坏了”的地址，避免把格式错误说成 DNS 解析失败 */
+private fun badIpReason(url: String): String? {
+    return try {
+        val rawHost = Uri.parse(url).host ?: return null
+        val decoded = Uri.decode(rawHost)
+        if (decoded.contains("%") || decoded.contains(" ")) {
+            return "网址里的 IP 地址混入了空格或百分号编码，格式不对"
+        }
+        val parts = decoded.split(".")
+        if (parts.size == 4 && parts.all { it.isNotEmpty() && it.all { c -> c.isDigit() } }) {
+            if (parts.any { it.toIntOrNull()?.let { n -> n > 255 } == true }) {
+                return "IP 地址的每一段必须在 0–255 之间，这个地址超出了范围"
+            }
+        }
+        null
+    } catch (_: Throwable) { null }
+}
+
+private fun networkWebError(url: String, code: Int, description: String?): WebErrorInfo {
+    val badIp = badIpReason(url)
+    val reason = when {
+        badIp != null && (code == WebViewClient.ERROR_HOST_LOOKUP || code == WebViewClient.ERROR_BAD_URL) -> badIp
+        code == WebViewClient.ERROR_HOST_LOOKUP ->
+            "找不到这个网址对应的服务器。可能是域名写错了、网络断了，或者 DNS 解析失败"
+        code == WebViewClient.ERROR_CONNECT ->
+            "连不上这个网站。可能是网络不稳定、网站暂时不可用，或者被防火墙拦住了"
+        code == WebViewClient.ERROR_TIMEOUT ->
+            "网站一直没响应，连接超时。可以稍后重试，或换一个网络"
+        code == WebViewClient.ERROR_IO ->
+            "读取网页数据时网络中断了，可能是信号不稳"
+        code == WebViewClient.ERROR_BAD_URL ->
+            "网址格式不对，系统无法识别"
+        code == WebViewClient.ERROR_FILE_NOT_FOUND ->
+            "这个本地文件不存在，或者已经被移动、删除"
+        code == WebViewClient.ERROR_FILE ->
+            "没有权限读取这个本地文件"
+        code == WebViewClient.ERROR_UNSUPPORTED_SCHEME ->
+            "这个链接使用的协议当前不支持"
+        code == WebViewClient.ERROR_UNSUPPORTED_AUTH_SCHEME ->
+            "这个网站要求的登录/认证方式不支持"
+        code == WebViewClient.ERROR_AUTHENTICATION ->
+            "这个网站需要登录或身份验证"
+        code == WebViewClient.ERROR_PROXY_AUTHENTICATION ->
+            "代理服务器要求身份验证"
+        code == WebViewClient.ERROR_REDIRECT_LOOP ->
+            "这个网站重定向次数太多，可能是登录或跳转死循环"
+        code == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE ->
+            "安全连接握手失败，可能是证书或加密协议有问题"
+        code == WebViewClient.ERROR_TOO_MANY_REQUESTS ->
+            "请求太频繁，被网站限流了，稍后再试"
+        code == WebViewClient.ERROR_UNSAFE_RESOURCE ->
+            "网页包含被系统安全浏览判定为不安全的资源"
+        else ->
+            "网页加载失败，系统没有给出更具体的原因"
+    }
+    val title = when {
+        code == WebViewClient.ERROR_BAD_URL || badIp != null -> "网址格式不对"
+        code == WebViewClient.ERROR_FILE_NOT_FOUND || code == WebViewClient.ERROR_FILE -> "本地文件打不开"
+        else -> "网页无法打开"
+    }
+    val rawTech = description?.trim().orEmpty()
+    val tech = when {
+        rawTech.startsWith("net::") -> rawTech
+        rawTech.isNotBlank() -> "net::$rawTech"
+        else -> "net::ERROR_$code"
+    }
+    return WebErrorInfo(
+        url = url,
+        title = title,
+        reasonZh = reason,
+        technical = "$tech（错误码 $code）",
+        canViewContent = false
+    )
+}
+
+private fun shouldAutoRetryNetwork(code: Int, url: String): Boolean {
+    if (badIpReason(url) != null) return false
+    return code == WebViewClient.ERROR_HOST_LOOKUP ||
+        code == WebViewClient.ERROR_CONNECT ||
+        code == WebViewClient.ERROR_TIMEOUT ||
+        code == WebViewClient.ERROR_IO ||
+        code == WebViewClient.ERROR_UNKNOWN
+}
+
+private fun httpWebError(url: String, code: Int, phrase: String?): WebErrorInfo {
+    val reason = when (code) {
+        400 -> "网站认为这个请求有问题，无法处理"
+        401 -> "这个页面需要登录或授权，当前没有通过验证"
+        403 -> "网站拒绝访问，可能需要登录、没有权限，或触发了风控"
+        404 -> "这个地址不存在，可能已经删除、改名，或者网址输错了"
+        405 -> "网站不允许用这种方式访问这个地址"
+        408 -> "网站等待请求超时了"
+        410 -> "这个页面已经被永久删除"
+        429 -> "访问太频繁，被网站限流了，稍后再试"
+        451 -> "因为法律原因，这个页面无法访问"
+        500 -> "网站服务器内部出错，不是你的网络问题"
+        501 -> "网站服务器不支持这个请求"
+        502 -> "网站网关出错，后端没有正常响应"
+        503 -> "网站暂时不可用，可能在维护或访问人数太多"
+        504 -> "网站网关超时，后端响应太慢"
+        in 500..599 -> "网站服务器出错（${code}），可以稍后重试"
+        in 400..499 -> "网站返回了 ${code}，这个请求无法完成"
+        else -> "网站返回了 HTTP ${code}"
+    }
+    return WebErrorInfo(
+        url = url,
+        title = "网页返回 $code",
+        reasonZh = reason,
+        technical = "HTTP $code" + (phrase?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
+        canViewContent = true
+    )
+}
 
 private data class WebPermAsk(
     val id: Long,
