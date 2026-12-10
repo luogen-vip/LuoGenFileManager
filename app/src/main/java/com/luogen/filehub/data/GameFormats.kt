@@ -24,7 +24,7 @@ object GameFormats {
         "gdi" to "Dreamcast GDI 光盘索引",
         "toc" to "光盘轨道表 · TOC",
         "cso" to "PSP 压缩镜像 · CSO",
-        "chd" to "MAME 压缩硬盘镜像 · CHD",
+        "chd" to "压缩光盘镜像 · CHD（内置内核不解 CHD，需转 ISO/CUE）",
         "gcm" to "GameCube 镜像 · GCM",
         "rvz" to "Dolphin 压缩镜像 · RVZ",
         "gcz" to "Dolphin 压缩镜像 · GCZ",

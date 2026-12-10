@@ -40,9 +40,6 @@ object OggProbe {
         return null
     }
 
-    /** 这个 Ogg 里有没有视频轨（Theora 等）——系统播放器放不了，需要单独提示 */
-    fun hasVideoTrack(f: File): Boolean = kind(f) == Cat.VIDEO
-
     private fun contains(data: ByteArray, s: String): Boolean {
         val p = s.toByteArray(Charsets.US_ASCII)
         if (p.isEmpty() || data.size < p.size) return false

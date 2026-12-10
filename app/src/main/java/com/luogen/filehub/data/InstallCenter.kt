@@ -79,9 +79,6 @@ object InstallCenter {
     fun setDebug(v: String) { debugLine = v; log(v) }
     /** 只更新诊断行，不写进过程记录（避免同一屏刷两遍） */
     fun setDebugQuiet(v: String) { debugLine = v }
-    fun clearDebug() { debugLine = "" }
-    fun clearLogs() { logs = emptyList() }
-
     /** 装完了，正在点「完成」收尾：这期间无障碍只点关闭类按钮 */
     var closing by mutableStateOf(false)
         private set
@@ -368,9 +365,6 @@ object InstallCenter {
         main.postDelayed(r, 300)
     }
 
-    private fun isInstallerVisibleNow(): Boolean =
-        try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
-
     private fun stopTicker() {
         ticker?.let { main.removeCallbacks(it) }
         ticker = null
@@ -480,20 +474,6 @@ object InstallCenter {
         // 上一张「完成/失败」页还挂在屏幕上时，新的安装 intent 会被系统塞到它后面（看起来像没弹）
         // 所以先等窗口退场，最多等 2.4 秒
         launchWhenClear(ctx, job, pkg, 0, token)
-    }
-
-    private fun bringAppFront(ctx: Context) {
-        try {
-            ctx.startActivity(
-                android.content.Intent(ctx, com.luogen.filehub.ui.MainActivity::class.java)
-                    .addFlags(
-                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                            android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or
-                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    )
-            )
-        } catch (_: Throwable) {
-        }
     }
 
     private fun launchWhenClear(ctx: Context, job: Job, pkg: String?, attempt: Int, token: Int) {

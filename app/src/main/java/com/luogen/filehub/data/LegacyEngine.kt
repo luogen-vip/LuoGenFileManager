@@ -105,14 +105,6 @@ object LegacyEngine {
         }
     }
 
-    private fun installUiScore(text: String): Int {
-        var s = 0
-        for (k in listOf("安装", "install", "Install", "应用来源", "未知来源", "权限", "继续安装")) {
-            if (text.contains(k, true)) s++
-        }
-        return s
-    }
-
     // ---------------- 主流程（照抄 process） ----------------
 
     /** @return true = 这一屏是安装相关、已经处理或已在等待，别再跑别的逻辑 */

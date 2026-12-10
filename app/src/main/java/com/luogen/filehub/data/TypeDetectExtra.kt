@@ -10,7 +10,7 @@ object TypeDetectExtra {
         "bpg", "svgz", "xpm", "xbm", "xwd", "emf", "wmf", "dib", "rle", "jbig", "jbg", "jb2",
         "hdp", "wdp", "jxr", "hif", "heifs", "heics", "avifs", "mng", "jng", "fpx", "pnm",
         "pam", "pfm", "ras", "sun", "six", "sgi", "rgb", "rgba", "bw", "int", "inta", "vda",
-        "icb", "vst", "pix", "pct", "pict", "pic", "gem", "img", "tim", "spu", "viff", "kra",
+        "icb", "vst", "pix", "pct", "pict", "pic", "img", "tim", "spu", "viff", "kra",
         "ora", "mypaint", "clip", "csp", "sai2", "pdn", "ora2", "pdn2", "msp", "dib2"
     )
 

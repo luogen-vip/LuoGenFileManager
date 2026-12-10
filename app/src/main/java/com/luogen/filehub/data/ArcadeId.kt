@@ -46,13 +46,6 @@ object ArcadeId {
         }
     }
 
-    /** 名字本身就是标准 setname 时直接用 */
-    fun knownName(ctx: Context, n: String): Boolean {
-        if (!load(ctx)) return false
-        val key = n.lowercase()
-        return names.any { it == key }
-    }
-
     fun identify(ctx: Context, zip: File): String? {
         if (!load(ctx) || names.isEmpty()) return null
         val votes = HashMap<Int, Int>()

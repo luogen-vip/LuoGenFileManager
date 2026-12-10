@@ -21,13 +21,6 @@ object CodeLangMore {
         """.trimIndent()
     )
 
-    private val SH_BASE = kw(
-        """
-        if then else elif fi for do done while until case esac function return local export declare readonly
-        set unset shift source alias in select time break continue echo printf read eval exec exit trap
-        """.trimIndent()
-    )
-
     val LANGS: List<CodeLang.Lang> = listOf(
 
         // ---------- 安卓 / Java 生态 ----------

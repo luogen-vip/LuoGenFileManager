@@ -173,17 +173,6 @@ object AudioHub {
 
     private fun titleOf(path: String): String = try { Lgx.displayName(File(path)) } catch (_: Throwable) { File(path).name }
 
-    /** 从 from 开始向后找第一首能播的（绕一圈；全都不能播返回 -1） */
-    private fun nextPlayable(list: List<String>, from: Int): Int {
-        val n = list.size
-        if (n == 0) return -1
-        for (step in 1..n) {
-            val i = (from + step) % n
-            if (!locked(list[i])) return i
-        }
-        return -1
-    }
-
     /** 遇到播放错误（加密壳/文件损坏）后，手动上一首下一首也要能出声 */
     private fun revive(p: ExoPlayer) {
         try {

@@ -54,8 +54,11 @@ fun RomScreen(nav: NavStack, path: String) {
     val f = remember(path) { File(path) }
     // 光盘镜像按真实内容定机型：PSP 盘就是 PSP，系统盘不装成游戏机
     val disc = remember(path) { DiscProbe.probe(f) }
+    val ext0 = remember(path) { f.name.substringAfterLast('.', "").lowercase() }
+    // CHD 读不出光盘结构：不按“PSP 光盘”之类猜，机型留空，避免显示一个错机型
+    val chdNoProbe = remember(path) { ext0 == "chd" && !disc.isDisc }
     val sys = remember(path) {
-        when (disc.kind) {
+        if (chdNoProbe) null else when (disc.kind) {
             DiscProbe.Kind.PSP -> GameRom.Sys("PSP 游戏光盘（PPSSPP）", "PSP", false)
             DiscProbe.Kind.PS1 -> GameRom.Sys("PS1 游戏光盘（PCSX）", "DISC", true)
             DiscProbe.Kind.PS2 -> GameRom.Sys("PS2 游戏光盘（PCSX2）", "PS2", true)
@@ -69,10 +72,14 @@ fun RomScreen(nav: NavStack, path: String) {
     }
     val status = remember(path) { if (disc.isDisc) disc.detail else GameRom.inspect(f, sys) }
     val related = remember(path) { GameRom.related(f) }
-    val ext0 = remember(path) { f.name.substringAfterLast('.', "").lowercase() }
+    // CHD 是压缩光盘镜像，内置内核没有 CHD 解码器：不猜平台、也不给启动按钮，直接说明原因
+    val chdBlocked = chdNoProbe
     val core = remember(path) {
-        if (ext0 in setOf("zip", "7z", "fba", "mame")) RetroCores.coreForZip(f)
-        else RetroCores.coreForDisc(f) ?: sys?.let { RetroCores.coreForSystem(it.short, ext0) }
+        when {
+            chdBlocked -> null
+            ext0 in setOf("zip", "7z", "fba", "mame") -> RetroCores.coreForZip(f)
+            else -> RetroCores.coreForDisc(f) ?: sys?.let { RetroCores.coreForSystem(it.short, ext0) }
+        }
     }
     val emus = remember(path) { GameRom.installedEmulators(ctx, sys) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -111,6 +118,13 @@ fun RomScreen(nav: NavStack, path: String) {
                 if (sys != null) Text("机型：" + sys.name + "（" + sys.short + "）", color = RomText, fontSize = 13.sp)
                 Spacer(Modifier.height(6.dp))
                 Text("文件检查：" + status, color = if (status.contains("正常") || status.contains("标准")) Color(0xFF7BD88F) else Color(0xFFF0B96B), fontSize = 13.sp)
+                if (chdBlocked) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "CHD 是压缩光盘镜像，内置内核不带 CHD 解码；先在电脑上转成 ISO / CUE（或解出 bin+cue）再放进来玩。",
+                        color = Color(0xFFF0B96B), fontSize = 12.sp
+                    )
+                }
                 if (sys?.bios == true) {
                     Spacer(Modifier.height(6.dp))
                     Text(GameRom.biosHint, color = RomDim, fontSize = 12.sp)
