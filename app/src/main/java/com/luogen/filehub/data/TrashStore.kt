@@ -190,7 +190,8 @@ object TrashStore {
         if (!parent.canWrite()) {
             // 没有写入权限时仍尝试一次（有的机型 canWrite 判断不准）
         }
-        val target = if (dest.exists()) uniqueFile(parent, dest.name) else dest
+        val collision = dest.exists()
+        val target = if (collision) uniqueFile(parent, dest.name) else dest
         var err = ""
         val ok = try {
             if (src.renameTo(target)) true
@@ -201,7 +202,9 @@ object TrashStore {
                     } else {
                         // 直写被系统拦下时，走 MediaStore 兜底（Android 10+ 公共目录）
                         if (target.exists()) { try { target.delete() } catch (_: Throwable) {} }
-                        if (copyViaMediaStore(ctx, src, entry.origPath, entry.name)) {
+                        // MediaStore 兜底只能写到原始路径：原位置已有同名文件时绝不能走这条，
+                        // 否则会把用户现有的那个文件直接覆盖掉（还报“还原成功”）
+                        if (!collision && copyViaMediaStore(ctx, src, entry.origPath, entry.name)) {
                             deleteRecursive(src)
                             true
                         } else false

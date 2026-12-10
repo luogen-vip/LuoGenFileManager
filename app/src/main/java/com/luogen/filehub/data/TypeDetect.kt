@@ -1523,7 +1523,13 @@ object TypeDetect {
         "zip", "apk", "xapk", "apks", "jar", "war", "docx", "xlsx", "pptx", "epub",
         "odt", "ods", "odp", "whl", "crx", "zipx", "egg", "vsix", "nupkg", "xpi", "oxt",
         "sb3", "love", "rpa", "hap", "hsp", "cba",
-        "ipa", "aab", "apkm", "kmz", "3mf", "epub3", "cb7", "ora", "krz", "sketch"
+        "ipa", "aab", "apkm", "kmz", "3mf", "epub3", "cb7", "ora", "krz", "sketch",
+        // 带宏/模板的 Office、OpenDocument 模板、Visio、思维导图、漫画包同样是 ZIP 外壳：
+        // 不列进来会在详情里误报“扩展名与实际内容不符”
+        "docm", "dotm", "docxf", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam",
+        "ppsx", "ppsm", "sldx", "sldm", "dotx", "potx", "xltx", "thmx",
+        "ott", "ots", "otp", "otg", "otm", "fodt", "fods", "fodp", "fodg",
+        "vsdx", "xmind", "cbz", "appx", "msix", "usdz"
     )
 
     /** 读文件头判断真实类型，和扩展名对不上就返回提示，对的返回 null */

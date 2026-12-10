@@ -125,6 +125,7 @@ fun ScoreViewerScreen(nav: NavStack, path: String) {
         } else {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
+                onRelease = { wv -> try { wv.loadUrl("about:blank"); wv.destroy() } catch (_: Throwable) {} },
                 factory = { c ->
                     WebView(c).apply {
                         setBackgroundColor(android.graphics.Color.rgb(15, 17, 22))
