@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Environment
 import android.os.Message
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
 import android.view.ViewGroup
@@ -79,6 +80,7 @@ import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.model.FileItem
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 
 /** 把字符串安全塞进 JS 字面量（org.json.JSONArray.quote 在部分 SDK 里不可用） */
 private fun jsQuote(s: String): String {
@@ -100,10 +102,15 @@ private fun jsQuote(s: String): String {
 private class BlobBridge(
     private val ctx: Context,
     private val onDone: (String) -> Unit,
-    private val onFile: (File, String) -> Unit = { _, _ -> }
+    private val onFile: (File, String) -> Unit = { _, _ -> },
+    /** 只有本次下载流程里由 App 自己注入的一次性 token 才允许写文件，网页自己乱调一律拒绝 */
+    private val consumeToken: (String?) -> Boolean = { false },
+    /** 剪贴板只允许本地预览页用；远程网页不能悄悄改用户剪贴板 */
+    private val canCopy: () -> Boolean = { false }
 ) {
     @JavascriptInterface
-    fun saveBase64(name: String, mime: String, b64: String) {
+    fun saveBase64(token: String?, name: String, mime: String, b64: String) {
+        if (!consumeToken(token)) return
         try {
             // 网页可以传任意大的 Base64；先卡 64MB，避免一个页面把进程内存打爆
             if (b64.length > 64 * 1024 * 1024) return
@@ -150,6 +157,7 @@ private class BlobBridge(
 
     @JavascriptInterface
     fun copyText(text: String) {
+        if (!canCopy()) return
         try {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("网页复制", text))
@@ -159,7 +167,8 @@ private class BlobBridge(
     }
 
     @JavascriptInterface
-    fun fail(reason: String) {
+    fun fail(token: String?, reason: String) {
+        if (!consumeToken(token)) return
         onDone("下载失败：$reason")
     }
 }
@@ -271,6 +280,19 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var pendingRuntime by remember { mutableStateOf<PendingRuntime?>(null) }
     var showWebPerms by remember { mutableStateOf(false) }
     var permUiTick by remember { mutableIntStateOf(0) }
+    // 安全拦截状态：证书错误、外部应用跳转、被拦下的危险请求
+    var sslBlock by remember { mutableStateOf<SslBlock?>(null) }
+    val sslHandlers = remember { mutableListOf<SslErrorHandler>() }
+    var externalUrl by remember { mutableStateOf<String?>(null) }
+    var blockedCount by remember { mutableIntStateOf(0) }
+    var blockedNote by remember { mutableStateOf<String?>(null) }
+    // blob 下载的一次性令牌；只有 App 自己发起的下载流程才能写文件（可同时支持多个下载）
+    val blobTokens = remember { java.util.concurrent.ConcurrentHashMap<String, Long>() }
+    // 连续返回保护：网站反复拦截返回时，第三次强制退出
+    var backGuardAt by remember { mutableLongStateOf(0L) }
+    var backGuardUrl by remember { mutableStateOf<String?>(null) }
+    var backGuardCount by remember { mutableIntStateOf(0) }
+    var httpWarnedUrl by remember { mutableStateOf<String?>(null) }
     var openTargets by remember { mutableStateOf<List<OpenTarget>?>(null) }
     val pickScope = rememberCoroutineScope()
     var pickLoading by remember { mutableStateOf(false) }
@@ -389,6 +411,63 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         }
     }
 
+    fun isLocalPage(): Boolean {
+        val u = webRef?.url ?: return false
+        return u.startsWith("file:") || u.startsWith("content:")
+    }
+
+    fun newBlobToken(): String {
+        val now = SystemClock.uptimeMillis()
+        val t = UUID.randomUUID().toString()
+        // 数量很少；超过 64 个就整体清一次，避免异常页面刷内存
+        if (blobTokens.size > 64) blobTokens.clear()
+        blobTokens[t] = now
+        return t
+    }
+
+    fun consumeBlobToken(t: String?): Boolean {
+        if (t.isNullOrBlank()) return false
+        val at = blobTokens.remove(t) ?: return false
+        return SystemClock.uptimeMillis() - at <= 300_000L
+    }
+
+    fun cancelSslBlock() {
+        sslHandlers.forEach { h -> try { h.cancel() } catch (_: Throwable) {} }
+        sslHandlers.clear()
+        sslBlock = null
+    }
+
+    fun noteBlocked(msg: String) {
+        blockedCount++
+        blockedNote = msg
+        toast = msg
+    }
+
+    fun doBack() {
+        val w = webRef
+        if (w != null && w.canGoBack()) {
+            val now = SystemClock.uptimeMillis()
+            val before = w.url ?: ""
+            if (now - backGuardAt <= 2_500L && before == backGuardUrl) {
+                backGuardCount++
+            } else {
+                backGuardCount = 1
+                backGuardUrl = before
+            }
+            backGuardAt = now
+            if (backGuardCount >= 3) {
+                toast = "这个网页反复阻止返回，已强制退出"
+                try { w.stopLoading(); w.loadUrl("about:blank") } catch (_: Throwable) {}
+                nav.pop()
+                return
+            }
+            if (backGuardCount == 2) toast = "网页在阻止返回，再按一次就强制退出"
+            try { w.goBack() } catch (_: Throwable) {}
+        } else {
+            nav.pop()
+        }
+    }
+
     fun denyWebAsk(ask: WebPermAsk) {
         try { ask.request?.deny() } catch (_: Throwable) {}
         try { ask.geo?.invoke(ask.geoOrigin ?: ask.origin, false, false) } catch (_: Throwable) {}
@@ -494,7 +573,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         addr = url
         AppState.webLastUrl[entryKey] = url
         webRef?.let { w ->
-            try { w.loadUrl(url) } catch (t: Throwable) {
+            try {
+                val local = url.startsWith("file:") || url.startsWith("content:")
+                w.settings.allowFileAccess = local
+                w.settings.allowContentAccess = local
+                w.loadUrl(url)
+            } catch (t: Throwable) {
                 addrErr = "打不开：${t.message ?: "地址有问题"}"
             }
         } ?: run { addrErr = "网页还没准备好，稍等一下再点" }
@@ -511,11 +595,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         }
     }
 
-    // 页面里点返回：优先退回上一页，退到头才离开这个页面
-    BackHandler(enabled = true) {
-        val w = webRef
-        if (w != null && w.canGoBack()) w.goBack() else nav.pop()
-    }
+    // 页面里点返回：优先退回上一页，退到头才离开这个页面；
+    // 有些网站用 popstate/reload 把返回吃掉，短时间内连续返回三次就强制退出，不再被它困住
+    BackHandler(enabled = true) { doBack() }
 
     LaunchedEffect(toast) {
         val t = toast ?: return@LaunchedEffect
@@ -594,7 +676,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             showHistory = false
             addrEditing = false
             addr = u
-            try { webRef?.loadUrl(u) } catch (_: Throwable) {}
+            try {
+                val local = u.startsWith("file:") || u.startsWith("content:")
+                webRef?.settings?.allowFileAccess = local
+                webRef?.settings?.allowContentAccess = local
+                webRef?.loadUrl(u)
+            } catch (_: Throwable) {}
         }
     )
 
@@ -611,12 +698,83 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         loading = secLoading,
         mixed = secMixed,
         fallbackHost = try { Uri.parse(webRef?.url ?: addr).host ?: "" } catch (_: Throwable) { "" },
+        blocked = blockedCount,
+        blockedNote = blockedNote,
+        localPage = isLocalPage(),
         onDismiss = { showSecInfo = false },
         onRecheck = {
             showSecInfo = true
             securityVerify(webRef?.url)
         }
     )
+
+    sslBlock?.let { b ->
+        AlertDialog(
+            onDismissRequest = {
+                cancelSslBlock(); toast = "已拦截不安全连接"
+                try { webRef?.stopLoading() } catch (_: Throwable) {}
+            },
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("这个网站证书有问题", fontSize = 16.sp, color = DangerRed) },
+            text = {
+                Column {
+                    Text(b.why, fontSize = 12.5.sp, color = TextMain)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "目标：${b.url.take(300)}\n\n继续访问可能被同一网络里的人窃听、篡改，甚至冒充这个网站。建议返回，不要在这个页面输入密码、验证码或付款。",
+                        fontSize = 11.5.sp, color = TextDim
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    cancelSslBlock(); toast = "已拦截不安全连接"
+                    doBack()
+                }) {
+                    Text("返回安全页")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    val hs = sslHandlers.toList()
+                    sslHandlers.clear()
+                    sslBlock = null
+                    hs.forEach { h -> try { h.proceed() } catch (_: Throwable) {} }
+                    toast = "你选择继续访问不安全网站，请勿输入密码或付款"
+                }) { Text("仍要继续（不推荐）") }
+            }
+        )
+    }
+
+    externalUrl?.let { u ->
+        AlertDialog(
+            onDismissRequest = { externalUrl = null; toast = "已取消打开其他应用" },
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("要打开其他应用吗", fontSize = 16.sp, color = TextMain) },
+            text = {
+                Text(
+                    "网页想跳转到：\n${u.take(300)}\n\n只在你确认后才打开；不认识的链接建议取消。",
+                    fontSize = 12.sp, color = TextDim
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    externalUrl = null
+                    try {
+                        ctx.startActivity(
+                            Intent(Intent.ACTION_VIEW, Uri.parse(u))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    } catch (_: Throwable) {
+                        toast = "系统里没有能打开这个链接的应用"
+                    }
+                }) { Text("打开") }
+            },
+            dismissButton = {
+                TextButton(onClick = { externalUrl = null; toast = "已取消打开" }) { Text("取消") }
+            }
+        )
+    }
 
     // 系统权限还没回来时先不显示网页权限窗，避免两个弹窗同时抢用户操作
     webPermAsk?.takeIf { pendingRuntime == null }?.let { ask ->
@@ -653,7 +811,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                         .padding(horizontal = 2.dp, vertical = 0.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { nav.pop() }) {
+                    IconButton(onClick = { doBack() }) {
                         Icon(Icons.Filled.ArrowBack, "返回", tint = TextMain)
                     }
                     Column(Modifier.weight(1f).padding(end = 4.dp)) {
@@ -893,8 +1051,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
                                 databaseEnabled = true
-                                allowFileAccess = true
-                                allowContentAccess = true
+                                // 默认不给文件访问；只有真正打开本地 HTML 的 onPageStarted 才临时打开
+                                allowFileAccess = false
+                                allowContentAccess = false
                                 // 电脑版 UA：别把整页缩成一屏（缩了就字小还拖不动），保持原始宽度可以左右拖
                                 loadWithOverviewMode = !com.luogen.filehub.data.WebUa.isDesktop()
                                 useWideViewPort = true
@@ -902,23 +1061,28 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 builtInZoomControls = true
                                 displayZoomControls = false
                                 cacheMode = WebSettings.LOAD_DEFAULT
+                                // 系统安全浏览：遇到已知钓鱼/恶意软件站点直接拦
+                                if (android.os.Build.VERSION.SDK_INT >= 26) safeBrowsingEnabled = true
                                 // 别用 WebView 默认 UA（里面带 "; wv"），不少网站看到 wv 就直接拒绝/踢成错误页
                                 userAgentString = WebUa.current()
                                 defaultTextEncodingName = "UTF-8"
                                 // 让网页里的视频/音乐能自己播，不要等用户再点一下（很多播放站点了没反应就是这个）
                                 mediaPlaybackRequiresUserGesture = false
-                                javaScriptCanOpenWindowsAutomatically = true
+                                // 不允许网页不经过用户点击就自己弹窗；正常 window.open 仍可用
+                                javaScriptCanOpenWindowsAutomatically = false
                                 setGeolocationEnabled(true)
                                 // 和 Chrome 一致：主动内容（脚本/框架）必须加密，被动内容（图片）允许但会标“部分不安全”。
                                 // 以前是 ALWAYS_ALLOW，页面里混了 http 脚本也能跑，那种情况下再说“安全”就是骗人。
                                 @Suppress("DEPRECATION")
                                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                // 本地网页常要读同目录的 css/js/图片，甚至发请求，这两个必须放开
+                                // 本地网页只开文件访问用于渲染自己的资源；脚本读文件/跨源访问一律关闭
                                 @Suppress("DEPRECATION")
-                                allowFileAccessFromFileURLs = true
+                                allowFileAccessFromFileURLs = false
                                 @Suppress("DEPRECATION")
-                                allowUniversalAccessFromFileURLs = true
+                                allowUniversalAccessFromFileURLs = false
                             }
+                            // 第三方 Cookie 默认关掉，减少跨站跟踪；本站登录、购物车仍然正常
+                            try { CookieManager.getInstance().setAcceptThirdPartyCookies(this, false) } catch (_: Throwable) {}
                             webViewClient = object : WebViewClient() {
                                 // 渲染进程崩了：默认行为是连 APP 一起杀掉（用户看到的就是“直接回到桌面”）。
                                 // 这里接管，销毁这一个 WebView 再重建，APP 活着，页面自动重来。
@@ -926,6 +1090,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     view: WebView?,
                                     detail: RenderProcessGoneDetail?
                                 ): Boolean {
+                                    cancelSslBlock()
                                     try { view?.destroy() } catch (_: Throwable) {}
                                     webRef = null
                                     toast = "网页渲染进程重启了一下，正在重新加载"
@@ -937,15 +1102,22 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     super.onPageStarted(v, url, favicon)
                                     // 换页了：上一页还没答复的权限请求必须立刻拒绝，不能带到新页面
                                     cancelPendingWebPerm()
+                                    blobTokens.clear()
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
                                     addrErr = null
                                     // 本地页面才允许 file:// 跨目录读；远程网页一律关掉，否则恶意网页能读全盘
                                     try {
                                         val local = url?.startsWith("file:") == true || url?.startsWith("content:") == true
-                                        v?.settings?.allowFileAccessFromFileURLs = local
-                                        v?.settings?.allowUniversalAccessFromFileURLs = local
+                                        v?.settings?.allowFileAccess = local
+                                        v?.settings?.allowContentAccess = local
+                                        // 关键：本地 HTML 只允许渲染和加载自己的 css/js/图片，
+                                        // 不允许页面脚本用 XHR/fetch 去读手机里任意文件，也不允许跨源访问。
+                                        v?.settings?.allowFileAccessFromFileURLs = false
+                                        v?.settings?.allowUniversalAccessFromFileURLs = false
                                     } catch (_: Throwable) {}
+                                    // 换了另一个地址：上一页的证书告警不能继续挂着
+                                    sslBlock?.let { b -> if (!url.isNullOrBlank() && url != b.url) cancelSslBlock() }
                                     // 换页第一件事：安全结论作废，防止上一页的“安全”标到这一页
                                     securityReset(url)
                                     if (!url.isNullOrBlank()) {
@@ -954,8 +1126,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     }
                                 }
 
-                                // 证书有问题的站（小站、过期证书很常见）：继续打开，但标成“不安全”，
-                                // 并且拿真实握手结果把证书详情补出来，点状态条就能看
+                                // 证书有问题默认不继续：先把请求挂住并弹窗说明，只有用户明确点“仍要继续”才放行。
+                                // 以前直接 proceed 等于对中间人攻击开门，任何证书都能过。
                                 override fun onReceivedSslError(
                                     v: WebView?,
                                     handler: SslErrorHandler?,
@@ -964,8 +1136,11 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     val why = sslReasonText(error)
                                     val u = error?.url ?: v?.url
                                     markSslBad(u, why)
-                                    toast = "证书有问题：已标成不安全，别在这个页面输密码或付款"
-                                    handler?.proceed()
+                                    if (handler != null && handler !in sslHandlers) sslHandlers.add(handler)
+                                    if (sslBlock == null) {
+                                        sslBlock = SslBlock(u ?: "", why)
+                                        toast = "证书有问题，已拦截；确认风险后才能继续"
+                                    }
                                 }
 
                                 override fun onReceivedError(
@@ -1007,7 +1182,21 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     // 用完再验一次：以最终地址（可能重定向过）为准，证书必须对得上这个域名
                                     securityVerify(v?.url ?: url)
                                     scanMixed(v)
-                                    try {
+                                    // HTTP 页面一旦出现密码框，明确警告：密码会明文传输，不是“看起来正常”就安全
+                                    if (url?.startsWith("http://") == true && url != httpWarnedUrl) {
+                                        try {
+                                            v?.evaluateJavascript(
+                                                "(function(){try{return document.querySelector('input[type=password]')?'1':'0';}catch(e){return '0';}})()"
+                                            ) { raw ->
+                                                if (raw?.contains("1") == true) {
+                                                    httpWarnedUrl = url
+                                                    toast = "警告：这个页面是 HTTP 明文传输，密码可能被同网络的人看到"
+                                                }
+                                            }
+                                        } catch (_: Throwable) {}
+                                    }
+                                    val localPage = url?.startsWith("file:") == true || url?.startsWith("content:") == true
+                                    if (localPage) try {
                                         v?.evaluateJavascript(
                                             "(function(){try{" +
                                                 "var w=function(t){try{AndroidBridge.copyText(''+t);}catch(e){}};" +
@@ -1027,19 +1216,27 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     request: android.webkit.WebResourceRequest?
                                 ): Boolean {
                                     val url = request?.url?.toString() ?: return false
-                                    // http/https/file 都在本页内处理，其它协议（tel:、mailto: 等）交给系统
-                                    return if (url.startsWith("http") || url.startsWith("file") ||
-                                        url.startsWith("about") || url.startsWith("data") ||
-                                        url.startsWith("javascript")
-                                    ) false else {
-                                        try {
-                                            ctx.startActivity(
-                                                Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            )
-                                        } catch (_: Throwable) {}
-                                        true
+                                    val scheme = try { Uri.parse(url).scheme?.lowercase() ?: "" } catch (_: Throwable) { "" }
+                                    val mainFrame = request?.isForMainFrame != false
+                                    // 网页内部协议：http/https/about/data/javascript 留在本页
+                                    if (scheme == "http" || scheme == "https" || scheme == "about" ||
+                                        scheme == "data" || scheme == "javascript"
+                                    ) return false
+                                    // file/content 只允许本地预览页用；远程网页想跳本地文件直接拦掉
+                                    if (scheme == "file" || scheme == "content") {
+                                        if (isLocalPage()) return false
+                                        noteBlocked("已拦截：远程网页试图打开本地文件")
+                                        return true
                                     }
+                                    // intent: 能拉起任意应用组件，最容易变成“点一下就被带走”，直接禁止
+                                    if (scheme == "intent" || scheme == "android-app") {
+                                        noteBlocked("已拦截：网页试图用 intent 拉起其他应用")
+                                        return true
+                                    }
+                                    // 其它 tel/mailto/market/自定义协议：不自动跳，先让用户确认
+                                    if (!mainFrame) return true
+                                    externalUrl = url
+                                    return true
                                 }
                             }
                             settings.setSupportMultipleWindows(true)
@@ -1047,13 +1244,14 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                             setDownloadListener { url, _, contentDisposition, mime, _ ->
                                 when {
                                     url.startsWith("blob:") || url.startsWith("data:") -> {
+                                        val token = jsQuote(newBlobToken())
                                         val js = "(function(){var u=" + jsQuote(url) + ";" +
                                             "if(u.indexOf('data:')===0){var p=u.split(',');" +
-                                            "AndroidBridge.saveBase64('', '', p[1]||'');return;}" +
+                                            "AndroidBridge.saveBase64(" + token + ", '', '', p[1]||'');return;}" +
                                             "fetch(u).then(function(r){return r.blob();}).then(function(b){" +
                                             "var fr=new FileReader();fr.onload=function(){var d=fr.result;" +
-                                            "AndroidBridge.saveBase64('',''+b.type,d.substring(d.indexOf(',')+1));};" +
-                                            "fr.readAsDataURL(b);}).catch(function(e){AndroidBridge.fail('页面生成的文件读取失败');});})()"
+                                            "AndroidBridge.saveBase64(" + token + ",''+b.type,d.substring(d.indexOf(',')+1));};" +
+                                            "fr.readAsDataURL(b);}).catch(function(e){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败');});})()"
                                         evaluateJavascript(js, null)
                                     }
                                     url.startsWith("http") -> {
@@ -1083,9 +1281,13 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 }
                             }
                             addJavascriptInterface(
-                                BlobBridge(ctx, { msg -> dlHint = msg }) { f, m ->
-                                    DownloadHub.addLocalFile(ctx, f, m)
-                                },
+                                BlobBridge(
+                                    ctx,
+                                    onDone = { msg -> dlHint = msg },
+                                    onFile = { f, m -> DownloadHub.addLocalFile(ctx, f, m) },
+                                    consumeToken = { t -> consumeBlobToken(t) },
+                                    canCopy = { isLocalPage() }
+                                ),
                                 "AndroidBridge"
                             )
                             webChromeClient = object : WebChromeClient() {
@@ -1150,6 +1352,15 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     return true
                                 }
 
+                                // 有些页面用 beforeunload 的“确定离开吗”把返回键卡住；浏览器不能被困死，直接放行
+                                override fun onJsBeforeUnload(
+                                    view: WebView?, url: String?, message: String?,
+                                    result: android.webkit.JsResult?
+                                ): Boolean {
+                                    result?.confirm()
+                                    return true
+                                }
+
                                 // 网页点「浏览 / 上传」时弹系统文件选择器；不实现这个回调，点了就完全没反应
                                 override fun onShowFileChooser(
                                     webView: WebView?,
@@ -1190,6 +1401,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     isUserGesture: Boolean,
                                     resultMsg: Message?
                                 ): Boolean {
+                                    // 没有用户点击的自动弹窗直接拒绝，避免网页自己开窗钓鱼
+                                    if (!isUserGesture) return false
                                     val temp = WebView(ctx)
                                     temp.webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(
@@ -1208,16 +1421,23 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                             }
                             webRef = this
                             val remembered = AppState.webLastUrl[entryKey]
-                            when {
+                            val firstUrl = when {
                                 // 明确要打开某个网址时，必须以这个为准：
                                 // 以前 remembered 优先，输错/新输的地址会被“上次打开过的网站”顶掉
-                                startUrl != null -> if (startUrl.isBlank()) loadUrl("about:blank") else loadUrl(startUrl)
-                                remembered != null && file.absolutePath.isBlank() -> loadUrl(remembered)
-                                else -> loadUrl(Uri.fromFile(file).toString())
+                                startUrl != null -> if (startUrl.isBlank()) "about:blank" else startUrl
+                                remembered != null && file.absolutePath.isBlank() -> remembered
+                                else -> Uri.fromFile(file).toString()
                             }
+                            // 第一次 loadUrl 前就按目标地址决定文件访问：
+                            // 本地 HTML 必须有 allowFileAccess 才能加载；远程网页则一开始就关掉
+                            val localFirst = firstUrl.startsWith("file:") || firstUrl.startsWith("content:")
+                            settings.allowFileAccess = localFirst
+                            settings.allowContentAccess = localFirst
+                            loadUrl(firstUrl)
                         }
                     },
                     onRelease = { w ->
+                        cancelSslBlock()
                         try {
                             w.stopLoading()
                             w.loadUrl("about:blank")
@@ -1300,6 +1520,9 @@ private fun SiteSecurityDialog(
     loading: Boolean,
     mixed: Int,
     fallbackHost: String,
+    blocked: Int = 0,
+    blockedNote: String? = null,
+    localPage: Boolean = false,
     onDismiss: () -> Unit,
     onRecheck: () -> Unit
 ) {
@@ -1358,6 +1581,15 @@ private fun SiteSecurityDialog(
                     }
                 )
                 if (mixed > 0) SecRow("未加密资源", "$mixed 个 http 资源（图片/脚本等）")
+                SecRow(
+                    "本地文件",
+                    if (localPage) "本地预览页可加载自己的资源；脚本不能用 fetch/XHR 读其他文件"
+                    else "已关闭：远程网页不能读你手机里的文件"
+                )
+                SecRow("防跟踪", "第三方 Cookie 已关闭")
+                SecRow("安全浏览", "系统支持时已开启（钓鱼/恶意软件站点拦截）")
+                if (blocked > 0) SecRow("已拦截", "$blocked 次危险请求")
+                if (!blockedNote.isNullOrBlank()) SecRow("最近拦截", blockedNote)
                 Spacer(Modifier.height(6.dp))
                 HorizontalDivider(color = BorderSoft)
                 Spacer(Modifier.height(6.dp))
@@ -1403,6 +1635,11 @@ private fun SiteSecurityDialog(
 }
 
 // ---------------- 网页权限弹窗 ----------------
+
+private data class SslBlock(
+    val url: String,
+    val why: String
+)
 
 private data class WebPermAsk(
     val id: Long,
