@@ -197,7 +197,8 @@ object TypeDetect {
             // 罗根自己的 LGX1 容器：后缀决定外壳类别（里面是什么由头部 kind 决定）
             e in Lgx.EXTS -> Lgx.catOfExt(e)
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
-            e == "apk" || e == "xapk" || e == "apks" || mime == "application/vnd.android.package-archive" -> Cat.APP
+            e == "apk" || e == "xapk" || e == "apks" ||
+                mime == "application/vnd.android.package-archive" -> Cat.APP
             e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || e in TypeDetectUltra.IMAGE_EXT || e in TypeDetectUltra3.U3_IMAGE || e in TypeDetectUltra4.U4_IMAGE || mime.startsWith("image/") -> Cat.IMAGE
             // 播放列表 / 字幕清单 / SYLK 表格本质上都是文本，别丢给播放器或压缩包
             e in setOf("m3u", "m3u8", "pls", "wpl", "asx", "xspf", "slk", "mpd", "smi", "srt", "ass", "ssa", "vtt") -> Cat.DOC
@@ -229,8 +230,22 @@ object TypeDetect {
         }
     }
 
+    // 列表每一行、每次重绘都会问一次“这个文件是哪一类”；而 .ogg 要读 512KB 包头、
+    // .ts/.img 要读文件头，同一个文件重复扫会把列表拖卡。按 路径|大小|修改时间 缓存。
+    private val fileCatCache = object : LinkedHashMap<String, Cat>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Cat>?) = size > 400
+    }
+
     /** 结合文件头判断真实类型：没有后缀、后缀被改过的文件也能识别 */
     fun catOfFile(f: File, mime: String = ""): Cat {
+        val key = f.absolutePath + "|" + f.length() + "|" + f.lastModified() + "|" + mime
+        synchronized(fileCatCache) { fileCatCache[key]?.let { return it } }
+        val r = try { computeCatOfFile(f, mime) } catch (_: Throwable) { Cat.FILE }
+        synchronized(fileCatCache) { fileCatCache[key] = r }
+        return r
+    }
+
+    private fun computeCatOfFile(f: File, mime: String): Cat {
         // LGX1 容器：以头部写的 kind 为准，后缀被改也不影响
         if (f.name.substringAfterLast('.', "").lowercase() in Lgx.EXTS || Lgx.isLgx(f)) {
             if (Lgx.isLgx(f)) return Lgx.catOfFile(f)

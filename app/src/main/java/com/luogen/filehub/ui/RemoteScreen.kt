@@ -813,7 +813,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                     }
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("备注名（可空）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Text(
-                        "提示：FTP/FTPS 默认 21/990，SFTP 22，SMB 445，WebDAV 80（HTTPS 服务器填 443）。AList 的 WebDAV 地址一般是 http://主机:5244/dav。",
+                        "提示：FTP/FTPS 默认都用 21（FTPS 走显式加密；只有服务器是隐式加密时才填 990），SFTP 22，SMB 445，WebDAV 80（HTTPS 填 443）。AList 的 WebDAV 地址一般是 http://主机:5244/dav。",
                         fontSize = 11.sp, color = TextDim, modifier = Modifier.padding(top = 8.dp)
                     )
                 }
