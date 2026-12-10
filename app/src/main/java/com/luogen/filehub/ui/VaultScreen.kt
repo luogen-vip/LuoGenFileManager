@@ -380,14 +380,17 @@ fun PatternLock(onComplete: (List<Int>) -> Unit) {
 fun CredentialCreatorDialog(
     title: String,
     onDismiss: () -> Unit,
-    onCreated: (List<Triple<String, String, String>>) -> Unit
+    onCreated: (List<Triple<String, String, String>>) -> Unit,
+    initialType: String = "pin",
+    initialQuestion: String = ""
 ) {
-    var type by remember { mutableStateOf("pin") }
+    val startType = if (initialType == "pattern" || initialType == "qa") initialType else "pin"
+    var type by remember { mutableStateOf(startType) }
     var pin by remember { mutableStateOf("") }
     var pin2 by remember { mutableStateOf("") }
     var pat1 by remember { mutableStateOf<List<Int>?>(null) }
     var qaList by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var q by remember { mutableStateOf("") }
+    var q by remember { mutableStateOf(if (startType == "qa") initialQuestion else "") }
     var a by remember { mutableStateOf("") }
     var step by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -546,7 +549,7 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
     var showExport by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
     var addCredFor by remember { mutableStateOf<String?>(null) }
-    var changeType by remember { mutableStateOf<String?>(null) }
+    var changeCred by remember { mutableStateOf<VaultManager.Cred?>(null) }
     var showCloseVault by remember { mutableStateOf(false) }
     var infoFor by remember { mutableStateOf<VaultStore.Entry?>(null) }
     var showRestore by remember { mutableStateOf(false) }
@@ -822,7 +825,7 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(typeLabel(c.type), fontSize = 13.sp, modifier = Modifier.width(56.dp))
                             Text(c.label, fontSize = 12.sp, color = TextDim, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("修改", color = BrandBlue, fontSize = 12.sp, modifier = Modifier.clickable { changeType = c.type; showSettings = false })
+                            Text("修改", color = BrandBlue, fontSize = 12.sp, modifier = Modifier.clickable { changeCred = c; showSettings = false })
                         }
                     }
                     Spacer(Modifier.height(10.dp))
@@ -847,21 +850,18 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
         )
     }
 
-    if (changeType != null) {
+    changeCred?.let { old ->
         CredentialCreatorDialog(
-            title = "修改密码（${typeLabel(changeType!!)}）",
-            onDismiss = { changeType = null },
+            title = "修改密码（当前：${typeLabel(old.type)}）",
+            onDismiss = { changeCred = null },
+            initialType = old.type,
+            initialQuestion = if (old.type == "qa") old.label else "",
             onCreated = { triples ->
-                val t = changeType
-                changeType = null
-                if (t != null) {
-                    val creds = VaultManager.creds().filter { it.type == t }
-                    val payload = triples.firstOrNull()?.third ?: ""
-                    // 同一类型可能存了多条，全部改掉，否则旧密码还能开
-                    val ok = payload.isNotEmpty() && creds.isNotEmpty() &&
-                        creds.all { VaultManager.changePayload(it.id, payload, key) }
-                    toast = if (ok) "密码已修改，立即生效" else "修改失败"
-                }
+                changeCred = null
+                // 关键：换类型就真的换掉这条记录（旧问答/旧图案一起删），新口令单独重新包裹同一个主密钥
+                val ok = VaultManager.replaceCred(old.id, triples, key)
+                val nowType = triples.firstOrNull()?.first
+                toast = if (ok && nowType != null) "已改为${typeLabel(nowType)}密码，立即生效" else "修改失败，原解锁方式未变"
             }
         )
     }
