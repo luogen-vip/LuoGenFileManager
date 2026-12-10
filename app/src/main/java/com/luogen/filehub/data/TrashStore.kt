@@ -55,11 +55,14 @@ object TrashStore {
                     )
                 )
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            // 索引读坏了：先留一份备份，别让下一次 save 把旧记录直接盖掉
+            try { f.renameTo(File(f.parentFile, "trash.json.broken-" + System.currentTimeMillis())) } catch (_: Throwable) {}
+        }
         return out.sortedByDescending { it.time }
     }
 
-    private fun save(ctx: Context, list: List<Entry>) {
+    private fun save(ctx: Context, list: List<Entry>): Boolean {
         val arr = JSONArray()
         list.forEach { e ->
             arr.put(
@@ -72,7 +75,7 @@ object TrashStore {
                     .put("isDir", e.isDir)
             )
         }
-        try { metaFile(ctx).writeText(arr.toString()) } catch (_: Exception) {}
+        return AtomicWrite.text(metaFile(ctx), arr.toString())
     }
 
     /** 把文件移入回收站；成功返回 null，失败返回原因（人话） */
@@ -85,6 +88,7 @@ object TrashStore {
         val target = File(dir(ctx), id)
         val wasDir = src.isDirectory
         val size = if (wasDir) 0L else src.length()
+        val dirStats = if (wasDir) treeStats(src) else null
         var copyErr = ""
         val moved = try {
             when {
@@ -115,7 +119,8 @@ object TrashStore {
             try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
             return "移不进去：源文件还在（系统拒绝删除，可能没有权限）"
         }
-        if (!target.exists() || (!wasDir && target.length() != size)) {
+        val dirOk = if (wasDir && dirStats != null) treeStats(target) == dirStats else true
+        if (!target.exists() || (!wasDir && target.length() != size) || !dirOk) {
             try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
             return "移不进去：复制结果不完整（可能存储空间不足）"
         }
@@ -125,21 +130,45 @@ object TrashStore {
                 size = size, time = System.currentTimeMillis(), isDir = wasDir
             )
         )
-        save(ctx, list)
+        if (!save(ctx, list)) {
+            // 索引没写进去就等于没进回收站：把文件放回去，别让它变成“看不见的垃圾”
+            val back = try { target.renameTo(src) } catch (_: Throwable) { false }
+            if (!back) { try { copyRecursive(target, src) } catch (_: Throwable) {} }
+            return "移不进去：回收站记录写入失败"
+        }
         return null
     }
 
-    private fun copyRecursive(src: File, dst: File): Boolean = try {
+    private fun copyRecursive(src: File, dst: File): Boolean {
+        return try {
         if (src.isDirectory) {
-            dst.mkdirs()
-            (src.listFiles() ?: emptyArray()).forEach { copyRecursive(it, File(dst, it.name)) }
-            true
+            if (!dst.mkdirs() && !dst.isDirectory) return false
+            var all = true
+            (src.listFiles() ?: emptyArray()).forEach {
+                if (!copyRecursive(it, File(dst, it.name))) all = false
+            }
+            all
         } else {
             dst.parentFile?.mkdirs()
             src.inputStream().use { ins -> dst.outputStream().use { fos -> ins.copyTo(fos) } }
             true
         }
-    } catch (_: Throwable) { false }
+        } catch (_: Throwable) { false }
+    }
+
+    /** 目录里到底有多少个文件、共多少字节：用来核对复制是否完整 */
+    private fun treeStats(f: File, depth: Int = 0): Pair<Int, Long> {
+        if (depth > 64 || !f.exists()) return 0 to 0L
+        if (!f.isDirectory) return 1 to f.length()
+        var files = 0
+        var bytes = 0L
+        f.listFiles()?.forEach { k ->
+            val (n, b) = treeStats(k, depth + 1)
+            files += n
+            bytes += b
+        }
+        return files to bytes
+    }
 
     private fun deleteRecursive(f: File) {
         if (f.isDirectory) f.listFiles()?.forEach { deleteRecursive(it) }

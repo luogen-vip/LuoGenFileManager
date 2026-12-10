@@ -911,7 +911,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 runOp("正在复制") { p ->
                     withContext(Dispatchers.IO) {
                         val ok = FileOps.copy(list, File(dest)) { d, t, n -> p(if (t > 0) d.toFloat() / t else 0f, n) }
-                        "已复制 $ok 个到 $dest"
+                        "已复制 $ok 个到 $dest" + (FileOps.lastOpError?.let { "（$it）" } ?: "")
                     }
                 }
             }
@@ -930,7 +930,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 runOp("正在移动") { p ->
                     withContext(Dispatchers.IO) {
                         val ok = FileOps.move(list, File(dest)) { d, t, n -> p(if (t > 0) d.toFloat() / t else 0f, n) }
-                        "已移动 $ok 个到 $dest"
+                        "已移动 $ok 个到 $dest" + (FileOps.lastOpError?.let { "（$it）" } ?: "")
                     }
                 }
             }

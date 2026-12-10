@@ -733,12 +733,13 @@ object Mesh3D {
                 for (c in 0 until 4) for (r in 0 until 4) arr[c * 4 + r] = ma.optDouble(c * 4 + r, 0.0).toFloat()
                 return arr
             }
-            val s = node.optJSONArray("scale")
-            if (s != null && s.length() == 3) {
+            // glTF 节点的局部矩阵是 T·R·S：平移 → 旋转 → 缩放，顺序反了带旋转的模型会整体错位
+            val tr = node.optJSONArray("translation")
+            if (tr != null && tr.length() == 3) {
                 val t = FloatArray(16); Matrix.setIdentityM(t, 0)
-                t[0] = s.optDouble(0, 1.0).toFloat()
-                t[5] = s.optDouble(1, 1.0).toFloat()
-                t[10] = s.optDouble(2, 1.0).toFloat()
+                t[12] = tr.optDouble(0, 0.0).toFloat()
+                t[13] = tr.optDouble(1, 0.0).toFloat()
+                t[14] = tr.optDouble(2, 0.0).toFloat()
                 val o = FloatArray(16); Matrix.multiplyMM(o, 0, arr, 0, t, 0)
                 System.arraycopy(o, 0, arr, 0, 16)
             }
@@ -761,12 +762,12 @@ object Mesh3D {
                 val o = FloatArray(16); Matrix.multiplyMM(o, 0, arr, 0, rot, 0)
                 System.arraycopy(o, 0, arr, 0, 16)
             }
-            val tr = node.optJSONArray("translation")
-            if (tr != null && tr.length() == 3) {
+            val s = node.optJSONArray("scale")
+            if (s != null && s.length() == 3) {
                 val t = FloatArray(16); Matrix.setIdentityM(t, 0)
-                t[12] = tr.optDouble(0, 0.0).toFloat()
-                t[13] = tr.optDouble(1, 0.0).toFloat()
-                t[14] = tr.optDouble(2, 0.0).toFloat()
+                t[0] = s.optDouble(0, 1.0).toFloat()
+                t[5] = s.optDouble(1, 1.0).toFloat()
+                t[10] = s.optDouble(2, 1.0).toFloat()
                 val o = FloatArray(16); Matrix.multiplyMM(o, 0, arr, 0, t, 0)
                 System.arraycopy(o, 0, arr, 0, 16)
             }

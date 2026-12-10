@@ -66,6 +66,9 @@ fun TextViewerScreen(nav: NavStack, path: String) {
     var askExit by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
     var openInfo by remember { mutableStateOf(false) }
+    // 原文件编码 + BOM：保存时按原样写回，GBK / UTF-16 不会被转成 UTF-8 变乱码
+    var enc by remember(path) { mutableStateOf(Charsets.UTF_8) }
+    var bom by remember(path) { mutableStateOf(ByteArray(0)) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     // 点铅笔进编辑后直接把焦点给输入框，键盘自己弹出来，不用再点一下
     val editFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -82,7 +85,7 @@ fun TextViewerScreen(nav: NavStack, path: String) {
             // 大文本只读：几百万字的字符串塞进可编辑控件会把主线程卡死（就是“无响应”那种）
             val limit = 2L * 1024 * 1024
             val cut = file.length() > limit
-            val content = try {
+            val bytes = try {
                 if (cut) {
                     java.io.FileInputStream(file).use { ins ->
                         val buf = ByteArray(limit.toInt())
@@ -92,13 +95,15 @@ fun TextViewerScreen(nav: NavStack, path: String) {
                             if (r <= 0) break
                             n += r
                         }
-                        com.luogen.filehub.data.TextSniff.decode(buf.copyOf(n))
+                        buf.copyOf(n)
                     }
-                } else if (ok) com.luogen.filehub.data.TextSniff.decode(file.readBytes())
-                else file.readBytes().toString(Charsets.UTF_8)
+                } else file.readBytes()
             } catch (_: Throwable) {
-                try { file.readBytes().toString(Charsets.ISO_8859_1) } catch (_: Throwable) { "" }
+                null
             }
+            val sn = if (bytes != null) com.luogen.filehub.data.TextSniff.sniff(bytes)
+            else com.luogen.filehub.data.TextSniff.Sniffed(Charsets.UTF_8, ByteArray(0))
+            val content = if (bytes != null) com.luogen.filehub.data.TextSniff.decode(bytes) else ""
             // 超过 128 KB 就不给编辑了：几十万字的输入框一样会卡主线程，只读预览更稳
             val big = file.length() > 128L * 1024
             withContext(Dispatchers.Main) {
@@ -108,8 +113,23 @@ fun TextViewerScreen(nav: NavStack, path: String) {
                 bigFile = big
                 text = content
                 original = content
+                enc = sn.charset
+                bom = sn.bom
                 loading = false
             }
+        }
+    }
+
+    /** 按原编码写回；原编码存不下新字符时才退回 UTF-8，并把原因说出来 */
+    fun saveNow(): String {
+        val encoded = text.toByteArray(enc)
+        val same = try { String(encoded, enc) == text } catch (_: Throwable) { false }
+        return if (same) {
+            file.writeBytes(bom + encoded)
+            "已保存（${enc.name()}，${text.length} 字符）"
+        } else {
+            file.writeText(text)
+            "原编码 ${enc.name()} 存不下新内容，已按 UTF-8 保存"
         }
     }
 
@@ -156,14 +176,14 @@ fun TextViewerScreen(nav: NavStack, path: String) {
                         if (editing) {
                             IconButton(onClick = {
                                 try {
-                                    file.writeText(text)
+                                    val msg = saveNow()
                                     // 回读校验，确保真的写进磁盘
                                     val back = try { file.readText() } catch (_: Throwable) { "" }
-                                    if (back != text) throw IllegalStateException("写入后校验不一致（可能没有写入权限）")
+                                    if (enc == Charsets.UTF_8 && back != text) throw IllegalStateException("写入后校验不一致（可能没有写入权限）")
                                     original = text
                                     editing = false
                                     AppState.patchFile(path)
-                                    toast = "已保存（${text.length} 字符）"
+                                    toast = msg
                                 } catch (t: Throwable) {
                                     toast = "保存失败：${t.message ?: t.javaClass.simpleName}"
                                 }
@@ -283,12 +303,10 @@ fun TextViewerScreen(nav: NavStack, path: String) {
             confirmButton = {
                 TextButton(onClick = {
                     try {
-                        file.writeText(text)
-                        val back = try { file.readText() } catch (_: Throwable) { "" }
-                        if (back != text) throw IllegalStateException("写入校验不一致")
+                        val msg = saveNow()
                         original = text
                         AppState.patchFile(path)
-                        toast = "已保存"
+                        toast = msg
                     } catch (t: Throwable) {
                         toast = "保存失败：${t.message ?: t.javaClass.simpleName}"
                     }

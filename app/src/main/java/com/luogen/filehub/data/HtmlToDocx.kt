@@ -25,10 +25,25 @@ internal object HtmlToDocx {
  xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
  xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><w:body>$body
 <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:body></w:document>"""
+        // 插了图片就必须在 [Content_Types].xml 里声明对应扩展名，否则 Word 会判“文件损坏”
+        val imgExts = images.map { it.first.substringAfterLast('.', "png").lowercase() }.distinct()
+        val imgDefaults = imgExts.joinToString("") { e ->
+            val mime = when (e) {
+                "jpg", "jpeg" -> "image/jpeg"
+                "gif" -> "image/gif"
+                "webp" -> "image/webp"
+                "bmp" -> "image/bmp"
+                "svg" -> "image/svg+xml"
+                "tif", "tiff" -> "image/tiff"
+                else -> "image/png"
+            }
+            "<Default Extension=\"$e\" ContentType=\"$mime\"/>\n"
+        }
         val ct = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="xml" ContentType="application/xml"/>
+$imgDefaults
 <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
 </Types>"""
         val rels = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -57,6 +72,27 @@ internal object HtmlToDocx {
                             continue
                         }
                         if (n.startsWith("word/media/") && images.isNotEmpty()) continue
+                        if (n == "[Content_Types].xml" && images.isNotEmpty()) {
+                            // 老模板里可能没声明 webp/gif 这些扩展名，补上再写回去
+                            var t = zin.getInputStream(e).use { it.readBytes().toString(Charsets.UTF_8) }
+                            val low = t.lowercase()
+                            imgExts.forEach { ext ->
+                                if (!low.contains("extension=\"$ext\"")) {
+                                    val mime = when (ext) {
+                                        "jpg", "jpeg" -> "image/jpeg"
+                                        "gif" -> "image/gif"
+                                        "webp" -> "image/webp"
+                                        "bmp" -> "image/bmp"
+                                        "svg" -> "image/svg+xml"
+                                        "tif", "tiff" -> "image/tiff"
+                                        else -> "image/png"
+                                    }
+                                    t = t.replace("</Types>", "<Default Extension=\"$ext\" ContentType=\"$mime\"/></Types>")
+                                }
+                            }
+                            put(n, t.toByteArray(Charsets.UTF_8))
+                            continue
+                        }
                         put(n, zin.getInputStream(e).use { it.readBytes() })
                     }
                 }

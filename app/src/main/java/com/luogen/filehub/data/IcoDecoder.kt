@@ -114,7 +114,39 @@ object IcoDecoder {
             }
             return Bitmap.createBitmap(px, width, height, Bitmap.Config.ARGB_8888)
         }
-        if ((bpp == 24 || bpp == 8) && bytes.size >= pixelStart + need24) {
+        if (bpp == 8) {
+            // 256 色调色板（BGRA 各 1 字节）紧跟在 BITMAPINFOHEADER 后面
+            val palStart = headerSize
+            val rowBytes = ((width + 3) / 4) * 4
+            val pixStart = palStart + 1024
+            if (bytes.size < pixStart + rowBytes * height) return null
+            val px = IntArray(width * height)
+            for (y in 0 until height) {
+                val srcRow = height - 1 - y
+                for (x in 0 until width) {
+                    val idx = bytes[pixStart + srcRow * rowBytes + x].toInt() and 0xFF
+                    val o = palStart + idx * 4
+                    val b = bytes[o].toInt() and 0xFF
+                    val g = bytes[o + 1].toInt() and 0xFF
+                    val r = bytes[o + 2].toInt() and 0xFF
+                    px[y * width + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            // AND 掩码：1 = 透明
+            val maskStart = pixStart + rowBytes * height
+            val maskRow = ((width + 31) / 32) * 4
+            if (bytes.size >= maskStart + maskRow * height) {
+                for (y in 0 until height) {
+                    val srcRow = height - 1 - y
+                    for (x in 0 until width) {
+                        val bit = (bytes[maskStart + srcRow * maskRow + x / 8].toInt() shr (7 - (x % 8))) and 1
+                        if (bit == 1) px[y * width + x] = px[y * width + x] and 0x00FFFFFF
+                    }
+                }
+            }
+            return Bitmap.createBitmap(px, width, height, Bitmap.Config.ARGB_8888)
+        }
+        if (bpp == 24 && bytes.size >= pixelStart + need24) {
             val px = IntArray(width * height)
             var p = pixelStart
             for (y in height - 1 downTo 0) {
@@ -151,12 +183,13 @@ object IcoDecoder {
             RandomAccessFile(f, "r").use { raf ->
                 val magic = ByteArray(4).also { raf.readFully(it) }
                 if (String(magic, Charsets.ISO_8859_1) != "icns") return null
-                readInt(raf) // 总长度
+                readIntBE(raf) // 总长度（ICNS 全是大端）
                 var best: Bitmap? = null
                 while (raf.filePointer + 8 <= raf.length()) {
                     val type = ByteArray(4).also { raf.readFully(it) }
-                    val len = readInt(raf)
-                    if (len < 8) break
+                    val len = readIntBE(raf)
+                    // 长度字段坏了就别继续按它分配内存
+                    if (len < 8 || len.toLong() > raf.length() - raf.filePointer) break
                     val payloadLen = len - 8
                     if (payloadLen <= 0) break
                     val data = ByteArray(payloadLen)
@@ -177,6 +210,14 @@ object IcoDecoder {
         val b1 = raf.readUnsignedByte()
         val b2 = raf.readUnsignedByte()
         return (b2 shl 8) or b1
+    }
+
+    private fun readIntBE(raf: RandomAccessFile): Int {
+        val b1 = raf.readUnsignedByte()
+        val b2 = raf.readUnsignedByte()
+        val b3 = raf.readUnsignedByte()
+        val b4 = raf.readUnsignedByte()
+        return (b1 shl 24) or (b2 shl 16) or (b3 shl 8) or b4
     }
 
     private fun readInt(raf: RandomAccessFile): Int {

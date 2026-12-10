@@ -36,8 +36,9 @@ object ImageDecodeExtra {
                 head.size >= 2 && (head[0].toInt() and 0xFF) == 0x50 && (head[1].toInt() and 0xFF) in 0x31..0x36 -> decodePnm(f)
                 head.size >= 4 && head[0] == 'D'.code.toByte() && head[1] == 'D'.code.toByte() &&
                     head[2] == 'S'.code.toByte() && head[3] == ' '.code.toByte() -> decodeDds(f)
+                head.size >= 128 && (head[0].toInt() and 0xFF) == 0x0A && (head[1].toInt() and 0xFF) in 0..5 &&
+                    (head[2].toInt() and 0xFF) == 1 && (head[3].toInt() and 0xFF) in 1..8 -> decodePcx(f)
                 head.size >= 4 && (head[0].toInt() and 0xFF) == 0x0A && (head[1].toInt() and 0xFF) in 0..3 -> decodeWbmp(f)
-                head.size >= 128 && (head[0].toInt() and 0xFF) == 0x0A && (head[3].toInt() and 0xFF) == 1 -> decodePcx(f)
                 head.size >= 18 && (head[2].toInt() and 0xFF) in intArrayOf(1, 2, 3, 9, 10, 11) &&
                     (head[1].toInt() and 0xFF) == 0 -> decodeTga(f)
                 looksLikeXbm(f) -> decodeXbm(f)
@@ -326,7 +327,7 @@ object ImageDecodeExtra {
         val xmax = leShort(data, 8); val ymax = leShort(data, 10)
         val planes = data[65].toInt() and 0xFF
         var bytesPerLine = leShort(data, 66)
-        if (bitsPerPixel != 8 || (planes != 1 && planes != 3)) return null
+        if ((bitsPerPixel != 8 && bitsPerPixel != 1) || (planes != 1 && planes != 3)) return null
         val w = xmax - xmin + 1
         val h = ymax - ymin + 1
         if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null
@@ -351,6 +352,18 @@ object ImageDecodeExtra {
             }
         }
         val px = IntArray(w * h)
+        // 1bpp（单色/16 色）PCX：每字节 8 个像素，颜色取头部 16 色调色板
+        if (bitsPerPixel == 1 && planes == 1) {
+            val pal = ByteArray(48)
+            if (data.size >= 64) System.arraycopy(data, 16, pal, 0, 48)
+            for (y in 0 until h) for (x in 0 until w) {
+                val byte = raw[y * bytesPerLine + x / 8].toInt() and 0xFF
+                val bit = (byte shr (7 - (x % 8))) and 1
+                px[y * w + x] = (255 shl 24) or ((pal[bit * 3].toInt() and 0xFF) shl 16) or
+                    ((pal[bit * 3 + 1].toInt() and 0xFF) shl 8) or (pal[bit * 3 + 2].toInt() and 0xFF)
+            }
+            return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+        }
         if (planes == 3) {
             val off = IntArray(3)
             for (i in 0 until 3) {
@@ -559,7 +572,8 @@ object ImageDecodeExtra {
                     val bits = leInt(data, bitsOff)
                     color = colors[(bits shr (2 * i)) and 3]
                 } else {
-                    val bits = leInt(data, bitsOff + 8)
+                    // DXT3/DXT5 都是：8 字节颜色块(c0,c1,4 字节索引) + 8 字节 alpha，索引在 p+4 而不是 p+12
+                    val bits = leInt(data, bitsOff)
                     color = colors[(bits shr (2 * i)) and 3]
                     if (fourcc == "DXT5") {
                         color = (alphaDxt5(data, alphaOff, i) shl 24) or (color and 0x00FFFFFF)

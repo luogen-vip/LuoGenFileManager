@@ -22,7 +22,7 @@ object TypeDetectExtra {
     )
 
     val AUDIO_EXT = setOf(
-        "alac", "dtshd", "dtsma", "truehd", "vqf", "aa", "aax", "m4p", "sln", "s16", "sou",
+        "alac", "dtshd", "dtsma", "truehd", "vqf", "aa", "aax", "m4p", "s16", "sou",
         "sbx", "smp", "sph", "sw", "ulw", "gsrt", "iklax", "ivs", "mmf", "mseq", "msv",
         "pcm", "rf64", "w64", "wvc", "8svx", "cda", "mogg", "mpga", "oga", "ra", "rm",
         "sd2", "snd", "ssnd", "voc", "vox", "wavpack", "wvpk", "dff", "dsf", "opus2",
@@ -136,8 +136,8 @@ object TypeDetectExtra {
 
         // 数据库
         if (ascii(b, 0, 15) == "SQLite format 3") return "sqlite"
-        // Office 97-2003（doc/xls/ppt 都是 OLE2）
-        if (m(0) == 0xD0 && m(1) == 0xCF && m(2) == 0x11 && m(3) == 0xE0) return "doc"
+        // Office 97-2003（doc/xls/ppt/msi 都是 OLE2）：交给后面的深识别再分具体类型
+        if (m(0) == 0xD0 && m(1) == 0xCF && m(2) == 0x11 && m(3) == 0xE0) return "ole2"
         // 字体
         if (ascii(b, 0, 4) == "OTTO") return "otf"
         if (ascii(b, 0, 4) == "wOFF") return "woff"

@@ -83,10 +83,10 @@ object Junrar {
             while (fh != null) {
                 val name = nameOf(fh)
                 val clean = name.replace('\\', '/').trimStart('/')
-                val target = File(destDir, clean)
-                if (fh.isDirectory) {
+                val target = SafePath.resolve(destDir, clean)
+                if (target != null && fh.isDirectory) {
                     target.mkdirs()
-                } else {
+                } else if (target != null) {
                     target.parentFile?.mkdirs()
                     try {
                         FileOutputStream(target).use { fos -> archive.extractFile(fh, fos) }

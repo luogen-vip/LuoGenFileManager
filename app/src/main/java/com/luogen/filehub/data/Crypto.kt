@@ -25,9 +25,16 @@ object Crypto {
         return b
     }
 
-    fun deriveKey(payload: String, salt: ByteArray, iterations: Int = ITER): SecretKey {
-        val algo = if (android.os.Build.VERSION.SDK_INT >= 26) "PBKDF2WithHmacSHA256" else "PBKDF2WithHmacSHA1"
-        val factory = SecretKeyFactory.getInstance(algo)
+    /** API 26 起系统才有 PBKDF2-SHA256；24/25 只能用 SHA1（旧版会直接抛异常） */
+    fun defaultKdf(): String =
+        if (android.os.Build.VERSION.SDK_INT >= 26) "PBKDF2WithHmacSHA256" else "PBKDF2WithHmacSHA1"
+
+    fun otherKdf(algo: String): String =
+        if (algo == "PBKDF2WithHmacSHA256") "PBKDF2WithHmacSHA1" else "PBKDF2WithHmacSHA256"
+
+    fun deriveKey(payload: String, salt: ByteArray, iterations: Int = ITER, algo: String? = null): SecretKey {
+        val a = algo ?: defaultKdf()
+        val factory = SecretKeyFactory.getInstance(a)
         val spec = PBEKeySpec(payload.toCharArray(), salt, iterations, 256)
         val bytes = factory.generateSecret(spec).encoded
         return SecretKeySpec(bytes, "AES")

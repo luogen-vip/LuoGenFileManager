@@ -87,6 +87,8 @@ import java.util.Random
 fun ChunkEditorScreen(nav: NavStack, path: String) {
     val ctx = LocalContext.current
     val file = remember(path) { File(path) }
+    // 原文件编码 + BOM 只在打开时嗅一次；保存按原编码写回，避免 GBK/UTF-16 变乱码
+    val sn = remember(path) { com.luogen.filehub.data.TextSniff.sniffFile(File(path)) }
     val scope = rememberCoroutineScope()
 
     // 必须是 SnapshotStateList：普通 ArrayList 改了界面不一定会重组，
@@ -128,7 +130,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
         structure++
         val pair = withContext(Dispatchers.IO) {
             try {
-                Pair(readBlocks(file, blockChars, maxBytes), null as String?)
+                Pair(readBlocks(file, blockChars, maxBytes, sn.charset), null as String?)
             } catch (t: Throwable) {
                 Pair(null as ReadOut?, t.message ?: t.javaClass.simpleName)
             }
@@ -165,8 +167,11 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                 try {
                     val dir = file.absoluteFile.parentFile ?: throw IllegalStateException("找不到上级目录")
                     tmp = File(dir, "." + file.name + ".lgsave" + Random().nextInt(9999))
-                    BufferedWriter(OutputStreamWriter(tmp.outputStream(), Charsets.UTF_8), 256 * 1024).use { w ->
-                        for (i in blocks.indices) w.write(blocks[i])
+                    tmp.outputStream().use { os ->
+                        if (sn.bom.isNotEmpty()) os.write(sn.bom)
+                        BufferedWriter(OutputStreamWriter(os, sn.charset), 256 * 1024).use { w ->
+                            for (i in blocks.indices) w.write(blocks[i])
+                        }
                     }
                     val t = tmp
                     if (!t.renameTo(file)) {
@@ -484,12 +489,12 @@ private class ReadOut(val blocks: List<String>, val binary: Boolean, val truncat
 
 /** 只读一次：按 
  切块，单块最多 blockChars 个字符；超过 maxBytes 只读前面部分 */
-private fun readBlocks(f: File, blockChars: Int, maxBytes: Long): ReadOut {
+private fun readBlocks(f: File, blockChars: Int, maxBytes: Long, cs: java.nio.charset.Charset): ReadOut {
     val out = ArrayList<String>()
     val isBinary = !sampleLooksText(f)
     val limit = f.length().coerceAtMost(maxBytes)
     val isTruncated = f.length() > maxBytes
-    BufferedReader(InputStreamReader(FileInputStream(f), Charsets.UTF_8), 64 * 1024).use { r ->
+    BufferedReader(InputStreamReader(FileInputStream(f), cs), 64 * 1024).use { r ->
         val sb = StringBuilder(8192)
         val buf = CharArray(16384)
         var readTotal = 0L

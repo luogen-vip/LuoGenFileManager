@@ -227,15 +227,43 @@ object AudioView {
         if (ascii(b, 0, 4) != ".snd") return null
         val offset = be32(b, 4)
         val size = be32(b, 8)
-        val enc = be32(b, 12)
+        val enc = be32(b, 12)   // 1=μ-law 2=8bit 线性 3=16bit 4=24bit 5=32bit
         val rate = be32(b, 16)
         val ch = be32(b, 20)
-        val bits = when (enc) { 1 -> 8; 2 -> 16; 3 -> 24; 4 -> 32; else -> 16 }
         val start = offset.coerceIn(0, b.size)
         val end = if (size > 0) minOf(b.size, start + size) else b.size
-        val data = b.copyOfRange(start, end)
+        val rawData = b.copyOfRange(start, end)
+        var bits = 16
+        var data = rawData
+        var unsigned8 = false
+        when (enc) {
+            1 -> { bits = 16; data = ulawToPcm16(rawData) }
+            2 -> { bits = 8; unsigned8 = false }
+            3 -> bits = 16
+            4 -> bits = 24
+            5 -> bits = 32
+            else -> bits = 16
+        }
         val frames = data.size / ((bits / 8) * ch.coerceAtLeast(1))
-        return PcmInfo(ch.coerceIn(1, 8), frames, bits, rate.coerceIn(1, 384000), data, true, bits == 8, 0)
+        return PcmInfo(ch.coerceIn(1, 8), frames, bits, rate.coerceIn(1, 384000), data, true, unsigned8, 0)
+    }
+
+    /** G.711 μ-law → 16bit 有符号 PCM（大端，和 .au 其它整数一致） */
+    private fun ulawToPcm16(src: ByteArray): ByteArray {
+        val out = ByteArray(src.size * 2)
+        for (i in src.indices) {
+            val u = src[i].toInt() and 0xFF
+            val sign = u and 0x80
+            val exp = (u shr 4) and 0x07
+            val mant = u and 0x0F
+            var s = ((mant shl 3) + 0x84) shl exp
+            s -= 0x84
+            if (sign != 0) s = -s
+            val v = s.coerceIn(-32768, 32767)
+            out[i * 2] = ((v shr 8) and 0xFF).toByte()
+            out[i * 2 + 1] = (v and 0xFF).toByte()
+        }
+        return out
     }
 
     private fun readWav(f: File): PcmInfo? {

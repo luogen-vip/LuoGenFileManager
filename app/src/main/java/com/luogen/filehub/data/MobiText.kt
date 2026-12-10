@@ -134,17 +134,27 @@ object MobiText {
 
     /** PalmDOC (LZ77) 解压 */
     private fun palmDoc(src: ByteArray): ByteArray {
-        val out = java.io.ByteArrayOutputStream(src.size * 3)
+        // 自己维护缓冲区；旧写法每遇到一次回溯就 toByteArray() 一次，整本解压是 O(n²)，主线程必卡死
+        var buf = ByteArray(maxOf(1024, src.size * 2))
+        var n = 0
+        fun ensure(k: Int) {
+            if (n + k > buf.size) {
+                var cap = buf.size
+                while (n + k > cap) cap *= 2
+                buf = buf.copyOf(cap)
+            }
+        }
         var i = 0
         while (i < src.size) {
             val c = src[i].toInt() and 0xFF
             i++
             when {
-                c == 0 -> out.write(0)
+                c == 0 -> { ensure(1); buf[n++] = 0 }
                 c in 1..8 -> {
-                    for (k in 0 until c) if (i < src.size) out.write(src[i++].toInt())
+                    ensure(c)
+                    for (k in 0 until c) if (i < src.size) buf[n++] = src[i++]
                 }
-                c in 0x09..0x7F -> out.write(c)
+                c in 0x09..0x7F -> { ensure(1); buf[n++] = c.toByte() }
                 c in 0x80..0xBF -> {
                     if (i >= src.size) break
                     val c2 = src[i].toInt() and 0xFF
@@ -152,21 +162,22 @@ object MobiText {
                     val pair = (c shl 8) or c2
                     val dist = (pair shr 3) and 0x07FF
                     val len = (pair and 0x07) + 3
-                    val buf = out.toByteArray()
-                    var from = buf.size - dist
+                    var from = n - dist
+                    ensure(len)
                     for (k in 0 until len) {
-                        if (from < 0 || from >= buf.size) break
-                        out.write(buf[from].toInt())
-                        from++
+                        // 逐字节拷贝，天然支持重叠区（from 与 n 距离可能小于 len）
+                        if (from < 0 || from >= n) break
+                        buf[n++] = buf[from++]
                     }
                 }
                 else -> {
-                    out.write(32)
-                    out.write(c xor 0x80)
+                    ensure(2)
+                    buf[n++] = 32
+                    buf[n++] = (c xor 0x80).toByte()
                 }
             }
         }
-        return out.toByteArray()
+        return buf.copyOf(n)
     }
 
     private fun be16(b: ByteArray, o: Int): Int =

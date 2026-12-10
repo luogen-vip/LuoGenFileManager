@@ -42,7 +42,7 @@ object EbookView {
 
                 // 先整包解压到缓存（图片靠相对路径引用，必须落地）
                 for (n in names) {
-                    val target = File(dir, n)
+                    val target = SafePath.resolve(dir, n) ?: continue
                     if (target.exists()) continue
                     target.parentFile?.mkdirs()
                     try {

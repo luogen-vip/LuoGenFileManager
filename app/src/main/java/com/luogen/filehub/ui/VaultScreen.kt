@@ -113,11 +113,11 @@ private fun VaultSetup(ctx: Context, onDone: (SecretKey) -> Unit) {
             Spacer(Modifier.height(14.dp))
             Text("已配置 ${created!!.size} 个解锁方式", color = GoodGreen, fontSize = 12.sp)
             Spacer(Modifier.height(8.dp))
-            Button(onClick = { created?.let { list ->
+            Button(onClick = {
+                // 上一步 onCreated 里已经把凭证存好了，这里只负责进保险箱，不能再存一遍
                 val vk = key ?: VaultManager.newRandomKey()
-                list.forEach { (t, l, p) -> VaultManager.addCred(t, l, p, vk) }
                 onDone(vk)
-            } }, shape = RoundedCornerShape(12.dp)) { Text("进入保险箱") }
+            }, shape = RoundedCornerShape(12.dp)) { Text("进入保险箱") }
         }
         error?.let {
             Spacer(Modifier.height(10.dp))
@@ -855,11 +855,12 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                 val t = changeType
                 changeType = null
                 if (t != null) {
-                    val cred = VaultManager.creds().firstOrNull { it.type == t }
+                    val creds = VaultManager.creds().filter { it.type == t }
                     val payload = triples.firstOrNull()?.third ?: ""
-                    if (cred != null && payload.isNotEmpty() && VaultManager.changePayload(cred.id, payload, key)) {
-                        toast = "密码已修改，立即生效"
-                    } else toast = "修改失败"
+                    // 同一类型可能存了多条，全部改掉，否则旧密码还能开
+                    val ok = payload.isNotEmpty() && creds.isNotEmpty() &&
+                        creds.all { VaultManager.changePayload(it.id, payload, key) }
+                    toast = if (ok) "密码已修改，立即生效" else "修改失败"
                 }
             }
         )
