@@ -14,6 +14,7 @@ import android.os.Message
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
@@ -512,7 +513,6 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var addrEditing by remember { mutableStateOf(false) }
     var addrErr by remember { mutableStateOf<String?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
-    var errRetriedFor by remember { mutableStateOf<String?>(null) }
 
     // ---------- 网站安全（真实证书验证，不是照网页自称）----------
     var secInfo by remember { mutableStateOf<SecResult?>(null) }
@@ -960,6 +960,14 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             onDismissRequest = {
                 cancelSslBlock(); toast = "已拦截不安全连接"
                 try { webRef?.stopLoading() } catch (_: Throwable) {}
+                try { webRef?.visibility = View.INVISIBLE } catch (_: Throwable) {}
+                webError = WebErrorInfo(
+                    b.url.ifBlank { webRef?.url ?: "" },
+                    "安全连接失败",
+                    "这个网站的证书有问题，已经取消连接。继续访问可能被窃听、篡改或被冒充。",
+                    "SSL_ERROR · ${b.why}",
+                    canViewContent = false
+                )
             },
             shape = RoundedCornerShape(20.dp),
             title = { Text("这个网站证书有问题", fontSize = 16.sp, color = DangerRed) },
@@ -986,6 +994,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     val hs = sslHandlers.toList()
                     sslHandlers.clear()
                     sslBlock = null
+                    try { webRef?.visibility = View.VISIBLE } catch (_: Throwable) {}
                     hs.forEach { h -> try { h.proceed() } catch (_: Throwable) {} }
                     toast = "你选择继续访问不安全网站，请勿输入密码或付款"
                 }) { Text("仍要继续（不推荐）") }
@@ -1459,6 +1468,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
                                     addrErr = null
                                     webError = null
+                                    // 上一页错误时把 WebView 藏了；新页面开始加载就恢复显示
+                                    try { v?.visibility = View.VISIBLE } catch (_: Throwable) {}
                                     // 本地页面才允许 file:// 跨目录读；远程网页一律关掉，否则恶意网页能读全盘
                                     try {
                                         val local = url?.startsWith("file:") == true || url?.startsWith("content:") == true
@@ -1489,6 +1500,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     val why = sslReasonText(error)
                                     val u = error?.url ?: v?.url
                                     markSslBad(u, why)
+                                    // 先藏 WebView，避免证书错误时系统默认错误页先闪出来
+                                    try { v?.visibility = View.INVISIBLE } catch (_: Throwable) {}
                                     if (handler != null && handler !in sslHandlers) sslHandlers.add(handler)
                                     if (sslBlock == null) {
                                         sslBlock = SslBlock(u ?: "", why)
@@ -1518,18 +1531,10 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                             addrErr = "这个地址没打开：" + (desc ?: "网络不通")
                                         } else {
                                             addrErr = null
-                                            // 很多站第一次请求会被抖动/重定向打断，自动再拉一次；
-                                            // 只有第一次、且属于网络抖动类错误才重试，格式错误重试也没用。
-                                            if (shouldAutoRetryNetwork(code, u) && errRetriedFor != u) {
-                                                errRetriedFor = u
-                                                try {
-                                                    v?.postDelayed({
-                                                        try { v.loadUrl(u) } catch (_: Throwable) {}
-                                                    }, 800)
-                                                } catch (_: Throwable) {}
-                                            } else {
-                                                webError = networkWebError(u, code, desc)
-                                            }
+                                            // 先把 WebView 藏起来，再放我们的错误卡片：
+                                            // 不让系统默认的白色错误页先闪一下。
+                                            try { v?.visibility = View.INVISIBLE } catch (_: Throwable) {}
+                                            webError = networkWebError(u, code, desc)
                                         }
                                     }
                                 }
@@ -1544,6 +1549,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     val u = request.url?.toString() ?: return
                                     val code = errorResponse?.statusCode ?: return
                                     if (code < 400) return
+                                    // 先藏 WebView，避免服务器错误页/系统错误页先闪出来
+                                    try { v?.visibility = View.INVISIBLE } catch (_: Throwable) {}
                                     webError = httpWebError(u, code, errorResponse?.reasonPhrase)
                                 }
 
@@ -1898,7 +1905,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 Button(
                                     onClick = {
                                         webError = null
-                                        try { webRef?.loadUrl(e.url) } catch (_: Throwable) {}
+                                        try {
+                                            webRef?.loadUrl(e.url)
+                                        } catch (_: Throwable) {
+                                            try { webRef?.visibility = View.INVISIBLE } catch (_: Throwable) {}
+                                            webError = e
+                                        }
                                     },
                                     enabled = e.url.isNotBlank(),
                                     colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
@@ -1908,7 +1920,10 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 if (e.canViewContent) {
                                     Spacer(Modifier.height(8.dp))
                                     OutlinedButton(
-                                        onClick = { webError = null },
+                                        onClick = {
+                                            webError = null
+                                            try { webRef?.visibility = View.VISIBLE } catch (_: Throwable) {}
+                                        },
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth().height(44.dp)
                                     ) { Text("仍要查看网页内容", fontSize = 13.sp) }
@@ -1926,7 +1941,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                         } catch (_: Throwable) { toast = "复制失败" }
                                     }) { Text("复制地址", fontSize = 12.sp, color = TextDim) }
                                     TextButton(onClick = {
-                                        webError = null
+                                        // 不关闭错误面板：只把顶部地址栏切到编辑态。
+                                        // 用户改完按“前往”，新页面开始时才清掉错误面板。
                                         addrEditing = true
                                     }) { Text("修改地址", fontSize = 12.sp, color = TextDim) }
                                     TextButton(onClick = { nav.pop() }) {
@@ -2225,15 +2241,6 @@ private fun networkWebError(url: String, code: Int, description: String?): WebEr
         technical = "$tech（错误码 $code）",
         canViewContent = false
     )
-}
-
-private fun shouldAutoRetryNetwork(code: Int, url: String): Boolean {
-    if (badIpReason(url) != null) return false
-    return code == WebViewClient.ERROR_HOST_LOOKUP ||
-        code == WebViewClient.ERROR_CONNECT ||
-        code == WebViewClient.ERROR_TIMEOUT ||
-        code == WebViewClient.ERROR_IO ||
-        code == WebViewClient.ERROR_UNKNOWN
 }
 
 private fun httpWebError(url: String, code: Int, phrase: String?): WebErrorInfo {
