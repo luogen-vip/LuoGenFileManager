@@ -187,6 +187,8 @@ object TypeDetect {
     fun catOf(fileName: String, mime: String = "", isDir: Boolean = false): Cat {
         if (isDir) return Cat.FILE
         val e = extOf(fileName)
+        // 精准文件名：go.mod 的扩展名是 mod、Cargo.lock 是 lock，只按后缀会误进音频/未知
+        if (fileName.trim().lowercase() in CODE_FILE_NAMES) return Cat.DOC
         // 没有后缀但一看名字就知道：Makefile / CMakeLists.txt / Dockerfile / debian/control …
         if (e.isEmpty() && CodeLangMore.isSourceName(fileName)) return Cat.DOC
         return when {
@@ -197,13 +199,18 @@ object TypeDetect {
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
             e == "apk" || e == "xapk" || e == "apks" || mime == "application/vnd.android.package-archive" -> Cat.APP
             e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || e in TypeDetectUltra.IMAGE_EXT || e in TypeDetectUltra3.U3_IMAGE || e in TypeDetectUltra4.U4_IMAGE || mime.startsWith("image/") -> Cat.IMAGE
-            // .ts 既是 MPEG-TS 视频也是 TypeScript；只有明确视频 MIME 才当视频
+            // 播放列表 / 字幕清单 / SYLK 表格本质上都是文本，别丢给播放器或压缩包
+            e in setOf("m3u", "m3u8", "pls", "wpl", "asx", "xspf", "slk", "mpd", "smi", "srt", "ass", "ssa", "vtt") -> Cat.DOC
+            // .ts 既是 MPEG-TS 视频也是 TypeScript；明确视频 MIME 或包头像传输流才当视频
             // CUE 是纯文本索引（FILE/TRACK/INDEX），不是音频；进文本预览才看得懂它指向哪个 bin/img
             e == "cue" -> Cat.DOC
             // CloneCD 的 .ccd 也是文本描述
             e == "ccd" -> Cat.DOC
             // .sub 有两种：MicroDVD 文字字幕（纯文本）与 VobSub 图形字幕（二进制子通道）——都不能当压缩包
             e == "sub" -> Cat.DOC
+            // 电子书 / 漫画包：真实 MIME 常常是 application/epub+zip，不能被 zip 判据抢走
+            e in setOf("epub", "epub3", "cbz", "kepub", "mobi", "azw", "azw3", "fb2", "djvu", "ibooks") ||
+                mime.contains("epub") || mime.contains("comicbook") -> Cat.DOC
             // OLE2 复合文档（doc/xls/ppt/msi 同一外壳）统一按文档
             e == "ole2" -> Cat.DOC
             // OpenDocument 家族是 zip 外壳，但用户眼里是文档，不能当压缩包
@@ -229,6 +236,8 @@ object TypeDetect {
             if (Lgx.isLgx(f)) return Lgx.catOfFile(f)
         }
         val byName = catOf(f.name, mime)
+        // .ts 名称上算代码，但内容真是 MPEG-TS 传输流就按视频
+        if (f.name.substringAfterLast('.', "").lowercase() == "ts" && looksMpegTs(f)) return Cat.VIDEO
         // Ogg 家族（ogg/oga/ogv/ogx/ogm/opus/spx）：同一个容器既能装音频也能装视频，
         // 后缀常被改错，按包头里的编码标记判断（Theora=视频，Vorbis/Opus=音频）
         val extName = f.name.substringAfterLast('.', "").lowercase()
@@ -297,13 +306,13 @@ object TypeDetect {
         if ((m(0) == 0x49 && m(1) == 0x49 && m(2) == 0x2A) || (m(0) == 0x4D && m(1) == 0x4D && m(3) == 0x2A)) return "tiff"
         // RIFF 家族
         if (m(0) == 0x52 && m(1) == 0x49 && m(2) == 0x46 && m(3) == 0x46) {
-            val tag = ascii(b, 8, 12)
-            return when (tag) {
-                "WEBP" -> "webp"
-                "WAVE" -> "wav"
-                "AVI " -> "avi"
-                "ACON" -> "ani"
-                else -> null
+            // 认得出的 RIFF 子类型直接返回；认不出（CDXA 的 .dat、QLCM 的 .qcp 等）
+            // 不能 return null，否则后面的魔数全被短路
+            when (ascii(b, 8, 12)) {
+                "WEBP" -> return "webp"
+                "WAVE" -> return "wav"
+                "AVI " -> return "avi"
+                "ACON" -> return "ani"
             }
         }
         // ISO BMFF: [size][ftyp]
@@ -326,7 +335,17 @@ object TypeDetect {
         if (ascii(b, 0, 4) == "%PDF") return "pdf"
         if (ascii(b, 0, 4) == "Rar!") return "rar"
         if (m(0) == 0x37 && m(1) == 0x7A && m(2) == 0xBC && m(3) == 0xAF) return "7z"
-        if (b.size > 262 && ascii(b, 257, 5) == "ustar") return "tar"
+        // ustar 魔数在偏移 257，head() 只读了 16 字节，必须另读
+        try {
+            RandomAccessFile(f, "r").use { raf ->
+                if (raf.length() > 262) {
+                    raf.seek(257)
+                    val tb = ByteArray(5)
+                    raf.readFully(tb)
+                    if (String(tb, Charsets.ISO_8859_1) == "ustar") return "tar"
+                }
+            }
+        } catch (_: Throwable) {}
         if (m(0) == 0x37 && m(1) == 0x7A && m(2) == 0xBC && m(3) == 0xAF) return "7z"
         if (m(0) == 0x50 && m(1) == 0x4B) {
             // zip 家族（可能是 docx/xlsx/apk）
@@ -1273,6 +1292,22 @@ object TypeDetect {
         (1..99).associate { "z%02d".format(it) to "ZIP 分卷（第 $it 卷）" }
 
     /** .ts 双含义：只有明确的 MPEG-TS 视频 MIME 才当视频，其余按 TypeScript 源码处理 */
+    /** 188 字节固定包长 + 每包开头 0x47：典型的 MPEG-TS 传输流 */
+    private fun looksMpegTs(f: File): Boolean = try {
+        if (!f.isFile || f.length() < 188L * 4) false else {
+            RandomAccessFile(f, "r").use { raf ->
+                val buf = ByteArray(188 * 3)
+                var got = 0
+                while (got < buf.size) {
+                    val r = raf.read(buf, got, buf.size - got)
+                    if (r <= 0) break
+                    got += r
+                }
+                got >= buf.size && buf[0].toInt() == 0x47 && buf[188].toInt() == 0x47 && buf[376].toInt() == 0x47
+            }
+        }
+    } catch (_: Throwable) { false }
+
     private fun isTsCode(mime: String): Boolean {
         val m = mime.lowercase()
         return !(m.contains("mp2t") || m.contains("mpegts") || m.contains("m2ts"))
@@ -1342,12 +1377,23 @@ object TypeDetect {
 
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
+        val lname = name.trim().lowercase()
+        // 精准文件名（go.mod / package.json / AndroidManifest.xml…）先查，否则这些键永远查不到
+        COMPOUND_LABEL[lname]?.let { return it }
+        COMPOUND_LABEL[name.trim()]?.let { return it }
         Lgx.label(e)?.let { return it }
         splitVolumeLabel(name)?.let { return it }
         // .bak/.backup/.orig 这类备份副本：剥掉壳按原文件判断，标签注明是备份
         DeepId.backupLabel(name)?.let { return it }
         if (e == "cue" && file != null) {
-            val txt = runCatching { file.readText(Charsets.ISO_8859_1).take(2048) }.getOrDefault("")
+            // 只读前 2KB：别为了一个标签把整部大文件读进内存（列表滚动会卡死）
+            val txt = try {
+                java.io.FileInputStream(file).use { ins ->
+                    val buf = ByteArray(2048)
+                    val n = ins.read(buf)
+                    String(buf, 0, maxOf(n, 0), Charsets.ISO_8859_1)
+                }
+            } catch (_: Throwable) { "" }
             val data = Regex("FILE\\s+\"([^\"]+)\"").find(txt)?.groupValues?.get(1)
             return if (!data.isNullOrBlank()) "光盘索引 · CUE（文本，指向 $data）" else "光盘索引 · CUE（文本）"
         }
@@ -1381,7 +1427,7 @@ object TypeDetect {
         com.luogen.filehub.data.Ambiguous.label(e, file)?.let { return it }
         COMPOUND_LABEL[e]?.let { return it }
         AMBIGUOUS_LABEL[e]?.let { return it }
-        if (e == "ts" && isTsCode(mime)) return "TypeScript 源码"
+        if (e == "ts") return if (!isTsCode(mime) || (file != null && looksMpegTs(file))) "MPEG-TS 视频" else "TypeScript 源码"
         EXT_LABEL[e]?.let { return it }
         SYSTEM_EXT[e]?.let { return it }
         TypeDetectUltra.label(e)?.let { return it }
@@ -1440,6 +1486,13 @@ object TypeDetect {
         }
         return if (e.isEmpty()) "无后缀 · 未知类型" else "文件 · ${e.uppercase()}"
     }
+
+    private val CODE_FILE_NAMES = setOf(
+        "go.mod", "go.sum", "go.work", "package.json", "package-lock.json", "cargo.toml", "cargo.lock",
+        "androidmanifest.xml", "pubspec.yaml", "pubspec.lock", "build.gradle", "build.gradle.kts",
+        "settings.gradle", "settings.gradle.kts", "gradle.properties", "dockerfile", "makefile",
+        "rakefile", "gemfile", "podfile", "pipfile", "pyproject.toml", "requirements.txt", "composer.json"
+    )
 
     private val ZIP_FAMILY = setOf(
         "zip", "apk", "xapk", "apks", "jar", "war", "docx", "xlsx", "pptx", "epub",

@@ -18,7 +18,7 @@ object TypeDetectExtra {
         "m2t", "tp", "trp", "pva", "nsv", "nut", "roq", "h261", "h263", "mjpeg", "mjpg",
         "m4s", "ismv", "wtv", "dvr-ms", "mk3d", "bik", "smk", "bk2", "usm", "vp6", "mve",
         "dxv", "rpl", "str", "pss", "vro", "tod", "hdmov", "gxf", "lxf", "mvi", "sdv",
-        "3gpp2", "mlv", "cine", "crm", "mxf", "mts", "m2ts", "avchd", "svi", "dvr", "hdf"
+        "3gpp2", "mlv", "cine", "crm", "mxf", "mts", "m2ts", "avchd", "svi", "dvr"
     )
 
     val AUDIO_EXT = setOf(

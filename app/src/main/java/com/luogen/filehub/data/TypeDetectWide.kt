@@ -15,14 +15,14 @@ object TypeDetectWide {
         "astc", "pvr", "pkm", "crn", "dds2", "exr", "hdr", "dpx", "cin", "tga", "psb", "xcf", "kra", "ora",
         "csp", "clip", "sai", "sai2", "pdn", "mypaint", "afphoto", "afdesign", "afpub",
         // 相机原始（继续补齐）
-        "3fr", "ari", "arw", "bay", "cr2", "cr3", "crw", "dcr", "dcs", "dng", "erf", "fff", "iiq",
+        "3fr", "arw", "bay", "cr2", "cr3", "crw", "dcr", "dcs", "dng", "erf", "fff", "iiq",
         "k25", "kdc", "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2", "rwl",
         "rwz", "sr2", "srf", "srw", "x3f"
     )
 
     val VIDEO_EXT = setOf(
         "3g2", "3gpp2", "amv", "asf", "avchd", "avs", "bik", "bk2", "cavs", "cine", "crm", "dnxhd",
-        "dv", "dvr", "dvr-ms", "dxv", "evo", "f4p", "f4v", "gxf", "h261", "h263", "hdf", "hdmov",
+        "dv", "dvr", "dvr-ms", "dxv", "evo", "f4p", "f4v", "gxf", "h261", "h263", "hdmov",
         "ismv", "ivf", "lxf", "m1v", "m2p", "m2t", "m2ts", "m2v", "m4s", "m4v", "mjpeg", "mjpg",
         "mk3d", "mkv3d", "mlv", "mpe", "mpeg", "mpg", "mpv", "mts", "mve", "mvi", "mxf", "nsv",
         "nut", "ogm", "ogv", "pss", "pva", "r3d", "braw", "rpl", "roq", "sdv", "smi2", "smk",
@@ -35,7 +35,7 @@ object TypeDetectWide {
         "awb", "caf", "cda", "dct", "dff", "ds2", "dsf", "dss", "dts", "dtshd", "dtsma", "eac3",
         "gsm", "gsrt", "iklax", "ivs", "m4b", "m4p", "m4r", "mka", "mmf", "mogg", "mod", "mp2",
         "mp3", "mp4a", "mpa", "mpc", "mpeg2audio", "msv", "ofr", "ofs", "oga", "ogg", "opus",
-        "pcm", "qcp", "ra", "rf64", "rm", "s16", "sam", "sbx", "sd2", "sln", "smp", "snd", "sou",
+        "pcm", "qcp", "ra", "rf64", "rm", "s16", "sam", "sbx", "sd2", "smp", "snd", "sou",
         "spx", "sph", "ssnd", "sw", "tak", "thd", "tta", "ulw", "vox", "vqf", "w64", "wavpack",
         "wma", "wv", "wvc", "wvpk", "xm", "it", "s3m", "kar", "smf", "mid", "midi", "mlp"
     )
