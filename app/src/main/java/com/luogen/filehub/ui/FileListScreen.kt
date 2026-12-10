@@ -50,6 +50,7 @@ import com.luogen.filehub.model.toDayTitle
 import com.luogen.filehub.model.toFullTime
 import com.luogen.filehub.model.toSizeText
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -346,11 +347,29 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             -1
         } else display.indexOfFirst { it.key == key }
     }
-    // 按“路径”认位置：路径是唯一且稳定的，媒体库 id 重扫后会变、名字会改，只有路径最实在
+    // 按“路径”认位置：路径是唯一且稳定的，媒体库 id 重扫后会变、名字会改，只有路径最实在。
+    // 注意：网格里“日期分组头”也占一个格子序号，所以必须走 flatIndex（含分组头偏移），
+    // 不能拿 display 的下标直接当 grid 下标 —— 以前视频分类就是这么“返回必回顶部”的。
+    fun flatIndexByPath(path: String): Int {
+        val g = grouped
+        if (g.isNotEmpty()) {
+            var i = 0
+            for (gg in g) {
+                i++
+                for (x in gg.list) {
+                    if (x.path == path) return i
+                    i++
+                }
+            }
+            return -1
+        }
+        return display.indexOfFirst { it.path == path }
+    }
     fun indexOfAnchor(a: AppState.ListAnchor?, grid: Boolean): Int {
         if (a == null || a.grid != grid) return -1
+        if (a.atTop) return 0
         if (a.path.isNotEmpty()) {
-            val byPath = display.indexOfFirst { it.path == a.path }
+            val byPath = flatIndexByPath(a.path)
             if (byPath >= 0) return byPath
         }
         return flatIndexFor(a.key)
@@ -458,29 +477,85 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             val idx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
             val off = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
             val cur = flatNow().getOrNull(idx) ?: return
-            AppState.keepAnchor(listKey, AppState.ListAnchor(cur.key, off, gridMode, idx, cur.path))
+            // 真的停在顶上（第一条、几乎没偏移）就记“顶部”，别记成“第一张旧照片”。
+            // 否则新拍一张照片插到前面，这一条就变成第二张，回来时又往下挪一格。
+            val atTop = idx == 0 && off < 24
+            AppState.keepAnchor(listKey, AppState.ListAnchor(cur.key, off, gridMode, idx, cur.path, atTop))
         } catch (_: Throwable) {}
     }
     // 进来后头两次数据变化都校准一下位置。
     // 为什么需要两次：媒体库索引常常慢半拍，第一次拿到的列表可能少了几条最新的文件，
     // 这时按旧序号停着，等完整列表回来就会“停在图片.zip 上、上面明明还有文件”。
     // 所以每次数据变化都核对“第一眼那条是不是锚点那条”，不是就挪回去。
-    var settle by remember(listKey) { mutableStateOf(0) }
     LaunchedEffect(listKey, display, gridMode) {
         if (display.isEmpty()) return@LaunchedEffect
-        if (settle >= 2) { restored = true; return@LaunchedEffect }
         val a = AppState.anchorOf(listKey)
-        if (a == null || a.grid != gridMode) { settle = 2; restored = true; return@LaunchedEffect }
-        val idx = indexOfAnchor(a, gridMode)
+        if (a == null || a.grid != gridMode) { restored = true; return@LaunchedEffect }
         val curIdx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
+        val curOff = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
         val curPath = flatNow().getOrNull(curIdx)?.path
+        if (!restored) {
+            // 第一次对齐：这时候停在 0 不代表“用户在顶部”，可能只是缓存还没回来。
+            // 必须按锚点摆回原位，绝不能把这个 0 当成顶部记下来，否则视频/图片返回还是回顶。
+            if (a.atTop) {
+                try {
+                    if (gridMode) gridState.scrollToItem(0, 0) else listState.scrollToItem(0, 0)
+                } catch (_: Throwable) {}
+            } else {
+                val idx0 = indexOfAnchor(a, gridMode)
+                if (idx0 >= 0 && curPath != a.path) {
+                    try {
+                        if (gridMode) gridState.scrollToItem(idx0, a.offset) else listState.scrollToItem(idx0, a.offset)
+                    } catch (_: Throwable) {}
+                }
+            }
+            restored = true
+            return@LaunchedEffect
+        }
+        if (curIdx == 0 && curOff < 24) {
+            // 人就停在最顶上：新照片/新视频插到最前面时，应该继续停在最顶、只多显示一条，
+            // 绝不能再滚回“原来那条”去（那样看起来就是自己往下滑了一格）
+            AppState.keepAnchor(listKey, AppState.ListAnchor(curPath ?: a.path, 0, gridMode, 0, curPath ?: a.path, true))
+            restored = true
+            return@LaunchedEffect
+        }
+        if (a.atTop) {
+            try {
+                if (gridMode) gridState.scrollToItem(0, 0) else listState.scrollToItem(0, 0)
+            } catch (_: Throwable) {}
+            restored = true
+            return@LaunchedEffect
+        }
+        if (a.atTop) {
+            // 锚点说“离开时在顶部”，但人已经不在了（后面滚动过、只是还没来得及记）：
+            // 以眼前的位置为准，别把正在看的位置强行拽回顶部
+            restored = true
+            return@LaunchedEffect
+        }
+        val idx = indexOfAnchor(a, gridMode)
         if (idx >= 0 && curPath != a.path) {
             try {
                 if (gridMode) gridState.scrollToItem(idx, a.offset) else listState.scrollToItem(idx, a.offset)
             } catch (_: Throwable) {}
         }
-        settle++
         restored = true
+    }
+
+    // 只要手指滚动停下来、或者离开这个页面，就把“第一眼看到的那一项”记下来。
+    // 以前只在点开某个文件时才记，滑到一半直接退回首页，记的还是上次点开的旧位置。
+    var wasScrolling by remember(listKey) { mutableStateOf(false) }
+    LaunchedEffect(listKey, gridMode) {
+        val st = if (gridMode) gridState else listState
+        androidx.compose.runtime.snapshotFlow { st.isScrollInProgress }.collect { scrolling ->
+            if (scrolling) wasScrolling = true
+            else if (wasScrolling) {
+                wasScrolling = false
+                saveAnchor()
+            }
+        }
+    }
+    DisposableEffect(listKey, gridMode) {
+        onDispose { saveAnchor() }
     }
 
     Scaffold(

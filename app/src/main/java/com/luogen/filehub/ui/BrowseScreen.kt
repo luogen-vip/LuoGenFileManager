@@ -257,7 +257,9 @@ fun BrowseScreen(
             val idx = listState.firstVisibleItemIndex
             val off = listState.firstVisibleItemScrollOffset
             val k = curDisplay.getOrNull(idx - headCount())?.key ?: return
-            AppState.keepAnchor(scrollKey, AppState.ListAnchor(k, off, false))
+            // 停在最顶（连文件夹顶部的卷标卡都没滑走）就记“顶部”，新文件插到前面也继续留在顶
+            val atTop = idx == 0 && off < 24
+            AppState.keepAnchor(scrollKey, AppState.ListAnchor(k, off, false, idx, "", atTop))
         } catch (_: Throwable) {}
     }
     LaunchedEffect(scrollKey) {
@@ -272,6 +274,12 @@ fun BrowseScreen(
         anchorDone = true
         val a = AppState.anchorOf(scrollKey)
         if (a == null) {
+            restoring = false
+            return@LaunchedEffect
+        }
+        if (a.atTop) {
+            // 离开时在顶上，回来还在顶上；不能因为多了一个新文件就落到第二条
+            try { listState.scrollToItem(0, 0) } catch (_: Throwable) {}
             restoring = false
             return@LaunchedEffect
         }

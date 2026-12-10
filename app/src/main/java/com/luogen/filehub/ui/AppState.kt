@@ -56,7 +56,15 @@ object AppState {
         gridStates.getOrPut(key) { androidx.compose.foundation.lazy.grid.LazyGridState() }
 
     // ---------- 进出位置的锚点（记“第一眼看到的那一项”，比索引可靠）----------
-    data class ListAnchor(val key: String, val offset: Int, val grid: Boolean, val index: Int = -1, val path: String = "")
+    /** atTop：离开时人就停在最顶上。下次进来必须还是最顶，不能因为新拍了照片、列表前面多了一条就往下挪一格 */
+    data class ListAnchor(
+        val key: String,
+        val offset: Int,
+        val grid: Boolean,
+        val index: Int = -1,
+        val path: String = "",
+        val atTop: Boolean = false
+    )
     private val anchors = HashMap<String, ListAnchor>()
     fun keepAnchor(k: String, a: ListAnchor) { anchors[k] = a }
     fun anchorOf(k: String): ListAnchor? = anchors[k]
