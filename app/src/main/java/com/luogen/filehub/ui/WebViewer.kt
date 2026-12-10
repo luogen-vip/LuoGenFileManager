@@ -8,6 +8,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Environment
 import android.os.Build
@@ -575,6 +577,24 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         } catch (_: Throwable) {
             toast = "打不开系统通知设置，请到系统设置 → 应用 → 罗根文件管家 → 通知里开启"
         }
+    }
+
+    /** 网络错误面板上的“检查 Wi-Fi / 移动数据”入口；按问题类型跳到最相关的那一页 */
+    fun openNetworkSettings(kind: String?) {
+        val first = when (kind) {
+            "wifi" -> Settings.ACTION_WIFI_SETTINGS
+            "cell" -> Settings.ACTION_DATA_ROAMING_SETTINGS
+            else -> Settings.ACTION_WIRELESS_SETTINGS
+        }
+        val actions = listOf(first, Settings.ACTION_WIRELESS_SETTINGS).distinct()
+        for (a in actions) {
+            try {
+                ctx.startActivity(Intent(a).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                toast = "已打开网络设置，网络恢复后回来点“重新加载”"
+                return
+            } catch (_: Throwable) {}
+        }
+        toast = "打不开网络设置，请到系统设置 → 网络和互联网里检查"
     }
 
     // 进页面就在后台先扫一遍，点的时候直接弹，不用等
@@ -1776,6 +1796,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                         return
                                     }
                                     val u = view?.url ?: addr
+                                    // 401 由 App 的账号密码面板接管；把可能同时出现的 401 错误卡片清掉，避免两层盖在一起
+                                    webError = null
                                     try { view?.visibility = View.INVISIBLE } catch (_: Throwable) {}
                                     httpAuthAsk = HttpAuthAsk(
                                         SystemClock.uptimeMillis(),
@@ -1813,7 +1835,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                             // 先把 WebView 藏起来，再放我们的错误卡片：
                                             // 不让系统默认的白色错误页先闪一下。
                                             try { v?.visibility = View.INVISIBLE } catch (_: Throwable) {}
-                                            webError = networkWebError(u, code, desc)
+                                            webError = networkWebError(ctx, u, code, desc)
                                         }
                                     }
                                 }
@@ -1828,6 +1850,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     val u = request.url?.toString() ?: return
                                     val code = errorResponse?.statusCode ?: return
                                     if (code < 400) return
+                                    // 401/407 如果已经有账号密码面板，不要再叠一张 401 错误卡片
+                                    if ((code == 401 || code == 407) && httpAuthAsk != null) return
                                     // 先藏 WebView，避免服务器错误页/系统错误页先闪出来
                                     try { v?.visibility = View.INVISIBLE } catch (_: Throwable) {}
                                     webError = httpWebError(u, code, errorResponse?.reasonPhrase)
@@ -2180,7 +2204,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 ) {
                                     Column(Modifier.padding(12.dp)) {
                                         Text(
-                                            "技术信息（英文）",
+                                            "技术信息",
                                             fontSize = 10.5.sp, color = TextDim
                                         )
                                         Spacer(Modifier.height(3.dp))
@@ -2196,21 +2220,46 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     }
                                 }
                                 Spacer(Modifier.height(18.dp))
-                                Button(
-                                    onClick = {
-                                        webError = null
-                                        try {
-                                            webRef?.loadUrl(e.url)
-                                        } catch (_: Throwable) {
-                                            try { webRef?.visibility = View.INVISIBLE } catch (_: Throwable) {}
-                                            webError = e
-                                        }
-                                    },
-                                    enabled = e.url.isNotBlank(),
-                                    colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth().height(46.dp)
-                                ) { Text("重新加载", fontSize = 14.sp) }
+                                val issue = e.netIssue
+                                if (issue != null) {
+                                    Button(
+                                        onClick = { openNetworkSettings(issue) },
+                                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                                    ) { Text(netIssueActionLabel(issue), fontSize = 14.sp) }
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            webError = null
+                                            try {
+                                                webRef?.loadUrl(e.url)
+                                            } catch (_: Throwable) {
+                                                try { webRef?.visibility = View.INVISIBLE } catch (_: Throwable) {}
+                                                webError = e
+                                            }
+                                        },
+                                        enabled = e.url.isNotBlank(),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                                    ) { Text("重新加载", fontSize = 13.sp) }
+                                } else {
+                                    Button(
+                                        onClick = {
+                                            webError = null
+                                            try {
+                                                webRef?.loadUrl(e.url)
+                                            } catch (_: Throwable) {
+                                                try { webRef?.visibility = View.INVISIBLE } catch (_: Throwable) {}
+                                                webError = e
+                                            }
+                                        },
+                                        enabled = e.url.isNotBlank(),
+                                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth().height(46.dp)
+                                    ) { Text("重新加载", fontSize = 14.sp) }
+                                }
                                 if (e.canViewContent) {
                                     Spacer(Modifier.height(8.dp))
                                     OutlinedButton(
@@ -2473,7 +2522,12 @@ private data class WebErrorInfo(
     val reasonZh: String,
     val technical: String,
     val canViewContent: Boolean = false,
-    val canLogin: Boolean = false
+    val canLogin: Boolean = false,
+    /**
+     * 非空表示这次失败是“网络本身不可用”，不是网站故障。
+     * none=没有连接网络，wifi=Wi-Fi 已连但没互联网，cell=移动数据已开但没互联网，other=VPN/代理/其他网络问题。
+     */
+    val netIssue: String? = null
 )
 
 /** HTTP 401 / 代理认证的账号密码请求；密码只放在内存，不落盘 */
@@ -2504,18 +2558,115 @@ private fun badIpReason(url: String): String? {
     } catch (_: Throwable) { null }
 }
 
-private fun networkWebError(url: String, code: Int, description: String?): WebErrorInfo {
+private data class NetSnapshot(
+    val connected: Boolean,
+    val internet: Boolean,
+    val wifi: Boolean,
+    val cellular: Boolean
+)
+
+/** 读取当前真正可用的网络，而不是只看“有没有信号图标”。拿不到状态就返回 null，不瞎猜。 */
+private fun netSnapshot(ctx: Context): NetSnapshot? {
+    return try {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return null
+        val active = cm.activeNetwork ?: return NetSnapshot(false, false, false, false)
+        // 有 activeNetwork 但拿不到能力时不能硬说“没互联网”，返回未知交给错误码判断
+        val caps = cm.getNetworkCapabilities(active) ?: return null
+        // 只看系统是否真正验证过互联网；只看 INTERNET 能力会把“连上 Wi-Fi 但没外网”误判成可用
+        val internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        NetSnapshot(
+            connected = true,
+            internet = internet,
+            wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            cellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        )
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+private fun netStateText(net: NetSnapshot?): String = when {
+    net == null -> "网络状态：无法读取"
+    !net.connected -> "网络状态：未连接"
+    net.wifi -> "网络状态：Wi-Fi 已连接" + if (net.internet) "并已验证互联网" else "，但未验证互联网"
+    net.cellular -> "网络状态：移动数据已连接" + if (net.internet) "并已验证互联网" else "，但未验证互联网"
+    else -> "网络状态：已连接网络" + if (net.internet) "并已验证互联网" else "，但未验证互联网"
+}
+
+private fun netIssueKind(net: NetSnapshot?, errKey: String): String? {
+    if (net == null) return if (errKey == "ERR_INTERNET_DISCONNECTED") "other" else null
+    if (!net.connected) return "none"
+    if (!net.internet) {
+        return when {
+            net.wifi -> "wifi"
+            net.cellular -> "cell"
+            else -> "other"
+        }
+    }
+    // 系统已经验证过互联网，但 WebView 明确报“网络断开”：多半是刚切换网络/刚好掉线
+    if (errKey == "ERR_INTERNET_DISCONNECTED") return "other"
+    return null
+}
+
+private fun netIssueTitle(kind: String): String = when (kind) {
+    "none" -> "没有连接网络"
+    "wifi" -> "Wi-Fi 没有真正联网"
+    "cell" -> "移动数据没有联网"
+    else -> "当前网络不可用"
+}
+
+private fun netIssueReason(kind: String): String = when (kind) {
+    "none" ->
+        "手机现在没有连接 Wi-Fi，也没有可用移动数据。请先打开 Wi-Fi 或移动数据；如果刚关掉网络，等网络恢复后点“重新加载”。"
+    "wifi" ->
+        "Wi-Fi 已经连上，但当前无法访问互联网。可能是 Wi-Fi 需要网页登录/认证、宽带欠费，或路由器没有外网。可以先检查 Wi-Fi 设置，或切换到移动数据。"
+    "cell" ->
+        "移动数据已经开启，但当前没有可用互联网。可能是欠费、信号弱、流量用完，或运营商网络暂时故障。可以检查移动数据设置，或连接可用的 Wi-Fi。"
+    else ->
+        "设备连接了网络，但当前无法访问互联网。可能是 VPN、代理或网络认证的问题；检查网络设置后再试。"
+}
+
+private fun netIssueActionLabel(kind: String): String = when (kind) {
+    "wifi" -> "检查 Wi-Fi 设置"
+    "cell" -> "检查移动数据"
+    else -> "打开网络设置"
+}
+
+private fun networkWebError(
+    ctx: Context,
+    url: String,
+    code: Int,
+    description: String?
+): WebErrorInfo {
     val badIp = badIpReason(url)
-    val reason = when {
+    val rawTech = description?.trim().orEmpty()
+    val errKey = rawTech.uppercase()
+        .replace("NET::", "")
+        .trim()
+        .substringBefore(' ')
+        .substringBefore('（')
+    val net = netSnapshot(ctx)
+    val isNetworkError = code == WebViewClient.ERROR_HOST_LOOKUP ||
+        code == WebViewClient.ERROR_CONNECT ||
+        code == WebViewClient.ERROR_TIMEOUT ||
+        code == WebViewClient.ERROR_IO ||
+        code == WebViewClient.ERROR_UNKNOWN
+    val netIssue = if (isNetworkError && badIp == null) netIssueKind(net, errKey) else null
+
+    val reason = if (netIssue != null) {
+        netIssueReason(netIssue)
+    } else when {
         badIp != null && (code == WebViewClient.ERROR_HOST_LOOKUP || code == WebViewClient.ERROR_BAD_URL) -> badIp
         code == WebViewClient.ERROR_HOST_LOOKUP ->
-            "找不到这个网址对应的服务器。可能是域名写错了、网络断了，或者 DNS 解析失败"
+            "找不到这个网址对应的服务器。可能是域名写错了，或者 DNS 解析失败"
         code == WebViewClient.ERROR_CONNECT ->
             "连不上这个网站。可能是网络不稳定、网站暂时不可用，或者被防火墙拦住了"
         code == WebViewClient.ERROR_TIMEOUT ->
             "网站一直没响应，连接超时。可以稍后重试，或换一个网络"
         code == WebViewClient.ERROR_IO ->
             "读取网页数据时网络中断了，可能是信号不稳"
+        errKey == "ERR_NETWORK_CHANGED" ->
+            "网络刚刚切换或断开，当前连接被中断了，稍后重试"
         code == WebViewClient.ERROR_BAD_URL ->
             "网址格式不对，系统无法识别"
         code == WebViewClient.ERROR_FILE_NOT_FOUND ->
@@ -2542,22 +2693,28 @@ private fun networkWebError(url: String, code: Int, description: String?): WebEr
             "网页加载失败，系统没有给出更具体的原因"
     }
     val title = when {
+        netIssue != null -> netIssueTitle(netIssue)
         code == WebViewClient.ERROR_BAD_URL || badIp != null -> "网址格式不对"
         code == WebViewClient.ERROR_FILE_NOT_FOUND || code == WebViewClient.ERROR_FILE -> "本地文件打不开"
         else -> "网页无法打开"
     }
-    val rawTech = description?.trim().orEmpty()
     val tech = when {
         rawTech.startsWith("net::") -> rawTech
         rawTech.isNotBlank() -> "net::$rawTech"
-        else -> "net::ERROR_$code"
+        else -> "错误码 $code"
     }
+    val techWithCode =
+        if (tech.startsWith("错误码")) tech else "$tech（错误码 $code）"
+    val technical = if (netIssue != null) {
+        "${netStateText(net)} · $techWithCode"
+    } else techWithCode
     return WebErrorInfo(
         url = url,
         title = title,
         reasonZh = reason,
-        technical = "$tech（错误码 $code）",
-        canViewContent = false
+        technical = technical,
+        canViewContent = false,
+        netIssue = netIssue
     )
 }
 
