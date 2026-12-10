@@ -1,0 +1,82 @@
+package com.luogen.filehub.data
+
+import android.content.Context
+import android.net.Uri
+import android.webkit.PermissionRequest
+
+/**
+ * 网页权限记忆：按「站点 + 摄像头/麦克风/位置」分别保存。
+ * 只存三种状态：每次询问 / 允许 / 拒绝。网页的真实授权仍由 WebView 的
+ * PermissionRequest 控制，这里只决定要不要弹窗、以及弹窗的默认答案。
+ */
+object WebPermissionStore {
+    const val ASK = 0
+    const val ALLOW = 1
+    const val DENY = 2
+
+    const val CAMERA = "camera"
+    const val MIC = "microphone"
+    const val LOCATION = "location"
+
+    private const val PREFS = "web_permissions"
+    private const val SEEN_PREFIX = "seen|"
+
+    fun keyOf(resource: String): String? = when (resource) {
+        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> CAMERA
+        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> MIC
+        else -> null
+    }
+
+    /** WebView 的 origin 可能带路径/参数；只按协议 + 域名记，避免每个页面都重新问 */
+    fun originOf(url: String?): String {
+        if (url.isNullOrBlank()) return ""
+        return try {
+            val u = Uri.parse(url)
+            val scheme = u.scheme?.lowercase().orEmpty()
+            val host = u.host.orEmpty()
+            when {
+                host.isNotEmpty() -> "$scheme://$host"
+                scheme == "file" || scheme == "content" -> "local://file"
+                else -> url.substringBefore('#').substringBefore('?').take(240)
+            }
+        } catch (_: Throwable) {
+            url.take(240)
+        }
+    }
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private fun key(origin: String, perm: String) = "$origin|$perm"
+
+    fun get(ctx: Context, origin: String, perm: String): Int =
+        prefs(ctx).getInt(key(origin, perm), ASK)
+
+    fun set(ctx: Context, origin: String, perm: String, mode: Int) {
+        try { prefs(ctx).edit().putInt(key(origin, perm), mode).apply() } catch (_: Throwable) {}
+    }
+
+    fun all(ctx: Context, origin: String): Map<String, Int> =
+        listOf(CAMERA, MIC, LOCATION).associateWith { get(ctx, origin, it) }
+
+    fun markSeen(ctx: Context, origin: String, perms: Collection<String>) {
+        if (origin.isBlank() || perms.isEmpty()) return
+        try {
+            val p = prefs(ctx)
+            val old = p.getStringSet(SEEN_PREFIX + origin, emptySet())?.toMutableSet() ?: mutableSetOf()
+            old.addAll(perms)
+            p.edit().putStringSet(SEEN_PREFIX + origin, old).apply()
+        } catch (_: Throwable) {}
+    }
+
+    fun seen(ctx: Context, origin: String): Set<String> =
+        try { prefs(ctx).getStringSet(SEEN_PREFIX + origin, emptySet())?.toSet() ?: emptySet() }
+        catch (_: Throwable) { emptySet() }
+
+    fun clearOrigin(ctx: Context, origin: String) {
+        try {
+            val e = prefs(ctx).edit()
+            for (p in listOf(CAMERA, MIC, LOCATION)) e.remove(key(origin, p))
+            e.remove(SEEN_PREFIX + origin)
+            e.apply()
+        } catch (_: Throwable) {}
+    }
+}
