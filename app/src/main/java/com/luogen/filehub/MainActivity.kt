@@ -106,9 +106,14 @@ class MainActivity : ComponentActivity() {
         // 进程被清理后重新打开：导航栈回到上次的位置，而不是永远回首页
         try { AppState.restoreSearchFilters() } catch (_: Throwable) {}
         // 被别的 App「用罗根文件管家打开」拉起来时：不恢复上次页面，直接把文件打开成首屏
-        val web = webUrlOf(intent)
-        val req = if (web == null) externalReqOf(intent) else null
-        if (web != null) {
+        val notifyWeb = intent?.getStringExtra("open_web")?.takeIf {
+            it.startsWith("http://", true) || it.startsWith("https://", true)
+        }
+        val web = if (notifyWeb != null) null else webUrlOf(intent)
+        val req = if (web == null && notifyWeb == null) externalReqOf(intent) else null
+        if (notifyWeb != null) {
+            startExternalWeb(notifyWeb)
+        } else if (web != null) {
             startExternalWeb(web)
         } else if (req != null) {
             try { AppState.nav.popToHome() } catch (_: Throwable) {}
@@ -223,6 +228,13 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("open_audio", false)) AppState.audioOpenRequested = true
         if (intent.getBooleanExtra("open_ftp", false)) AppState.ftpOpenRequested = true
         intent.getStringExtra("open_cat")?.let { AppState.catOpenRequested = it }
+        val notifyWeb = intent.getStringExtra("open_web")?.takeIf {
+            it.startsWith("http://", true) || it.startsWith("https://", true)
+        }
+        if (notifyWeb != null) {
+            startExternalWeb(notifyWeb)
+            return
+        }
         val web = webUrlOf(intent)
         if (web != null) {
             startExternalWeb(web)
