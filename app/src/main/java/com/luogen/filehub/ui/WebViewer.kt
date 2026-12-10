@@ -426,6 +426,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var sslBlock by remember { mutableStateOf<SslBlock?>(null) }
     val sslHandlers = remember { mutableListOf<SslErrorHandler>() }
     var pendingLaunch by remember { mutableStateOf<PendingLaunch?>(null) }
+    var jsDialog by remember { mutableStateOf<JsDialogState?>(null) }
     var blockedCount by remember { mutableIntStateOf(0) }
     var blockedNote by remember { mutableStateOf<String?>(null) }
     // blob 下载的一次性令牌；只有 App 自己发起的下载流程才能写文件（可同时支持多个下载）
@@ -473,6 +474,25 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         }
         pendingLaunch = p
         return true
+    }
+
+    fun finishJsDialog(d: JsDialogState?, ok: Boolean, text: String) {
+        if (d == null) return
+        if (jsDialog?.id == d.id) jsDialog = null
+        try {
+            when (d.kind) {
+                0 -> d.alert?.confirm()
+                1 -> if (ok) d.alert?.confirm() else d.alert?.cancel()
+                else -> if (ok) d.prompt?.confirm(text) else d.prompt?.cancel()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    fun cancelJsDialog() {
+        val d = jsDialog ?: return
+        jsDialog = null
+        try { d.alert?.cancel() } catch (_: Throwable) {}
+        try { d.prompt?.cancel() } catch (_: Throwable) {}
     }
     // 进页面就在后台先扫一遍，点的时候直接弹，不用等
     LaunchedEffect(Unit) {
@@ -970,6 +990,55 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         )
     }
 
+    jsDialog?.let { d ->
+        var input by remember(d.id) { mutableStateOf(d.defaultValue) }
+        AlertDialog(
+            onDismissRequest = { finishJsDialog(d, d.kind == 0, input) },
+            shape = RoundedCornerShape(20.dp),
+            title = {
+                Text(
+                    when (d.kind) {
+                        0 -> "网页提示"
+                        1 -> "网页询问"
+                        else -> "网页输入"
+                    },
+                    fontSize = 16.sp, color = TextMain
+                )
+            },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        d.message.ifBlank { "网页没有提供具体内容" },
+                        fontSize = 13.sp, color = TextMain
+                    )
+                    if (d.kind == 2) {
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = input,
+                            onValueChange = { input = it },
+                            singleLine = false,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                            textStyle = TextStyle(fontSize = 13.sp, color = TextMain)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { finishJsDialog(d, true, input) }) {
+                    Text(if (d.kind == 0) "知道了" else "确定", color = BrandBlue)
+                }
+            },
+            dismissButton = if (d.kind == 0) null else {
+                {
+                    TextButton(onClick = { finishJsDialog(d, false, input) }) {
+                        Text("取消", color = TextDim)
+                    }
+                }
+            }
+        )
+    }
+
     pendingLaunch?.let { p ->
         val title = when (p.kind) {
             "tel" -> "要拨打电话吗？"
@@ -1380,6 +1449,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     super.onPageStarted(v, url, favicon)
                                     // 换页了：上一页还没答复的权限请求必须立刻拒绝，不能带到新页面
                                     cancelPendingWebPerm()
+                                    // 换页了，上一页的 alert/confirm/prompt 也必须结束，不能挂住页面
+                                    cancelJsDialog()
                                     blobTokens.clear()
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
@@ -1597,18 +1668,16 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     }
                                 }
 
-                                // 网页 alert/confirm 默认会被静默吞掉，看起来像按钮坏了
+                                // 网页 alert/confirm/prompt 统一走 App 自己的圆角弹窗，
+                                // 不再让系统弹白色直角框；功能仍然是原来的确认/取消/输入
                                 override fun onJsAlert(
                                     view: WebView?, url: String?, message: String?,
                                     result: android.webkit.JsResult?
                                 ): Boolean {
-                                    try {
-                                        android.app.AlertDialog.Builder(ctx)
-                                            .setMessage(message ?: "")
-                                            .setPositiveButton("知道了") { _, _ -> result?.confirm() }
-                                            .setOnCancelListener { result?.cancel() }
-                                            .show()
-                                    } catch (_: Throwable) { result?.confirm() }
+                                    if (jsDialog != null) { result?.cancel(); return true }
+                                    jsDialog = JsDialogState(
+                                        SystemClock.uptimeMillis(), 0, message ?: "", "", result
+                                    )
                                     return true
                                 }
 
@@ -1616,14 +1685,22 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     view: WebView?, url: String?, message: String?,
                                     result: android.webkit.JsResult?
                                 ): Boolean {
-                                    try {
-                                        android.app.AlertDialog.Builder(ctx)
-                                            .setMessage(message ?: "")
-                                            .setPositiveButton("确定") { _, _ -> result?.confirm() }
-                                            .setNegativeButton("取消") { _, _ -> result?.cancel() }
-                                            .setOnCancelListener { result?.cancel() }
-                                            .show()
-                                    } catch (_: Throwable) { result?.confirm() }
+                                    if (jsDialog != null) { result?.cancel(); return true }
+                                    jsDialog = JsDialogState(
+                                        SystemClock.uptimeMillis(), 1, message ?: "", "", result
+                                    )
+                                    return true
+                                }
+
+                                override fun onJsPrompt(
+                                    view: WebView?, url: String?, message: String?,
+                                    defaultValue: String?, result: android.webkit.JsPromptResult?
+                                ): Boolean {
+                                    if (jsDialog != null) { result?.cancel(); return true }
+                                    jsDialog = JsDialogState(
+                                        SystemClock.uptimeMillis(), 2, message ?: "",
+                                        defaultValue ?: "", prompt = result
+                                    )
                                     return true
                                 }
 
@@ -1932,6 +2009,16 @@ private fun SiteSecurityDialog(
 private data class SslBlock(
     val url: String,
     val why: String
+)
+
+/** 网页 alert / confirm / prompt 统一交给 App 自己的弹窗，避免平台白色直角框 */
+private data class JsDialogState(
+    val id: Long,
+    val kind: Int, // 0 alert, 1 confirm, 2 prompt
+    val message: String,
+    val defaultValue: String,
+    val alert: android.webkit.JsResult? = null,
+    val prompt: android.webkit.JsPromptResult? = null
 )
 
 private data class WebPermAsk(
