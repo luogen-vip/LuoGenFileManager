@@ -216,21 +216,48 @@ object VaultManager {
         return null
     }
 
+    /** 把一种口令包成一条凭证（同一个主密钥），不落盘 */
+    private fun wrap(type: String, label: String, payload: String, vaultKey: SecretKey, seq: Int = 0): Cred {
+        val salt = Crypto.random(16)
+        val derive = Crypto.deriveKey(payload, salt, Crypto.iter())
+        val enc = Crypto.encrypt(derive, vaultKey.encoded)
+        val iv = enc.copyOfRange(0, 12)
+        val wrapped = enc.copyOfRange(12, enc.size)
+        return Cred(
+            id = "c_" + System.currentTimeMillis() + "_" + seq + "_" + (Math.random() * 1000).toInt(),
+            type = type, label = label,
+            salt = Crypto.b64(salt), iter = Crypto.iter(), kdf = Crypto.defaultKdf(),
+            iv = Crypto.b64(iv), wrapped = Crypto.b64(wrapped)
+        )
+    }
+
     /** 新增一个凭证（包裹同一个主密钥） */
     fun addCred(type: String, label: String, payload: String, vaultKey: SecretKey): Boolean {
         return try {
-            val salt = Crypto.random(16)
-            val derive = Crypto.deriveKey(payload, salt, Crypto.iter())
-            val enc = Crypto.encrypt(derive, vaultKey.encoded)
-            val iv = enc.copyOfRange(0, 12)
-            val wrapped = enc.copyOfRange(12, enc.size)
-            val c = Cred(
-                id = "c_" + System.currentTimeMillis() + "_" + (Math.random() * 1000).toInt(),
-                type = type, label = label,
-                salt = Crypto.b64(salt), iter = Crypto.iter(), kdf = Crypto.defaultKdf(),
-                iv = Crypto.b64(iv), wrapped = Crypto.b64(wrapped)
-            )
-            save(creds() + c)
+            save(creds() + wrap(type, label, payload, vaultKey))
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * 修改某一条解锁方式：可以同时换类型、换问题、换答案。
+     * 先把新凭证全部包好，再一次性写盘（旧记录在同一次 save 里删掉），避免改到一半旧密码没了、新密码又没生效。
+     */
+    fun replaceCred(oldId: String, items: List<Triple<String, String, String>>, vaultKey: SecretKey): Boolean {
+        if (items.isEmpty()) return false
+        if (items.any { it.third.isBlank() || it.second.isBlank() }) return false
+        return try {
+            val list = creds()
+            if (list.none { it.id == oldId }) return false
+            val fresh = items.mapIndexed { i, (t, l, p) -> wrap(t, l, p, vaultKey, i) }
+            // 写盘前先按新口令真解一遍：解不开就整单放弃，旧解锁方式保持原样，绝不把用户锁在门外
+            fresh.forEachIndexed { i, c ->
+                val k = unwrap(c, items[i].third) ?: return false
+                if (!k.encoded.contentEquals(vaultKey.encoded)) return false
+            }
+            save(list.filterNot { it.id == oldId } + fresh)
             true
         } catch (_: Throwable) {
             false
