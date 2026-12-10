@@ -32,12 +32,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
@@ -55,6 +58,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
@@ -274,6 +278,79 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     val keyboard = LocalSoftwareKeyboardController.current
     var errRetriedFor by remember { mutableStateOf<String?>(null) }
 
+    // ---------- 网站安全（真实证书验证，不是照网页自称）----------
+    var secInfo by remember { mutableStateOf<SecResult?>(null) }
+    var secLoading by remember { mutableStateOf(false) }
+    var secToken by remember { mutableIntStateOf(0) }
+    var secMixed by remember { mutableIntStateOf(0) }
+    var sslBadHost by remember { mutableStateOf<String?>(null) }
+    var sslBadText by remember { mutableStateOf<String?>(null) }
+    var showSecInfo by remember { mutableStateOf(false) }
+    val secScope = rememberCoroutineScope()
+
+    /** 新页面刚开始：先把结论清成“验证中”，绝不让上一页的“安全”赖在这一页 */
+    fun securityReset(url: String?) {
+        secToken++
+        secMixed = 0
+        sslBadHost = null
+        sslBadText = null
+        val q = WebSecurity.quick(url)
+        secInfo = q
+        secLoading = q == null && !url.isNullOrBlank() && url.startsWith("https://", true)
+    }
+
+    /** 页面加载完：拿最终地址去做真实 TLS 握手，证书必须和这个域名对得上才算安全 */
+    fun securityVerify(url: String?) {
+        if (url.isNullOrBlank() || !url.startsWith("https://", true)) { secLoading = false; return }
+        val token = ++secToken
+        val target = url
+        secLoading = true
+        secScope.launch {
+            val r = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try { WebSecurity.probe(target) } catch (_: Throwable) { null }
+            }
+            if (token != secToken) return@launch
+            secLoading = false
+            val host = try { Uri.parse(target).host ?: "" } catch (_: Throwable) { "" }
+            val bad = sslBadText?.takeIf { sslBadHost == host }
+            secInfo = when {
+                r == null -> SecResult(target, host, SecLevel.UNKNOWN, "无法验证", "证书验证没有完成，不能保证这个连接安全。")
+                bad != null -> WebSecurity.withSslError(r, target, bad)
+                else -> r
+            }
+        }
+    }
+
+    fun markSslBad(url: String?, text: String) {
+        val host = try { Uri.parse(url ?: "")?.host ?: "" } catch (_: Throwable) { "" }
+        sslBadHost = host
+        sslBadText = text
+        secToken++
+        secInfo = SecResult(url ?: "", host, SecLevel.DANGER, "不安全 · 证书有问题", text)
+        secLoading = true
+        securityVerify(url)
+    }
+
+    /** 页面里有没被加密的 http 资源（图片/脚本等）：有就不能笼统说“安全” */
+    fun scanMixed(v: WebView?) {
+        try {
+            v?.evaluateJavascript(
+                "(function(){try{if(location.protocol!=='https:')return 0;var e=performance.getEntriesByType('resource')||[];" +
+                    "var n=0;for(var i=0;i<e.length;i++){var u=e[i].name||'';if(u.indexOf('http:')===0)n++;}return n;}catch(x){return 0;}})()"
+            ) { raw ->
+                val n = raw?.trim()?.trim('"')?.toIntOrNull() ?: 0
+                secMixed = n.coerceAtLeast(0)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    val roleLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        toast = if (BrowserRole.isDefault(ctx)) "已设为默认浏览器" else
+            "还没设为默认：系统设置 → 默认应用 → 浏览器，选「罗根文件管家」"
+    }
+
     fun openFromBar() {
         val q = addr.trim()
         if (q.isEmpty()) return
@@ -397,6 +474,26 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         }
     )
 
+    // 页面上有未加密资源时，即使主站证书没问题也不能说“安全”，降成“部分不安全”
+    val shownSec = secInfo?.let { s ->
+        if (s.level == SecLevel.SECURE && secMixed > 0)
+            s.copy(level = SecLevel.WARN, title = "部分不安全", reason = "主站连接是加密的，但页面里还有 $secMixed 个未加密（http）的图片/脚本等资源，这部分可能被篡改。")
+        else s
+    }
+    val chipLevel = if (secLoading) SecLevel.UNKNOWN else shownSec?.level ?: SecLevel.UNKNOWN
+
+    if (showSecInfo) SiteSecurityDialog(
+        sec = shownSec,
+        loading = secLoading,
+        mixed = secMixed,
+        fallbackHost = try { Uri.parse(webRef?.url ?: addr).host ?: "" } catch (_: Throwable) { "" },
+        onDismiss = { showSecInfo = false },
+        onRecheck = {
+            showSecInfo = true
+            securityVerify(webRef?.url)
+        }
+    )
+
     LaunchedEffect(dlHint) {
         val t = dlHint ?: return@LaunchedEffect
         kotlinx.coroutines.delay(3200)
@@ -473,6 +570,20 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                             DropdownMenuItem(text = { Text("默认搜索") }, onClick = {
                                 showMore = false; engineDlg = true
                             })
+                            DropdownMenuItem(text = { Text("网站安全信息") }, onClick = {
+                                showMore = false; showSecInfo = true
+                            })
+                            DropdownMenuItem(
+                                text = { Text(if (BrowserRole.isDefault(ctx)) "已是默认浏览器" else "设为默认浏览器") },
+                                onClick = {
+                                    showMore = false
+                                    val i = BrowserRole.requestIntent(ctx)
+                                    if (i == null) toast = "这个系统里没有可用的默认应用设置"
+                                    else try { roleLauncher.launch(i) } catch (_: Throwable) {
+                                        toast = "打不开系统设置，去设置 → 默认应用 → 浏览器 里选"
+                                    }
+                                }
+                            )
                             DropdownMenuItem(text = { Text("用其他应用打开") }, onClick = {
                                 showMore = false
                                 val url = webRef?.url ?: startUrl
@@ -537,6 +648,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val curWebUrl = webRef?.url ?: addr
+                    val showChip = isUrl && (curWebUrl.startsWith("http://") || curWebUrl.startsWith("https://"))
+                    if (showChip) {
+                        SecurityChip(level = chipLevel, loading = secLoading) { showSecInfo = true }
+                        Spacer(Modifier.width(4.dp))
+                    }
                     Box(
                         Modifier.weight(1f)
                             .background(SurfaceDark2, RoundedCornerShape(50))
@@ -645,9 +762,10 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 mediaPlaybackRequiresUserGesture = false
                                 javaScriptCanOpenWindowsAutomatically = true
                                 setGeolocationEnabled(true)
-                                // https 页面里混着 http 的图片/视频：不拦，否则整页变“网页无法打开”
+                                // 和 Chrome 一致：主动内容（脚本/框架）必须加密，被动内容（图片）允许但会标“部分不安全”。
+                                // 以前是 ALWAYS_ALLOW，页面里混了 http 脚本也能跑，那种情况下再说“安全”就是骗人。
                                 @Suppress("DEPRECATION")
-                                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                 // 本地网页常要读同目录的 css/js/图片，甚至发请求，这两个必须放开
                                 @Suppress("DEPRECATION")
                                 allowFileAccessFromFileURLs = true
@@ -670,22 +788,28 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
 
                                 override fun onPageStarted(v: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(v, url, favicon)
-                                    if (!addrEditing && !url.isNullOrBlank()) addr = url
+                                    if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
                                     addrErr = null
+                                    // 换页第一件事：安全结论作废，防止上一页的“安全”标到这一页
+                                    securityReset(url)
                                     if (!url.isNullOrBlank()) {
                                         if (url.startsWith("http")) AppState.webLastUrl[entryKey] = url
                                         try { BrowseHistory.record(ctx, url) } catch (_: Throwable) {}
                                     }
                                 }
 
-                                // 证书有问题的站（小站、过期证书很常见）：按你的要求继续打开，但不假装安全
+                                // 证书有问题的站（小站、过期证书很常见）：继续打开，但标成“不安全”，
+                                // 并且拿真实握手结果把证书详情补出来，点状态条就能看
                                 override fun onReceivedSslError(
                                     v: WebView?,
                                     handler: SslErrorHandler?,
                                     error: android.net.http.SslError?
                                 ) {
-                                    toast = "这个网站证书有问题，已继续打开；别在这种页面输密码"
+                                    val why = sslReasonText(error)
+                                    val u = error?.url ?: v?.url
+                                    markSslBad(u, why)
+                                    toast = "证书有问题：已标成不安全，别在这个页面输密码或付款"
                                     handler?.proceed()
                                 }
 
@@ -698,6 +822,14 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     if (request?.isForMainFrame == true) {
                                         val u = request.url?.toString()
                                         addrErr = "这个地址没打开：" + (error?.description?.toString() ?: "网络不通")
+                                        // 主页面都没连上，安全结论只能是“无法验证”，不能留着“安全”
+                                        secToken++
+                                        secLoading = false
+                                        secMixed = 0
+                                        secInfo = SecResult(
+                                            u ?: "", try { u?.let { Uri.parse(it).host } ?: "" } catch (_: Throwable) { "" },
+                                            SecLevel.UNKNOWN, "无法验证", "页面没有加载成功，无法确认这个连接是否安全。"
+                                        )
                                         // 很多站第一次请求会被抖动/重定向打断，自动再拉一次，别直接甩个错误页
                                         if (!u.isNullOrBlank() && errRetriedFor != u) {
                                             errRetriedFor = u
@@ -714,9 +846,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     super.onPageFinished(v, url)
                                     val pgTitle = v?.title
                                     if (!pgTitle.isNullOrBlank()) title = pgTitle
-                                    if (!addrEditing && !url.isNullOrBlank()) addr = url
+                                    if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 网页的 navigator.clipboard 在 WebView 里会被系统直接拒（就是你看到的那句“请开启剪贴板权限”）。
                                     // 装一个转发：网页以为复制成功了，实际写进系统剪贴板。
+                                    // 用完再验一次：以最终地址（可能重定向过）为准，证书必须对得上这个域名
+                                    securityVerify(v?.url ?: url)
+                                    scanMixed(v)
                                     try {
                                         v?.evaluateJavascript(
                                             "(function(){try{" +
@@ -902,7 +1037,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                             when {
                                 // 明确要打开某个网址时，必须以这个为准：
                                 // 以前 remembered 优先，输错/新输的地址会被“上次打开过的网站”顶掉
-                                startUrl != null -> loadUrl(startUrl)
+                                startUrl != null -> if (startUrl.isBlank()) loadUrl("about:blank") else loadUrl(startUrl)
                                 remembered != null && file.absolutePath.isBlank() -> loadUrl(remembered)
                                 else -> loadUrl(Uri.fromFile(file).toString())
                             }
@@ -926,4 +1061,169 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             }
         }
     }
+}
+
+/** WebView 报的证书错误码翻成人话（详情里的证书字段仍然来自真实握手） */
+private fun sslReasonText(e: android.net.http.SslError?): String {
+    if (e == null) return "证书验证失败"
+    val base = when (e.primaryError) {
+        android.net.http.SslError.SSL_IDMISMATCH -> "证书和当前域名不匹配"
+        android.net.http.SslError.SSL_EXPIRED -> "证书已过期"
+        android.net.http.SslError.SSL_DATE_INVALID -> "证书日期无效"
+        android.net.http.SslError.SSL_NOTYETVALID -> "证书还没生效"
+        android.net.http.SslError.SSL_UNTRUSTED -> "证书颁发机构不受系统信任"
+        android.net.http.SslError.SSL_INVALID -> "证书格式/内容无效"
+        android.net.http.SslError.SSL_MAX_ERROR -> "证书验证失败"
+        else -> "证书验证失败"
+    }
+    val host = try { android.net.Uri.parse(e.url ?: "").host ?: "" } catch (_: Throwable) { "" }
+    return if (host.isBlank()) base else "$base（$host）"
+}
+
+@Composable
+private fun SecurityChip(level: SecLevel, loading: Boolean, onClick: () -> Unit) {
+    val text = when {
+        loading -> "验证中"
+        level == SecLevel.SECURE -> "安全"
+        level == SecLevel.WARN -> "部分不安全"
+        level == SecLevel.DANGER -> "不安全"
+        level == SecLevel.LOCAL -> "本地"
+        else -> "无法验证"
+    }
+    val color = when {
+        loading -> Color(0xFF6B778C)
+        level == SecLevel.SECURE -> Color(0xFF15803D)
+        level == SecLevel.WARN -> Color(0xFFB45309)
+        level == SecLevel.DANGER -> DangerRed
+        else -> Color(0xFF6B778C)
+    }
+    val icon = if (level == SecLevel.SECURE && !loading) Icons.Filled.Lock else Icons.Filled.Warning
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(color.copy(alpha = 0.10f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 7.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = color, modifier = Modifier.size(12.dp))
+        Spacer(Modifier.width(3.dp))
+        Text(text, fontSize = 10.sp, color = color, maxLines = 1)
+    }
+}
+
+@Composable
+private fun SecRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(label, fontSize = 11.sp, color = TextDim, modifier = Modifier.width(78.dp))
+        Text(value, fontSize = 11.5.sp, color = TextMain, modifier = Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun SiteSecurityDialog(
+    sec: SecResult?,
+    loading: Boolean,
+    mixed: Int,
+    fallbackHost: String,
+    onDismiss: () -> Unit,
+    onRecheck: () -> Unit
+) {
+    val level = sec?.level
+    val color = when {
+        loading -> Color(0xFF6B778C)
+        level == SecLevel.SECURE -> Color(0xFF15803D)
+        level == SecLevel.WARN -> Color(0xFFB45309)
+        level == SecLevel.DANGER -> DangerRed
+        else -> Color(0xFF6B778C)
+    }
+    val title = when {
+        loading -> "正在验证…"
+        level == SecLevel.SECURE -> "安全"
+        level == SecLevel.WARN -> "部分不安全"
+        level == SecLevel.DANGER -> "不安全"
+        level == SecLevel.LOCAL -> "本地页面"
+        else -> "无法验证"
+    }
+    val c = sec?.cert
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        title = { Text("网站安全信息", fontSize = 16.sp, color = TextMain) },
+        text = {
+            Column(
+                Modifier.heightIn(max = 460.dp)
+                    .verticalScroll(androidx.compose.foundation.rememberScrollState())
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (level == SecLevel.SECURE && !loading) Icons.Filled.Lock else Icons.Filled.Warning,
+                        null, tint = color, modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(title, fontSize = 15.sp, color = color)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    sec?.reason ?: if (loading) "正在和这个网站做 TLS 握手，校验证书…" else "还没有可用的验证结果，点下面的「重新验证」。",
+                    fontSize = 11.5.sp, color = TextDim
+                )
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = BorderSoft)
+                Spacer(Modifier.height(6.dp))
+                SecRow("网站", sec?.host?.ifBlank { fallbackHost } ?: fallbackHost.ifBlank { "—" })
+                SecRow("连接状态", title)
+                SecRow("加密协议", listOfNotNull(sec?.protocol, sec?.cipher).joinToString(" · ").ifBlank { "—" })
+                SecRow(
+                    "证书校验",
+                    when {
+                        sec == null -> "—"
+                        sec.verified -> "证书链可信，域名匹配"
+                        sec.level == SecLevel.DANGER && sec.cert != null -> "未通过（证书不可信或与域名不符）"
+                        else -> "未通过"
+                    }
+                )
+                if (mixed > 0) SecRow("未加密资源", "$mixed 个 http 资源（图片/脚本等）")
+                Spacer(Modifier.height(6.dp))
+                HorizontalDivider(color = BorderSoft)
+                Spacer(Modifier.height(6.dp))
+                if (c == null) {
+                    Text(
+                        when {
+                            loading -> "正在读取证书…"
+                            sec?.level == SecLevel.DANGER -> "这次没能读到服务器证书（可能是连接被中断）。能读到证书时，这里会显示完整字段。"
+                            sec?.level == SecLevel.LOCAL -> "本地文件/空白页不涉及证书。"
+                            else -> "这个网站没有使用 HTTPS，内容以明文传输，没有证书。"
+                        },
+                        fontSize = 11.5.sp, color = TextDim
+                    )
+                } else {
+                    SecRow("证书颁发给", c.subject)
+                    SecRow("颁发机构", c.issuer)
+                    SecRow(
+                        "有效期",
+                        WebSecurity.fmtTime(c.validFrom) + " 至 " + WebSecurity.fmtTime(c.validTo) +
+                            if (WebSecurity.expired(c)) "（已过期/未生效）" else ""
+                    )
+                    SecRow("序列号", c.serial)
+                    SecRow("签名算法", c.sigAlg)
+                    SecRow("公钥", c.pubKey)
+                    if (c.sans.isNotEmpty()) SecRow("备用名称", c.sans.take(8).joinToString("，") +
+                        if (c.sans.size > 8) " 等 ${c.sans.size} 个" else "")
+                    SecRow("SHA-256", c.sha256)
+                }
+                Spacer(Modifier.height(6.dp))
+                HorizontalDivider(color = BorderSoft)
+                Spacer(Modifier.height(6.dp))
+                SecRow("验证时间", sec?.let { WebSecurity.fmtTime(it.checkedAt) } ?: "—")
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "结论来自本机直接与该网站做 TLS 握手并校验证书；证书字段是从服务器实际出示的证书里读出来的，不用网页自定义的信息。",
+                    fontSize = 10.5.sp, color = Color(0xFF8A93A3)
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        dismissButton = { TextButton(onClick = onRecheck) { Text("重新验证") } }
+    )
 }

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
@@ -294,6 +295,35 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
             Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(16.dp))
         }
 
+        Spacer(Modifier.height(10.dp))
+        // 浏览器入口：本身就能当系统默认浏览器用，这里给它一个明确的入口
+        val isDefaultBrowser = BrowserRole.isDefault(ctx)
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(16))
+                .background(SurfaceDark)
+                .border(1.dp, BorderSoft, RoundedCornerShape(16))
+                .clickable { nav.push(Screen.WebUrl("")) }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(10)).background(Color(0xFF16A34A).copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Filled.Public, null, tint = Color(0xFF15803D), modifier = Modifier.size(22.dp)) }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("网页浏览器", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextMain)
+                Text(
+                    if (isDefaultBrowser) "当前是系统默认浏览器 · 输入网址直接浏览"
+                    else "输入网址就能浏览 · 可在系统里设为默认浏览器",
+                    fontSize = 11.sp, color = if (isDefaultBrowser) Color(0xFF15803D) else TextDim,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(16.dp))
+        }
+
         Spacer(Modifier.height(12.dp))
 
         val tiles = homeCats.map { cat ->
@@ -327,7 +357,7 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
 
         Spacer(Modifier.height(12.dp))
         Text(
-            "v2.16.79 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
+            "v2.16.80 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
             color = TextDim,
             fontSize = 11.sp
         )
