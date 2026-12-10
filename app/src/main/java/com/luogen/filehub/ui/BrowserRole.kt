@@ -31,24 +31,23 @@ object BrowserRole {
         }
     }
 
-    /** 拉起系统选择：Android 10+ 用官方角色请求框，老系统进「默认应用」设置 */
+    /** 拉起系统选择：Android 10+ 用官方角色请求框；角色不可用或本机没把我们列进去时，退到「默认应用」设置页，绝不崩 */
     fun requestIntent(ctx: Context): Intent? {
         if (Build.VERSION.SDK_INT >= 29) {
             try {
                 val rm = ctx.getSystemService(RoleManager::class.java)
                 if (rm != null && rm.isRoleAvailable(ROLE)) {
-                    return rm.createRequestRoleIntent(ROLE)
+                    val i = rm.createRequestRoleIntent(ROLE)
+                    if (ctx.packageManager.resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY) != null) return i
                 }
             } catch (_: Throwable) {}
         }
-        return if (Build.VERSION.SDK_INT >= 24) {
+        if (Build.VERSION.SDK_INT >= 24) {
             try {
-                Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
-            } catch (_: Throwable) {
-                try { Intent(Settings.ACTION_SETTINGS) } catch (_: Throwable) { null }
-            }
-        } else {
-            try { Intent(Settings.ACTION_SETTINGS) } catch (_: Throwable) { null }
+                val i = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+                if (ctx.packageManager.resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY) != null) return i
+            } catch (_: Throwable) {}
         }
+        return try { Intent(Settings.ACTION_SETTINGS) } catch (_: Throwable) { null }
     }
 }

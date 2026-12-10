@@ -108,11 +108,16 @@
             android:theme="@style/Theme.LuoGenFileManager"
             android:windowSoftInputMode="adjustResize"
             android:resizeableActivity="true">
+            <!-- 浏览器身份：系统用 MAIN + APP_BROWSER 找“默认浏览器”，Firefox 也是这么声明的。
+                 少了 DEFAULT 这一条，部分 ROM 的「默认应用 → 浏览器」列表里就不会出现我们。 -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.APP_BROWSER" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
-                <!-- 让系统「默认应用 → 浏览器」的候选列表认得我们（Chrome 等浏览器也带这一条） -->
-                <category android:name="android.intent.category.APP_BROWSER" />
             </intent-filter>
             <!-- 罗根 LGX1 容器：让系统和其他应用能“用罗根文件管家打开” -->
             <intent-filter android:label="@string/app_name">
