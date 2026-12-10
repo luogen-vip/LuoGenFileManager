@@ -379,6 +379,41 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         } catch (_: Throwable) {}
     }
 
+    fun denyWebAsk(ask: WebPermAsk) {
+        try { ask.request?.deny() } catch (_: Throwable) {}
+        try { ask.geo?.invoke(ask.geoOrigin ?: ask.origin, false, false) } catch (_: Throwable) {}
+    }
+
+    /** 只放行这次请求里、且属于 ask.keys 的资源；被设为拒绝的那一项不能跟着一起放行 */
+    fun grantWebAsk(ask: WebPermAsk) {
+        try {
+            val req = ask.request
+            if (req != null) {
+                val grant = (req.resources ?: emptyArray()).filter { r ->
+                    val k = WebPermissionStore.keyOf(r)
+                    (k != null && k in ask.keys) || r == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                }
+                if (grant.isEmpty()) req.deny() else req.grant(grant.toTypedArray())
+            } else {
+                ask.geo?.invoke(ask.geoOrigin ?: ask.origin, true, false)
+            }
+        } catch (_: Throwable) {
+            denyWebAsk(ask)
+        }
+    }
+
+    var managerPermKeys by remember { mutableStateOf<Set<String>?>(null) }
+    val managerPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        val keys = managerPermKeys
+        managerPermKeys = null
+        if (keys != null) {
+            toast = if (hasAppPermission(ctx, keys)) "系统权限已授予，网页这边允许才会真正生效"
+            else "系统权限没有授予，网页这边即使允许也用不了"
+        }
+    }
+
     val webPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
@@ -390,13 +425,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             if (ok && stillPending) {
                 if (p.ask.autoGrant) {
                     // 这个网站之前已经「始终允许」，系统权限刚刚补上：直接放行，不再二次弹网页权限
-                    try {
-                        val req = p.ask.request
-                        if (req != null) req.grant(req.resources ?: emptyArray())
-                        else p.ask.geo?.invoke(p.ask.geoOrigin ?: p.ask.origin, true, false)
-                    } catch (_: Throwable) {
-                        try { p.ask.request?.deny() } catch (_: Throwable) {}
-                    }
+                    grantWebAsk(p.ask)
                     webPermAsk = null
                 } else {
                     webPermAsk = p.ask
@@ -468,19 +497,6 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         }
     }
 
-    fun denyWebAsk(ask: WebPermAsk) {
-        try { ask.request?.deny() } catch (_: Throwable) {}
-        try { ask.geo?.invoke(ask.geoOrigin ?: ask.origin, false, false) } catch (_: Throwable) {}
-    }
-
-    fun grantWebAsk(ask: WebPermAsk) {
-        try {
-            val req = ask.request
-            if (req != null) req.grant(req.resources ?: emptyArray())
-            else ask.geo?.invoke(ask.geoOrigin ?: ask.origin, true, false)
-        } catch (_: Throwable) {}
-    }
-
     fun finishWebAsk(ask: WebPermAsk, selected: Set<String>, remember: Boolean, allow: Boolean) {
         if (remember) {
             ask.keys.forEach { key ->
@@ -511,25 +527,40 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
 
     fun askWebPermission(originRaw: String?, keys: Set<String>, request: PermissionRequest?, geo: GeolocationPermissions.Callback?) {
         val origin = WebPermissionStore.originOf(originRaw)
+        // 同一时间只处理一个网页权限请求：上一个还没答复时，新的请求明确拒绝，避免把上一个请求弄丢
+        if (webPermAsk != null || pendingRuntime != null) {
+            try { request?.deny() } catch (_: Throwable) {}
+            try { geo?.invoke(originRaw ?: origin, false, false) } catch (_: Throwable) {}
+            toast = "正在处理上一个网页权限请求，请稍后再试"
+            return
+        }
+        // 没有明确来源就不记权限，也不放行；否则会变成一个所有站点共用的空 origin 权限
+        if (origin.isBlank()) {
+            try { request?.deny() } catch (_: Throwable) {}
+            try { geo?.invoke(originRaw ?: "", false, false) } catch (_: Throwable) {}
+            return
+        }
+        // 先记录网站申请过什么，管理页能看到，即使其中某一项被拒绝
         WebPermissionStore.markSeen(ctx, origin, keys)
         val modes = keys.associateWith { WebPermissionStore.get(ctx, origin, it) }
-        if (modes.values.any { it == WebPermissionStore.DENY }) {
+        // 按单项处理：某网站把麦克风设成拒绝，不代表它的摄像头也必须一起拒绝。
+        // 只有这次请求的所有权限都被拒绝时才整体拒绝；否则只对没被拒绝的权限走询问/允许。
+        val denied = keys.filter { modes[it] == WebPermissionStore.DENY }.toSet()
+        val usable = keys - denied
+        if (usable.isEmpty()) {
             try { request?.deny() } catch (_: Throwable) {}
             try { geo?.invoke(originRaw ?: origin, false, false) } catch (_: Throwable) {}
             return
         }
-        val allAllowed = modes.values.all { it == WebPermissionStore.ALLOW }
-        if (allAllowed && hasAppPermission(ctx, keys)) {
-            try {
-                if (request != null) request.grant(request.resources ?: emptyArray())
-                else geo?.invoke(originRaw ?: origin, true, false)
-            } catch (_: Throwable) {}
+        val allAllowed = usable.all { modes[it] == WebPermissionStore.ALLOW }
+        val ask = WebPermAsk(System.currentTimeMillis(), origin, usable, request, geo, originRaw, allAllowed)
+        if (allAllowed && hasAppPermission(ctx, usable)) {
+            grantWebAsk(ask)
             return
         }
-        val ask = WebPermAsk(System.currentTimeMillis(), origin, keys, request, geo, originRaw, allAllowed)
         webPermAsk = ask
-        if (!hasAppPermission(ctx, keys)) {
-            val need = appPermissionsFor(keys)
+        if (!hasAppPermission(ctx, usable)) {
+            val need = appPermissionsFor(usable)
             pendingRuntime = PendingRuntime(ask, need)
             try { webPermLauncher.launch(need.toTypedArray()) } catch (_: Throwable) {
                 pendingRuntime = null
@@ -793,6 +824,19 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     }
     if (showWebPerms) WebPermissionManagerDialog(
         origin = WebPermissionStore.originOf(webRef?.url ?: addr),
+        onNeedSystem = { keys ->
+            managerPermKeys = keys
+            try { managerPermLauncher.launch(appPermissionsFor(keys).toTypedArray()) }
+            catch (_: Throwable) {
+                managerPermKeys = null
+                toast = "系统权限弹窗打不开，去系统设置里开"
+            }
+        },
+        onRefresh = {
+            showWebPerms = false
+            try { webRef?.reload() } catch (_: Throwable) {}
+            toast = "已刷新网页，新的权限规则现在生效"
+        },
         onDismiss = { showWebPerms = false; permUiTick++ }
     )
 
@@ -1768,6 +1812,8 @@ private fun WebPermissionDialog(
 @Composable
 private fun WebPermissionManagerDialog(
     origin: String,
+    onNeedSystem: (Set<String>) -> Unit = {},
+    onRefresh: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -1776,6 +1822,10 @@ private fun WebPermissionManagerDialog(
     fun setMode(key: String, mode: Int) {
         WebPermissionStore.set(ctx, origin, key, mode)
         modes = modes + (key to mode)
+        // 点“允许”时如果系统权限还没开，立即把系统弹窗拉起来；否则网页这边允许了也用不了
+        if (mode == WebPermissionStore.ALLOW && !hasAppPermission(ctx, setOf(key))) {
+            onNeedSystem(setOf(key))
+        }
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1850,6 +1900,7 @@ private fun WebPermissionManagerDialog(
                     "已经打开的摄像头/麦克风不会立刻断开；改完设置后刷新网页，新规则才生效。",
                     fontSize = 10.5.sp, color = TextDim
                 )
+                TextButton(onClick = onRefresh) { Text("立即刷新网页生效") }
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
