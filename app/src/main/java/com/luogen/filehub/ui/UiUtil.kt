@@ -219,6 +219,12 @@ object Thumbs {
 
     fun peek(key: String): ImageBitmap? = cache.get(key)
 
+    /** 原图缓存 key 带指纹，外部查缓存也得用同一套拼法，否则永远查不到 */
+    fun peekFull(path: String): ImageBitmap? {
+        val stamp = try { val f = File(path); "|${f.length()}|${f.lastModified()}" } catch (_: Throwable) { "" }
+        return cache.get("full|$path$stamp")
+    }
+
     /** 让某个 key 的“失败”记录失效，下次还能再试一次 */
     fun forget(key: String) {
         try { failed.remove(key) } catch (_: Throwable) {}
@@ -261,12 +267,27 @@ object Thumbs {
                     com.luogen.filehub.data.Lgx.extract(ctx, lf)?.let { real = it.absolutePath }
                 }
             } catch (_: Throwable) {}
-            val bmp = try {
+            var bmp: Bitmap? = try {
                 decodeAny(real, 0, keepColor = true)
+            } catch (o: OutOfMemoryError) {
+                // 超大图万一还是分配失败：先扔掉全部缓存，再退成 1280 边长的高清版，
+                // 保证“看原图”永远有东西可看，不会把整个进程带走
+                dropAll()
+                null
             } catch (_: Throwable) {
                 null
             } finally {
                 gate.release()
+            }
+            if (bmp == null) {
+                bmp = try {
+                    decodeAny(real, 1280, keepColor = true)
+                } catch (o: OutOfMemoryError) {
+                    dropAll()
+                    null
+                } catch (_: Throwable) {
+                    null
+                }
             }
             bmp?.let {
                 val ib = it.asImageBitmap()
@@ -342,12 +363,31 @@ object Thumbs {
      * 系统图库因为是自己直接喂给 ImageView 才正常。
      * 所以这里统一强制解成 sRGB + ARGB_8888，解不出来再退回 BitmapFactory。
      */
+    /**
+     * 8000×8000 这种图的真实坑：以前按「短边 / 目标尺寸」取整数采样，
+     * 8000/4096 = 1，等于原尺寸解码 —— 一张图就是 256MB 位图，Compose 还要把它当纹理传给 GPU，
+     * 超过 GPU 单张纹理上限（常见 4096）会直接把进程干掉，连 Java 异常都抓不到。
+     * 所以这里统一按「总像素 + 单边长度」两个上限算 2 的幂采样，保证解出来的图既不会撑爆内存，
+     * 也不会超过 GPU 纹理上限；系统相册能看是因为它按屏幕尺寸分块采样，根本不会整张解出来。
+     */
+    private fun bestSample(w: Int, h: Int): Int {
+        if (w <= 0 || h <= 0) return 1
+        var s = 1
+        // 上限：800 万像素（ARGB 约 32MB）、单边 4096（GPU 纹理上限）
+        while (s < 64) {
+            val sw = w / s
+            val sh = h / s
+            if (sw <= 0 || sh <= 0) break
+            val px = sw.toLong() * sh.toLong()
+            if (px <= 8_000_000L && maxOf(sw, sh) <= 4096) break
+            s *= 2
+        }
+        return s
+    }
+
     fun decodeAny(path: String, req: Int, keepColor: Boolean = false): Bitmap? {
         val f = File(path)
         if (!f.exists() || f.length() == 0L) return null
-        // 原图模式（req<=0）也要设上限：8000×6000 的照片按原尺寸解是 190MB，
-        // 低端机直接 OOM 闪退。和系统图库一样，先按 4096 边长采样，画出来肉眼没区别。
-        val reqSafe = if (req <= 0) 4096 else req
         var bmp: Bitmap? = null
         if (Build.VERSION.SDK_INT >= 28) {
             try {
@@ -355,8 +395,9 @@ object Thumbs {
                 bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
                     val w = info.size.width
                     val h = info.size.height
-                    val scale = maxOf(1, minOf(w, h) / reqSafe)
-                    decoder.setTargetSampleSize(scale)
+                    // 普通缩略图按调用方要的尺寸；原图模式（req<=0）走上面的安全上限
+                    val sample = if (req <= 0) bestSample(w, h) else maxOf(bestSample(w, h), (maxOf(w, h) + req - 1) / req)
+                    decoder.setTargetSampleSize(sample)
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     if (!keepColor) {
                         try {
@@ -365,6 +406,10 @@ object Thumbs {
                         }
                     }
                 }
+            } catch (o: OutOfMemoryError) {
+                // 解到一半内存不够：先把缩略图缓存全丢掉，再让上层退回收缩图显示，绝不带着半张图继续渲染
+                dropAll()
+                bmp = null
             } catch (_: Throwable) {
                 bmp = null
             }
@@ -373,12 +418,15 @@ object Thumbs {
             bmp = try {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, opts)
-                var sample = 1
-                while (opts.outWidth / sample > reqSafe * 2 && opts.outHeight / sample > reqSafe * 2) sample *= 2
+                val sample = if (req <= 0) bestSample(opts.outWidth, opts.outHeight)
+                else maxOf(bestSample(opts.outWidth, opts.outHeight), (maxOf(opts.outWidth, opts.outHeight) + req - 1) / req)
                 BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 })
+            } catch (o: OutOfMemoryError) {
+                dropAll()
+                null
             } catch (_: Throwable) {
                 null
             }
