@@ -61,6 +61,8 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -430,6 +432,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     val sslHandlers = remember { mutableListOf<SslErrorHandler>() }
     var pendingLaunch by remember { mutableStateOf<PendingLaunch?>(null) }
     var jsDialog by remember { mutableStateOf<JsDialogState?>(null) }
+    var httpAuthAsk by remember { mutableStateOf<HttpAuthAsk?>(null) }
     var webError by remember { mutableStateOf<WebErrorInfo?>(null) }
     var blockedCount by remember { mutableIntStateOf(0) }
     var blockedNote by remember { mutableStateOf<String?>(null) }
@@ -497,6 +500,51 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         jsDialog = null
         try { d.alert?.cancel() } catch (_: Throwable) {}
         try { d.prompt?.cancel() } catch (_: Throwable) {}
+    }
+
+    fun cancelHttpAuth(showError: Boolean) {
+        val a = httpAuthAsk ?: return
+        httpAuthAsk = null
+        try { a.handler.cancel() } catch (_: Throwable) {}
+        if (showError) {
+            try { webRef?.visibility = View.INVISIBLE } catch (_: Throwable) {}
+            webError = WebErrorInfo(
+                a.url,
+                "这个网站需要登录",
+                "网站要求输入用户名和密码，取消后无法继续访问。可以点“输入用户名密码”重新登录。",
+                "HTTP 401 · Authentication Required",
+                canViewContent = false,
+                canLogin = true
+            )
+        }
+    }
+
+    fun submitHttpAuth(a: HttpAuthAsk, user: String, pass: String) {
+        httpAuthAsk = null
+        val w = webRef
+        try {
+            a.handler.proceed(user, pass)
+            toast = "正在登录 ${a.host}…"
+            // 认证成功后 WebView 不一定再走 onPageStarted（可能直接接着渲染同一个 401 页面），
+            // 所以这里留一个兜底：没有新的登录请求、也没有新错误时，把页面恢复显示，避免一直黑着。
+            try {
+                w?.postDelayed({
+                    if (httpAuthAsk == null && webError == null) {
+                        try { w.visibility = View.VISIBLE } catch (_: Throwable) {}
+                    }
+                }, 1_200L)
+            } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+            try { a.handler.cancel() } catch (_: Throwable) {}
+            try { webRef?.visibility = View.INVISIBLE } catch (_: Throwable) {}
+            webError = WebErrorInfo(
+                a.url,
+                "登录没有完成",
+                "用户名和密码没能交给网站，请重新加载后再试。",
+                "HTTP_AUTH_ERROR",
+                canLogin = true
+            )
+        }
     }
     // 进页面就在后台先扫一遍，点的时候直接弹，不用等
     LaunchedEffect(Unit) {
@@ -1051,6 +1099,85 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         )
     }
 
+    httpAuthAsk?.let { a ->
+        var user by remember(a.id) { mutableStateOf("") }
+        var pass by remember(a.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { cancelHttpAuth(true) },
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("网站需要登录", fontSize = 16.sp, color = TextMain) },
+            text = {
+                Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        a.host.ifBlank { "这个网站" },
+                        fontSize = 13.sp, color = BrandBlue, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "网站要求输入用户名和密码（HTTP 401）。登录成功后才能继续访问。",
+                        fontSize = 12.sp, color = TextDim
+                    )
+                    if (a.realm.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("登录区域：${a.realm.take(120)}", fontSize = 10.5.sp, color = TextDim)
+                    }
+                    if (a.insecure) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "注意：当前是 HTTP 明文连接，用户名和密码可能被同一网络里的人看到。",
+                            fontSize = 11.sp, color = DangerRed
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedTextField(
+                        value = user,
+                        onValueChange = { user = it },
+                        label = { Text("用户名") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Text, imeAction = ImeAction.Next
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = TextStyle(fontSize = 13.sp, color = TextMain)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = pass,
+                        onValueChange = { pass = it },
+                        label = { Text("密码") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password, imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = {
+                            if (user.isNotBlank()) submitHttpAuth(a, user, pass)
+                        }),
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = TextStyle(fontSize = 13.sp, color = TextMain)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "密码只用于这次登录，不会保存到本地。",
+                        fontSize = 10.5.sp, color = TextDim
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = user.isNotBlank(),
+                    onClick = { submitHttpAuth(a, user, pass) }
+                ) { Text("登录", color = BrandBlue) }
+            },
+            dismissButton = {
+                TextButton(onClick = { cancelHttpAuth(true) }) {
+                    Text("取消", color = TextDim)
+                }
+            }
+        )
+    }
+
     pendingLaunch?.let { p ->
         val title = when (p.kind) {
             "tel" -> "要拨打电话吗？"
@@ -1463,6 +1590,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     cancelPendingWebPerm()
                                     // 换页了，上一页的 alert/confirm/prompt 也必须结束，不能挂住页面
                                     cancelJsDialog()
+                                    // 换页了，上一页的 HTTP 登录请求也要取消，不能把 handler 悬空
+                                    cancelHttpAuth(false)
                                     blobTokens.clear()
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
@@ -1507,6 +1636,32 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                         sslBlock = SslBlock(u ?: "", why)
                                         toast = "证书有问题，已拦截；确认风险后才能继续"
                                     }
+                                }
+
+                                override fun onReceivedHttpAuthRequest(
+                                    view: WebView?,
+                                    handler: android.webkit.HttpAuthHandler?,
+                                    host: String?,
+                                    realm: String?
+                                ) {
+                                    if (handler == null) return
+                                    if (httpAuthAsk != null) {
+                                        // 同一时间只处理一个登录框，后续挑战先取消，避免两个框互相覆盖
+                                        try { handler.cancel() } catch (_: Throwable) {}
+                                        toast = "正在处理上一个登录请求，请稍后再试"
+                                        return
+                                    }
+                                    val u = view?.url ?: addr
+                                    try { view?.visibility = View.INVISIBLE } catch (_: Throwable) {}
+                                    httpAuthAsk = HttpAuthAsk(
+                                        SystemClock.uptimeMillis(),
+                                        host?.takeIf { it.isNotBlank() }
+                                            ?: (try { Uri.parse(u).host } catch (_: Throwable) { null }) ?: "",
+                                        realm ?: "",
+                                        u,
+                                        u.startsWith("http://"),
+                                        handler
+                                    )
                                 }
 
                                 override fun onReceivedError(
@@ -1928,6 +2083,19 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                         modifier = Modifier.fillMaxWidth().height(44.dp)
                                     ) { Text("仍要查看网页内容", fontSize = 13.sp) }
                                 }
+                                if (e.canLogin) {
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            webError = null
+                                            try { webRef?.loadUrl(e.url) } catch (_: Throwable) {
+                                                webError = e
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                                    ) { Text("输入用户名密码", fontSize = 13.sp) }
+                                }
                                 Spacer(Modifier.height(6.dp))
                                 Row(
                                     Modifier.fillMaxWidth(),
@@ -2165,7 +2333,18 @@ private data class WebErrorInfo(
     val title: String,
     val reasonZh: String,
     val technical: String,
-    val canViewContent: Boolean = false
+    val canViewContent: Boolean = false,
+    val canLogin: Boolean = false
+)
+
+/** HTTP 401 / 代理认证的账号密码请求；密码只放在内存，不落盘 */
+private data class HttpAuthAsk(
+    val id: Long,
+    val host: String,
+    val realm: String,
+    val url: String,
+    val insecure: Boolean,
+    val handler: android.webkit.HttpAuthHandler
 )
 
 /** 识别“看起来像 IP、但其实写坏了”的地址，避免把格式错误说成 DNS 解析失败 */
@@ -2268,7 +2447,8 @@ private fun httpWebError(url: String, code: Int, phrase: String?): WebErrorInfo 
         title = "网页返回 $code",
         reasonZh = reason,
         technical = "HTTP $code" + (phrase?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""),
-        canViewContent = true
+        canViewContent = true,
+        canLogin = code == 401 || code == 407
     )
 }
 
