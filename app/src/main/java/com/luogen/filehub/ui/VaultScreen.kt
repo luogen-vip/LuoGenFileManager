@@ -161,6 +161,7 @@ private fun VaultLock(ctx: Context, onUnlock: (SecretKey) -> Unit) {
     var fails by remember { mutableStateOf(Prefs.failedAttempts()) }
     var lockUntil by remember { mutableStateOf(Prefs.lockUntil()) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    var showRecover by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -173,6 +174,22 @@ private fun VaultLock(ctx: Context, onUnlock: (SecretKey) -> Unit) {
         VaultManager.creds().filter { it.type == "qa" }.map { it.label.ifEmpty { "问题" } }
     }
 
+    fun registerFail(what: String) {
+        val f = fails + 1
+        fails = f
+        Prefs.setFailedAttempts(f)
+        if (f % 5 == 0) {
+            val until = System.currentTimeMillis() + 60_000
+            lockUntil = until
+            Prefs.setLockUntil(until)
+            message = "连续输错 5 次，已锁定 60 秒"
+        } else {
+            message = "$what（已错 $f 次）"
+        }
+        pin = ""
+        answer = ""
+    }
+
     fun tryUnlock(payload: String) {
         if (now < lockUntil) return
         val k = VaultManager.unlock(type, payload)
@@ -181,19 +198,7 @@ private fun VaultLock(ctx: Context, onUnlock: (SecretKey) -> Unit) {
             Prefs.setLockUntil(0)
             onUnlock(k)
         } else {
-            val f = fails + 1
-            fails = f
-            Prefs.setFailedAttempts(f)
-            if (f % 5 == 0) {
-                val until = System.currentTimeMillis() + 60_000
-                lockUntil = until
-                Prefs.setLockUntil(until)
-                message = "连续输错 5 次，已锁定 60 秒"
-            } else {
-                message = "密码不正确（已错 $f 次）"
-            }
-            pin = ""
-            answer = ""
+            registerFail("密码不正确")
         }
     }
 
@@ -285,7 +290,29 @@ private fun VaultLock(ctx: Context, onUnlock: (SecretKey) -> Unit) {
                 "提示：忘记当前方式时，点上方的其他类型切换（如数字↔图案↔问答）。",
                 color = TextDim, fontSize = 11.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
+            if (types.size == 1) {
+                Spacer(Modifier.height(4.dp))
+                TextButton(onClick = { showRecover = true }, enabled = now >= lockUntil) {
+                    Text("旧版改过密码、现在进不去？点这里恢复", color = WarnAmber, fontSize = 11.sp)
+                }
+            }
         }
+    }
+
+    if (showRecover) {
+        LegacyRecoveryDialog(
+            onDismiss = { showRecover = false },
+            onRecovered = { k ->
+                Prefs.setFailedAttempts(0)
+                Prefs.setLockUntil(0)
+                showRecover = false
+                onUnlock(k)
+            },
+            onFailed = {
+                showRecover = false
+                registerFail("恢复失败")
+            }
+        )
     }
 }
 
@@ -293,6 +320,127 @@ private fun typeLabel(t: String): String = when (t) {
     "pattern" -> "图案"
     "qa" -> "问答"
     else -> "数字"
+}
+
+/** 旧版把新密码塞进旧类型，导致锁屏显示旧方式、新密码没入口；这里按“最后设置的方式”验一次并顺手改正记录 */
+@Composable
+private fun LegacyRecoveryDialog(
+    onDismiss: () -> Unit,
+    onRecovered: (SecretKey) -> Unit,
+    onFailed: () -> Unit
+) {
+    var type by remember { mutableStateOf("pattern") }
+    var pin by remember { mutableStateOf("") }
+    var pat by remember { mutableStateOf<List<Int>?>(null) }
+    var answer by remember { mutableStateOf("") }
+    var question by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    val ready = when (type) {
+        "pattern" -> (pat?.size ?: 0) >= 4
+        "pin" -> pin.length >= 4
+        else -> answer.isNotBlank()
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("旧版密码恢复") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "如果你在 v2.16.82 之前的版本里把问答改成了图案（或换了别的类型），锁屏会还显示旧方式，旧答案又打不开。" +
+                        "这里选你最后设置的那种方式，输入/画出那个新密码，能解开并自动把记录改成正确类型。",
+                    fontSize = 12.sp, color = TextDim
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("pin" to "数字", "pattern" to "图案", "qa" to "问答").forEach { (t, l) ->
+                        FilterChip(
+                            selected = type == t,
+                            onClick = { type = t; error = null },
+                            label = { Text(l) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                when (type) {
+                    "pattern" -> {
+                        Text(
+                            if (pat == null) "画出你最后设置的那个图案（至少 4 个点）"
+                            else "已记录 ${pat!!.size} 个点，确认无误就点“恢复并进入”",
+                            fontSize = 12.sp, color = TextDim
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            PatternLock { seq ->
+                                if (seq.size >= 4) { pat = seq; error = null } else error = "至少连接 4 个点"
+                            }
+                        }
+                    }
+                    "pin" -> {
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = it.filter { c -> c.isDigit() }.take(16) },
+                            singleLine = true,
+                            label = { Text("你最后设置的数字密码") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    else -> {
+                        OutlinedTextField(
+                            value = question,
+                            onValueChange = { question = it },
+                            singleLine = true,
+                            label = { Text("当时设置的问题（可留空，只用于显示）") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedTextField(
+                            value = answer,
+                            onValueChange = { answer = it },
+                            singleLine = true,
+                            label = { Text("当时设置的答案") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                error?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(it, color = DangerRed, fontSize = 12.sp)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = ready && !busy,
+                onClick = {
+                    val payload = when (type) {
+                        "pattern" -> "p:" + (pat ?: emptyList()).joinToString("-")
+                        "pin" -> pin
+                        else -> answer.trim()
+                    }
+                    busy = true
+                    error = null
+                    scope.launch {
+                        val r = withContext(Dispatchers.IO) {
+                            VaultManager.recoverLegacy(type, payload, question)
+                        }
+                        busy = false
+                        if (r == null) {
+                            onFailed()
+                        } else {
+                            onRecovered(r.key)
+                        }
+                    }
+                }
+            ) { Text(if (busy) "正在校验…" else "恢复并进入") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") } }
+    )
 }
 
 // ---------------------------------------------------------------- 图案锁

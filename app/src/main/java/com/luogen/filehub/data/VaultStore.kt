@@ -287,6 +287,45 @@ object VaultManager {
         }
     }
 
+    data class Recovery(val key: SecretKey, val repaired: Boolean, val newType: String)
+
+    /**
+     * 旧版“修改密码”把新口令塞进了旧类型里（例如问答记录里装的是图案串），导致锁屏显示旧方式、新方式又没入口。
+     * 这里按用户最后设置的那种方式去试：只要口令能解开任意一条记录，就把那条记录改成正确类型/标签，并返回主密钥。
+     * 只是把用户本来就知道的口令重新归类，不会降低安全性。
+     */
+    fun recoverLegacy(type: String, payload: String, question: String = ""): Recovery? {
+        val clean = payload.trim()
+        val valid = when (type) {
+            "pattern" -> clean.startsWith("p:") && clean.length > 2
+            "pin" -> clean.length >= 4 && clean.all { it.isDigit() }
+            else -> clean.isNotBlank()
+        }
+        if (!valid) return null
+        var hit: Cred? = null
+        var key: SecretKey? = null
+        // 只找“类型和最后设置的方式不一致”的记录，避免把另一条本来正常的备用方式误改掉
+        creds().filter { it.type != type }.forEach { c ->
+            if (key == null) {
+                val k = unwrap(c, clean)
+                if (k != null) { hit = c; key = k }
+            }
+        }
+        val c = hit ?: return null
+        val k = key ?: return null
+        val label = when (type) {
+            "pattern" -> "图案密码"
+            "pin" -> "数字密码"
+            else -> question.trim().ifBlank {
+                c.label.takeIf { it.isNotBlank() && it != "数字密码" && it != "图案密码" }
+                    ?: "问题（旧版恢复）"
+            }
+        }
+        val needFix = c.type != type || c.label != label
+        val repaired = if (needFix) replaceCred(c.id, listOf(Triple(type, label, clean)), k) else false
+        return Recovery(k, repaired, type)
+    }
+
     fun clearAll() {
         Prefs.setVaultCreds("[]")
     }
