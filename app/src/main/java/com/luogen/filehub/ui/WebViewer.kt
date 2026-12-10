@@ -109,7 +109,12 @@ private class BlobBridge(
                 mime.contains("text") -> "txt"
                 else -> "bin"
             }
-            val safe = name.ifBlank { "网页下载_${System.currentTimeMillis()}.$extGuess" }
+            // 网页给的文件名完全不可信：带 ../ 或斜杠就能写到下载目录以外，
+            // 必须去路径、去控制字符、去非法符号后再落盘
+            val clean = name.replace('\\', '/').substringAfterLast('/')
+                .map { c -> if (c.code < 32 || c in "\u0000:*?\"<>|") '_' else c }.joinToString("")
+                .trim().trimEnd('.')
+            val safe = clean.ifBlank { "网页下载_${System.currentTimeMillis()}.$extGuess" }.take(180)
             var dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             if (!dir.exists()) dir.mkdirs()
             var out = File(dir, safe)

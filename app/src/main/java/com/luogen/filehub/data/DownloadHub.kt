@@ -201,8 +201,10 @@ object DownloadHub {
         if (d != null) {
             val dir = dirOf(ctx)
             main.post {
-                runCatching { File(dir, d.name + ".part").delete() }
-                runCatching { File(dir, ".${d.name}.parts").deleteRecursively() }
+                // 清理时必须用和 start() 同一套命名（safeName 会替换非法字符，直接用原名删不掉）
+                val safe = fileName(d.name, d.id)
+                runCatching { partOf(dir, safe, d.id).delete() }
+                runCatching { partsOf(dir, safe, d.id).deleteRecursively() }
             }
         }
         update(id) { it.copy(status = DlItem.FAIL, err = "已取消下载") }
@@ -249,6 +251,10 @@ object DownloadHub {
         }
     }
 
+    /** 临时文件必须带条目 id：两个同名文件同时下载时，共用 .part/.parts 会互相写坏 */
+    private fun partOf(dir: File, safeName: String, id: Long) = File(dir, "$safeName.$id.part")
+    private fun partsOf(dir: File, safeName: String, id: Long) = File(dir, ".$safeName.$id.parts")
+
     /** 服务器给的名字不可信：去掉路径、控制字符和系统不允许的符号，免得写到下载目录外面 */
     private fun fileName(raw: String, id: Long): String {
         var n = raw.replace('\\', '/').substringAfterLast('/')
@@ -263,8 +269,8 @@ object DownloadHub {
         val job = scope.launch {
             val dir = dirOf(appCtx)
             val safeName = fileName(item.name, item.id)
-            val part = File(dir, "$safeName.part")
-            val partsDir = File(dir, ".$safeName.parts")
+            val part = partOf(dir, safeName, item.id)
+            val partsDir = partsOf(dir, safeName, item.id)
             try {
                 update(item.id) { it.copy(status = DlItem.RUN, err = null) }
 

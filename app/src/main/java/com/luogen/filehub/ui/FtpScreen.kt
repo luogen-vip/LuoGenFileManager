@@ -52,6 +52,14 @@ fun FtpScreen(ctx: Context, nav: NavStack) {
     val address = FtpManager.address
     val clients = FtpManager.clients
 
+    // 开着 FTP 时每 2 秒校一次地址：换 Wi‑Fi/热点后 IP 变了，界面要和电脑实际能连的地址一致
+    LaunchedEffect(running) {
+        while (running) {
+            FtpManager.refreshAddress()
+            kotlinx.coroutines.delay(2000)
+        }
+    }
+
     // 共享范围修改要立即生效：运行中直接用新配置重启监听端口，旧连接会断开
     fun applyRoot(whole: Boolean) {
         if (whole == rootWhole) return

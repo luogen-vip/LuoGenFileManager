@@ -147,7 +147,7 @@ object RemoteStore {
         }
         if (host.isBlank()) return null
         val defPort = when (proto) {
-            "ftp" -> 21; "ftps" -> 990; "sftp" -> 22; "smb" -> 445
+            "ftp" -> 21; "ftps" -> 21; "sftp" -> 22; "smb" -> 445
             "webdav", "alist", "webdavs" -> if (proto == "webdavs" || lower.contains("https")) 443 else 80
             else -> 0
         }
@@ -250,7 +250,7 @@ object RemoteHub {
                 "连接被服务器断开了（切后台、跳系统选择器或空闲超时都会这样），已自动重连，请再点一次"
             real is javax.net.ssl.SSLException || m.contains("ssl") || m.contains("tls") ||
                 m.contains("handshake") || m.contains("certificate") ->
-                "加密握手失败：证书不被信任，或这个端口其实不是加密端口（FTPS 常是 990，HTTPS 是 443）"
+                "加密握手失败：证书不被信任，或这个端口其实不是加密端口（FTPS 显式加密走 21，隐式走 990；HTTPS 是 443）"
             m.contains("status_logon_failure") || m.contains("status_wrong_password") ->
                 "账号或密码不对（SMB 返回登录失败），也可能是共享名写错"
             m.contains("status_access_denied") -> "没有权限：这个共享/目录不让你访问或写入"
@@ -293,7 +293,7 @@ object RemoteHub {
     }
 
     fun defaultPort(proto: String) = when (proto) {
-        "ftp" -> 21; "ftps" -> 990; "sftp" -> 22; "smb" -> 445; "webdav", "alist" -> 80; else -> 0
+        "ftp" -> 21; "ftps" -> 21; "sftp" -> 22; "smb" -> 445; "webdav", "alist" -> 80; else -> 0
     }
 
     // ---------------- WebDAV ----------------
@@ -398,6 +398,7 @@ object RemoteHub {
         }
 
         override fun upload(file: File, folder: String) {
+            // pathUrl 会逐段 URL 编码（空格转 %20），这里直接给原始名，别二次编码
             val c = conn(pathUrl(folder.trimEnd('/') + "/" + file.name), "PUT")
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/octet-stream")
@@ -431,10 +432,13 @@ object RemoteHub {
     // ---------------- FTP / FTPS ----------------
     private class FtpFs(val e: RemoteEntry, val secure: Boolean) : RemoteFs {
         private val client: org.apache.commons.net.ftp.FTPClient by lazy {
-            val c = if (secure) org.apache.commons.net.ftp.FTPSClient(false) else org.apache.commons.net.ftp.FTPClient()
+            val port = if (e.port > 0) e.port else 21
+            // 990 是隐式 FTPS（连上就是 TLS）；其余端口按显式 FTPS（AUTH TLS）处理，
+            // 以前一律按显式、默认又填 990，连隐式服务器会直接握手失败
+            val implicitTls = secure && port == 990
+            val c = if (secure) org.apache.commons.net.ftp.FTPSClient(implicitTls) else org.apache.commons.net.ftp.FTPClient()
             c.connectTimeout = 12000
             c.defaultTimeout = 20000
-            val port = if (e.port > 0) e.port else if (secure) 990 else 21
             c.connect(reachableAddress(e.host, port), port)
             if (secure) {
                 try { (c as org.apache.commons.net.ftp.FTPSClient).execPBSZ(0L); c.execPROT("P") } catch (_: Throwable) {}
@@ -487,14 +491,21 @@ object RemoteHub {
         }
 
         override fun rename(node: RemoteNode, newName: String) {
+            // 顶层 /a.txt 的 parent 是空串：目标必须仍是根目录下的 /b.txt，
+            // 不能拼成相对名（相对名会按当前工作目录解析，偶尔就落到别的目录）
             val parent = node.path.substringBeforeLast('/', "")
-            val target = (if (parent.isEmpty()) "" else "$parent/") + newName
+            val target = (if (parent.isEmpty()) "/" else "$parent/") + newName
             if (!client.rename(node.path, target)) throw RuntimeException("rename failed ${client.replyString}")
         }
 
         override fun mkdir(folder: String) {
-            if (!client.makeDirectory(folder) && !client.changeWorkingDirectory(folder))
-                throw RuntimeException("mkdir failed ${client.replyString}")
+            if (client.makeDirectory(folder)) return
+            // 已存在时 makeDirectory 返回 false：以前用 changeWorkingDirectory 判存在，
+            // 但会把会话的当前目录改到新目录，后面的相对路径操作全跟着跑偏
+            val prev = try { client.printWorkingDirectory() } catch (_: Throwable) { null }
+            val exists = try { client.changeWorkingDirectory(folder) } catch (_: Throwable) { false }
+            if (prev != null) runCatching { client.changeWorkingDirectory(prev) }
+            if (!exists) throw RuntimeException("mkdir failed ${client.replyString}")
         }
 
         override fun close() = try { client.disconnect() } catch (_: Throwable) {}
@@ -534,12 +545,13 @@ object RemoteHub {
 
         override fun download(node: RemoteNode, out: File) {
             out.parentFile?.mkdirs()
-            ch.get(node.path, out.outputStream())
+            // 必须关掉输出流：不关的话最后一段数据留在缓冲里，文件会是截断的
+            out.outputStream().use { os -> ch.get(node.path, os) }
         }
 
         override fun upload(file: File, folder: String) {
             val p = (if (folder.endsWith("/")) folder else "$folder/") + file.name
-            ch.put(file.inputStream(), p)
+            file.inputStream().use { ins -> ch.put(ins, p) }
         }
 
         override fun delete(node: RemoteNode) {
@@ -548,7 +560,7 @@ object RemoteHub {
 
         override fun rename(node: RemoteNode, newName: String) {
             val parent = node.path.substringBeforeLast('/', "")
-            val target = (if (parent.isEmpty()) "" else "$parent/") + newName
+            val target = (if (parent.isEmpty()) "/" else "$parent/") + newName
             ch.rename(node.path, target)
         }
 
@@ -578,9 +590,16 @@ object RemoteHub {
             return s
         }
 
+        // 同一个共享只连一次并复用：以前每个操作都 connectShare 且从不关闭，
+        // 连续浏览/下载几十个文件就会把服务器的会话数耗光
+        private val shares = HashMap<String, com.hierynomus.smbj.share.DiskShare>()
+
         private fun shareOf(path: String, defShare: String): com.hierynomus.smbj.share.DiskShare {
             val shareName = path.trim('/').substringBefore('/').ifBlank { defShare.trim('/').substringBefore('/') }
-            return session().connectShare(shareName) as com.hierynomus.smbj.share.DiskShare
+            shares[shareName]?.let { return it }
+            val sh = session().connectShare(shareName) as com.hierynomus.smbj.share.DiskShare
+            shares[shareName] = sh
+            return sh
         }
 
         private fun subOf(path: String): String = path.trim('/').substringAfter('/', "")
@@ -591,7 +610,7 @@ object RemoteHub {
             if (full.isBlank()) throw RuntimeException("SMB 需要填写共享名，例如 share 或 share/子目录")
             val shareName = full.substringBefore('/')
             val sub = full.substringAfter('/', "").trim('/')
-            val sh = session().connectShare(shareName) as com.hierynomus.smbj.share.DiskShare
+            val sh = shareOf(full, e.path)
             // 路径必须带上共享名：下载/删除/重命名都靠第一段找共享，丢了就全失败
             val prefix = shareName + "/" + (if (sub.isEmpty()) "" else "$sub/")
             return sh.list(sub).map {
@@ -650,6 +669,8 @@ object RemoteHub {
         }
 
         override fun close() {
+            shares.values.forEach { try { it.close() } catch (_: Throwable) {} }
+            shares.clear()
             try { connection?.close() } catch (_: Throwable) {}
         }
     }

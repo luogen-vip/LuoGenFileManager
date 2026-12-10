@@ -24,6 +24,13 @@ object FileOps {
         false
     }
 
+    /** 两个 File 是否同一个 inode（大小写不敏感的系统上 a.txt / A.txt 就是同一个） */
+    private fun sameFile(a: File, b: File): Boolean = try {
+        val x = android.system.Os.stat(a.absolutePath)
+        val y = android.system.Os.stat(b.absolutePath)
+        x.st_dev == y.st_dev && x.st_ino == y.st_ino
+    } catch (_: Throwable) { false }
+
     fun uniqueTarget(dir: File, name: String): File {
         var f = File(dir, name)
         if (!f.exists()) return f
@@ -230,7 +237,25 @@ object FileOps {
         if (clean.contains('/') || clean.contains('\\')) return "名称不能包含斜杠"
         if (clean == src.name) return null
         val target = File(src.parentFile, clean)
-        if (target.exists()) return "同目录下已存在同名文件"
+        if (target.exists()) {
+            // 大小写不敏感的文件系统（FAT / 手机内部存储）上，a.txt → A.txt 会被判“已存在”，
+            // 但这其实是同一个文件：必须经临时名绕一圈，否则用户永远改不了大小写
+            if (!sameFile(src, target)) return "同目录下已存在同名文件"
+            Prefs.rememberOriginal(src.absolutePath, src.name)
+            val tmp = File(src.parentFile, ".lgx-rename-" + System.nanoTime())
+            if (!src.renameTo(tmp)) return "重命名失败（可能被占用或没有权限）"
+            if (!tmp.renameTo(target)) {
+                try { tmp.renameTo(src) } catch (_: Throwable) {}
+                return "重命名失败（可能被占用或没有权限）"
+            }
+            Prefs.moveOriginal(item.path, target.absolutePath)
+            if (Prefs.isFav(item.path)) {
+                Prefs.removeFav(item.path)
+                Prefs.addFav(target.absolutePath)
+            }
+            afterRename(item.path, target.absolutePath)
+            return null
+        }
         // 第一次改名时把真实原名记下来，后面“恢复默认名”才有依据
         Prefs.rememberOriginal(src.absolutePath, src.name)
         if (!src.renameTo(target)) return "重命名失败（可能被占用或没有权限）"

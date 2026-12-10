@@ -186,7 +186,16 @@ object FtpManager {
         refreshNotification()
     }
 
+    /** 网络切了（Wi‑Fi 换热点等）IP 会变：地址栏和通知都要重算，别让电脑连旧 IP */
+    fun refreshAddress() {
+        val s = server
+        val c = appCtx
+        val cfg = try { if (c != null) Prefs.ftpSettings(c) else null } catch (_: Throwable) { null }
+        address = if (running && s != null && cfg != null) "ftp://${s.localIp}:${cfg.port}" else ""
+    }
+
     fun buildNotification(ctx: Context): Notification {
+        runCatching { refreshAddress() }
         val nm = ctx.getSystemService(NotificationManager::class.java)
         val ch = "luogen_ftp"
         if (Build.VERSION.SDK_INT >= 26) {
@@ -248,7 +257,8 @@ class FtpServer(
     private var serverSocket: ServerSocket? = null
     private val clientSockets = CopyOnWriteArrayList<Socket>()
     @Volatile private var alive = true
-    val localIp: String = findLocalIp()
+    // 每次现查：开着 FTP 时切 Wi‑Fi/热点，PASV 回的地址必须跟着变，否则电脑端连的还是旧 IP
+    val localIp: String get() = findLocalIp()
 
     fun start() {
         val s = ServerSocket()
@@ -367,6 +377,7 @@ class FtpServer(
                     }
                     "PASV" -> {
                         closeQuietly(pasv)
+                        if (localIp == "127.0.0.1") { reply("425 没有局域网地址：先连上 Wi‑Fi 或热点再开 FTP"); continue }
                         val ds = ServerSocket(0, 1, InetAddress.getByName(localIp))
                         pasv = ds
                         val p = ds.localPort
@@ -374,25 +385,31 @@ class FtpServer(
                     }
                     "EPSV" -> {
                         closeQuietly(pasv)
+                        if (localIp == "127.0.0.1") { reply("425 没有局域网地址：先连上 Wi‑Fi 或热点再开 FTP"); continue }
                         val ds = ServerSocket(0, 1, InetAddress.getByName(localIp))
                         pasv = ds
                         reply("229 Entering Extended Passive Mode (|||${ds.localPort}|)")
                     }
                     "PORT" -> {
                         val nums = arg.split(',').mapNotNull { it.trim().toIntOrNull() }
-                        if (nums.size >= 6) {
-                            active = InetAddress.getByName(nums.take(4).joinToString("."))
-                            activePort = nums[4] * 256 + nums[5]
-                            reply("200 PORT OK")
+                        if (nums.size >= 6 && nums.all { it in 0..255 }) {
+                            val host = nums.take(4).joinToString(".")
+                            // 主动模式只接受控制连接同一个地址，避免被当成跳板连内网其它机器
+                            if (host != ip) reply("501 主动模式地址必须与控制连接一致")
+                            else {
+                                active = InetAddress.getByName(host)
+                                activePort = nums[4] * 256 + nums[5]
+                                reply("200 PORT OK")
+                            }
                         } else reply("501 参数错误")
                     }
                     "EPRT" -> {
                         val parts = arg.split('|')
-                        if (parts.size >= 4) {
+                        if (parts.size >= 4 && parts[2] == ip) {
                             active = InetAddress.getByName(parts[2])
                             activePort = parts[3].toIntOrNull() ?: 0
                             reply("200 EPRT OK")
-                        } else reply("501 参数错误")
+                        } else reply("501 参数错误（地址须与控制连接一致）")
                     }
                     "LIST", "NLST", "MLSD" -> {
                         val target = if (arg.isBlank()) cwd else resolve(cwd, arg)
@@ -451,13 +468,14 @@ class FtpServer(
                     "RETR" -> {
                         val f = resolve(cwd, arg)
                         if (f == null || !f.isFile) { reply("550 文件不存在"); continue }
+                        if (rest > f.length()) { rest = 0; reply("550 续传位置超出文件大小"); continue }
                         val data = openData(pasv, active, activePort)
                         pasv = null
                         if (data == null) { reply("425 无法建立数据连接"); continue }
                         reply("150 正在发送 ${f.name}")
                         try {
                             RandomAccessFile(f, "r").use { raf ->
-                                if (rest > 0) raf.seek(rest.coerceAtMost(f.length()))
+                                if (rest > 0) raf.seek(rest)
                                 val outS = BufferedOutputStream(data.getOutputStream())
                                 val buf = ByteArray(64 * 1024)
                                 while (true) {
@@ -477,6 +495,8 @@ class FtpServer(
                     }
                     "STOR", "APPE" -> {
                         if (cfg.readOnly) { reply("550 只读模式，禁止上传"); continue }
+                        // REST 只对上一条 RETR 有意义；留着会让之后的下载莫名从中间开始
+                        rest = 0
                         val f = resolve(cwd, arg, allowMissing = true)
                         if (f == null) { reply("550 路径非法"); continue }
                         val data = openData(pasv, active, activePort)
@@ -510,7 +530,7 @@ class FtpServer(
                     "MKD", "XMKD" -> {
                         if (cfg.readOnly) { reply("550 只读模式"); continue }
                         val f = resolve(cwd, arg, allowMissing = true)
-                        if (f != null && (f.mkdirs() || f.isDirectory)) reply("257 已创建") else reply("550 创建失败")
+                        if (f != null && (f.mkdirs() || f.isDirectory)) reply("257 \"/${rel(f)}\" 已创建") else reply("550 创建失败")
                     }
                     "RMD", "XRMD" -> {
                         if (cfg.readOnly) { reply("550 只读模式"); continue }
@@ -546,10 +566,11 @@ class FtpServer(
         return try {
             when {
                 pasv != null -> {
-                    pasv.soTimeout = 30000
-                    val s = pasv.accept()
-                    closeQuietly(pasv)
-                    s
+                    // 无论 accept 成功还是超时/被关，监听套接字都要关掉，否则每次失败漏一个端口
+                    try {
+                        pasv.soTimeout = 30000
+                        pasv.accept()
+                    } finally { closeQuietly(pasv) }
                 }
                 active != null && activePort > 0 -> Socket(active, activePort, InetAddress.getByName(localIp), 0).apply { soTimeout = 30000 }
                 else -> null
@@ -558,6 +579,9 @@ class FtpServer(
     }
 
     private fun resolve(base: File, arg: String, allowMissing: Boolean = false): File? {
+        // root 本身可能是软链（/sdcard 之类）：必须拿 canonical 路径比，
+        // 否则 canonical 出来的子路径永远不等于 root.path，所有命令都会 550
+        val rootReal = try { root.canonicalPath } catch (_: Throwable) { root.absolutePath }
         val raw = arg.trim().trim('"')
         val f = when {
             raw.isEmpty() -> base
@@ -566,7 +590,7 @@ class FtpServer(
         }
         return try {
             val c = f.canonicalFile
-            if (c.path == root.path || c.path.startsWith(root.path + File.separator)) {
+            if (c.path == rootReal || c.path.startsWith(rootReal + File.separator)) {
                 if (!allowMissing && !c.exists()) null else c
             } else null
         } catch (_: Throwable) { null }
