@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Environment
+import android.os.Build
 import android.os.Message
 import android.os.SystemClock
 import android.provider.Settings
@@ -81,6 +82,9 @@ import com.luogen.filehub.data.DownloadHub
 import com.luogen.filehub.data.SearchIntent
 import com.luogen.filehub.data.WebUa
 import com.luogen.filehub.data.WebPermissionStore
+import com.luogen.filehub.data.WebNotify
+import com.luogen.filehub.data.WebNotifyAskData
+import com.luogen.filehub.data.WebNotifyBridge
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.model.FileItem
 import java.io.File
@@ -434,6 +438,13 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var jsDialog by remember { mutableStateOf<JsDialogState?>(null) }
     var httpAuthAsk by remember { mutableStateOf<HttpAuthAsk?>(null) }
     var webError by remember { mutableStateOf<WebErrorInfo?>(null) }
+    // 网页通知：JS 兼容层把 Notification 请求转到这里，用户决定后再发系统通知
+    var webNotifyAsk by remember { mutableStateOf<WebNotifyAskData?>(null) }
+    var pendingNotifyAsk by remember { mutableStateOf<WebNotifyAskData?>(null) }
+    var pendingNotifyMode by remember { mutableStateOf<String?>(null) }
+    val notifyBridge = remember {
+        WebNotifyBridge(ctx, { webRef }) { a -> webNotifyAsk = a }
+    }
     var blockedCount by remember { mutableIntStateOf(0) }
     var blockedNote by remember { mutableStateOf<String?>(null) }
     // blob 下载的一次性令牌；只有 App 自己发起的下载流程才能写文件（可同时支持多个下载）
@@ -546,6 +557,26 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             )
         }
     }
+    fun cancelNotifyFlow() {
+        val a = webNotifyAsk
+        val p = pendingNotifyAsk
+        webNotifyAsk = null
+        pendingNotifyAsk = null
+        pendingNotifyMode = null
+        if (a != null) notifyBridge.complete(a.jsId, "denied")
+        if (p != null && p.jsId != a?.jsId) notifyBridge.complete(p.jsId, "denied")
+    }
+
+    fun openNotifySettings() {
+        try {
+            ctx.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+            })
+        } catch (_: Throwable) {
+            toast = "打不开系统通知设置，请到系统设置 → 应用 → 罗根文件管家 → 通知里开启"
+        }
+    }
+
     // 进页面就在后台先扫一遍，点的时候直接弹，不用等
     LaunchedEffect(Unit) {
         withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -660,6 +691,76 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         if (keys != null) {
             toast = if (hasAppPermission(ctx, keys)) "系统权限已授予，网页这边允许才会真正生效"
             else "系统权限没有授予，网页这边即使允许也用不了"
+        }
+    }
+
+    val notifyPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val a = pendingNotifyAsk
+        val mode = pendingNotifyMode
+        pendingNotifyAsk = null
+        pendingNotifyMode = null
+        if (a != null) {
+            if (granted) {
+                notifyBridge.allowOnce(a.origin)
+                notifyBridge.complete(a.jsId, "granted")
+                toast = "网页通知已开启"
+            } else {
+                // 用户对站点选了「始终允许」，但系统通知没给：保留站点选择，
+                // 以后用户在系统设置里打开通知，这个站点就能直接发，不再重复问。
+                if (mode == "allow" || mode == "system") {
+                    WebPermissionStore.set(ctx, a.origin, WebPermissionStore.NOTIFY, WebPermissionStore.ALLOW)
+                }
+                notifyBridge.complete(a.jsId, "denied")
+                toast = "系统通知权限没有授予，网页通知这次不能发"
+            }
+        }
+    }
+
+    fun finishNotifyChoice(a: WebNotifyAskData, mode: String) {
+        webNotifyAsk = null
+        when (mode) {
+            "deny" -> {
+                WebPermissionStore.set(ctx, a.origin, WebPermissionStore.NOTIFY, WebPermissionStore.DENY)
+                notifyBridge.complete(a.jsId, "denied")
+                toast = "已拒绝这个网页的通知"
+            }
+            else -> {
+                if (mode == "allow" || mode == "system") {
+                    WebPermissionStore.set(ctx, a.origin, WebPermissionStore.NOTIFY, WebPermissionStore.ALLOW)
+                } else if (mode == "ask") {
+                    WebPermissionStore.set(ctx, a.origin, WebPermissionStore.NOTIFY, WebPermissionStore.ASK)
+                }
+                if (WebNotify.systemAllowed(ctx)) {
+                    notifyBridge.allowOnce(a.origin)
+                    notifyBridge.complete(a.jsId, "granted")
+                    toast = "网页通知已允许"
+                    return
+                }
+                // Android 13+ 运行时权限还没给：先拉系统授权，回来再答复网页
+                val needRuntime = Build.VERSION.SDK_INT >= 33 &&
+                    ContextCompat.checkSelfPermission(
+                        ctx, Manifest.permission.POST_NOTIFICATIONS
+                    ) != PackageManager.PERMISSION_GRANTED
+                if (needRuntime) {
+                    pendingNotifyAsk = a
+                    pendingNotifyMode = mode
+                    try {
+                        notifyPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } catch (_: Throwable) {
+                        pendingNotifyAsk = null
+                        pendingNotifyMode = null
+                        notifyBridge.complete(a.jsId, "denied")
+                        toast = "系统通知权限弹窗打不开，请到系统设置里开启"
+                    }
+                } else {
+                    // 通知被系统/通知渠道关掉了，运行时权限也救不了，只能去设置
+                    openNotifySettings()
+                    notifyBridge.complete(a.jsId, "denied")
+                    toast = "系统通知被关闭，去设置里打开后再试"
+                }
+            }
         }
     }
 
@@ -1263,6 +1364,22 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             }
         )
     }
+    webNotifyAsk?.takeIf { pendingNotifyAsk == null }?.let { a ->
+        WebNotifyPermissionDialog(
+            ask = a,
+            onPick = { mode -> finishNotifyChoice(a, mode) },
+            onDismiss = {
+                if (a.needsSystem) {
+                    // 站点本身是「始终允许」，这里只是系统通知没开；
+                    // 用户点取消不能反手把站点改成「拒绝」。
+                    webNotifyAsk = null
+                    notifyBridge.complete(a.jsId, "denied")
+                } else {
+                    finishNotifyChoice(a, "deny")
+                }
+            }
+        )
+    }
     if (showWebPerms) WebPermissionManagerDialog(
         origin = WebPermissionStore.originOf(webRef?.url ?: addr),
         onNeedSystem = { keys ->
@@ -1592,6 +1709,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     cancelJsDialog()
                                     // 换页了，上一页的 HTTP 登录请求也要取消，不能把 handler 悬空
                                     cancelHttpAuth(false)
+                                    // 换页了：上一页没答复的通知权限请求也要结束，并绑定新页面的来源
+                                    cancelNotifyFlow()
+                                    if (!url.isNullOrBlank()) {
+                                        notifyBridge.bind(WebPermissionStore.originOf(url), url)
+                                        notifyBridge.inject(v)
+                                    }
                                     blobTokens.clear()
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
@@ -1713,6 +1836,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     super.onPageFinished(v, url)
                                     val pgTitle = v?.title
                                     if (!pgTitle.isNullOrBlank()) title = pgTitle
+                                    // 文档开始注入没生效（老内核/缓存页）时，页面结束再补一次
+                                    notifyBridge.inject(v)
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 网页的 navigator.clipboard 在 WebView 里会被系统直接拒（就是你看到的那句“请开启剪贴板权限”）。
                                     // 装一个转发：网页以为复制成功了，实际写进系统剪贴板。
@@ -1823,6 +1948,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 ),
                                 "AndroidBridge"
                             )
+                            addJavascriptInterface(notifyBridge, "LuogenNotify")
                             webChromeClient = object : WebChromeClient() {
                                 // 网页要摄像头/麦克风（扫码、语音、直播）就给它，不然点了没反应
                                 override fun onPermissionRequest(request: PermissionRequest?) {
@@ -2470,13 +2596,15 @@ private data class PendingRuntime(
 private val WEB_PERM_ORDER = listOf(
     WebPermissionStore.CAMERA,
     WebPermissionStore.MIC,
-    WebPermissionStore.LOCATION
+    WebPermissionStore.LOCATION,
+    WebPermissionStore.NOTIFY
 )
 
 private fun webPermLabel(key: String): String = when (key) {
     WebPermissionStore.CAMERA -> "摄像头"
     WebPermissionStore.MIC -> "麦克风"
     WebPermissionStore.LOCATION -> "位置信息"
+    WebPermissionStore.NOTIFY -> "网页通知"
     else -> key
 }
 
@@ -2484,6 +2612,7 @@ private fun webPermDesc(key: String): String = when (key) {
     WebPermissionStore.CAMERA -> "网页想拍照、录像或扫码"
     WebPermissionStore.MIC -> "网页想录音、语音输入或通话"
     WebPermissionStore.LOCATION -> "网页想读取你当前的位置"
+    WebPermissionStore.NOTIFY -> "网页想向系统通知栏发送提醒"
     else -> ""
 }
 
@@ -2498,6 +2627,9 @@ private fun appPermissionsFor(keys: Set<String>): List<String> {
         out.add(Manifest.permission.ACCESS_FINE_LOCATION)
         out.add(Manifest.permission.ACCESS_COARSE_LOCATION)
     }
+    if (WebPermissionStore.NOTIFY in keys) {
+        out.add(Manifest.permission.POST_NOTIFICATIONS)
+    }
     return out.distinct()
 }
 
@@ -2509,6 +2641,7 @@ private fun hasAppPermission(ctx: Context, keys: Set<String>): Boolean {
         !yes(Manifest.permission.ACCESS_FINE_LOCATION) &&
         !yes(Manifest.permission.ACCESS_COARSE_LOCATION)
     ) return false
+    if (WebPermissionStore.NOTIFY in keys && !WebNotify.systemAllowed(ctx)) return false
     return true
 }
 
@@ -2583,6 +2716,81 @@ private fun WebPermissionDialog(
                     ) { Text("始终允许", color = BrandBlue) }
                 }
             }
+        }
+    )
+}
+
+@Composable
+private fun WebNotifyPermissionDialog(
+    ask: WebNotifyAskData,
+    onPick: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val origin = webOriginLabel(ask.origin)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                if (ask.needsSystem) "系统通知还没开启" else "网页请求通知权限",
+                fontSize = 16.sp, color = TextMain
+            )
+        },
+        text = {
+            Column(Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
+                Text(origin, fontSize = 13.sp, color = BrandBlue, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (ask.needsSystem)
+                        "这个网站已经允许发通知，但罗根文件管家的系统通知被关闭了。去系统设置打开后，网站的通知才能显示。"
+                    else
+                        "网站想通过罗根文件管家向系统通知栏发送提醒。通知标题会显示，来源站点也会单独标注，避免冒充其他应用。",
+                    fontSize = 12.sp, color = if (ask.needsSystem) DangerRed else TextDim
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "说明：这是网页通知，不是网站后台推送。只有网页正在运行并且主动调用通知时才会发；关掉网页后不会再收到网站的新消息。",
+                    fontSize = 10.5.sp, color = TextDim
+                )
+                if (!ask.needsSystem) {
+                    Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = { onPick("allow") },
+                        colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    ) { Text("始终允许", fontSize = 13.sp) }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onPick("ask") },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(42.dp)
+                    ) { Text("每次询问", fontSize = 13.sp) }
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onPick("once") },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(42.dp)
+                    ) { Text("仅这次", fontSize = 13.sp) }
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = { onPick("deny") },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("拒绝", fontSize = 13.sp, color = DangerRed) }
+                }
+            }
+        },
+        confirmButton = {
+            if (ask.needsSystem) {
+                TextButton(onClick = { onPick("system") }) { Text("去开启", color = BrandBlue) }
+            } else {
+                TextButton(onClick = onDismiss) { Text("取消", color = TextDim) }
+            }
+        },
+        dismissButton = if (ask.needsSystem) {
+            { TextButton(onClick = onDismiss) { Text("取消", color = TextDim) } }
+        } else {
+            null
         }
     )
 }

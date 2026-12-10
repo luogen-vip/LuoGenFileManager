@@ -5,7 +5,7 @@ import android.net.Uri
 import android.webkit.PermissionRequest
 
 /**
- * 网页权限记忆：按「站点 + 摄像头/麦克风/位置」分别保存。
+ * 网页权限记忆：按「站点 + 摄像头/麦克风/位置/通知」分别保存。
  * 只存三种状态：每次询问 / 允许 / 拒绝。网页的真实授权仍由 WebView 的
  * PermissionRequest 控制，这里只决定要不要弹窗、以及弹窗的默认答案。
  */
@@ -17,6 +17,7 @@ object WebPermissionStore {
     const val CAMERA = "camera"
     const val MIC = "microphone"
     const val LOCATION = "location"
+    const val NOTIFY = "notify"
 
     private const val PREFS = "web_permissions"
     private const val SEEN_PREFIX = "seen|"
@@ -66,7 +67,7 @@ object WebPermissionStore {
     }
 
     fun all(ctx: Context, origin: String): Map<String, Int> =
-        listOf(CAMERA, MIC, LOCATION).associateWith { get(ctx, origin, it) }
+        listOf(CAMERA, MIC, LOCATION, NOTIFY).associateWith { get(ctx, origin, it) }
 
     fun markSeen(ctx: Context, origin: String, perms: Collection<String>) {
         if (origin.isBlank() || perms.isEmpty()) return
@@ -85,7 +86,7 @@ object WebPermissionStore {
     fun clearOrigin(ctx: Context, origin: String) {
         try {
             val e = prefs(ctx).edit()
-            for (p in listOf(CAMERA, MIC, LOCATION)) e.remove(key(origin, p))
+            for (p in listOf(CAMERA, MIC, LOCATION, NOTIFY)) e.remove(key(origin, p))
             e.remove(SEEN_PREFIX + origin)
             e.apply()
         } catch (_: Throwable) {}
