@@ -1,14 +1,17 @@
 package com.luogen.filehub.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Environment
 import android.os.Message
+import android.provider.Settings
 import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -26,12 +29,14 @@ import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -69,6 +74,7 @@ import com.luogen.filehub.data.BrowseHistory
 import com.luogen.filehub.data.DownloadHub
 import com.luogen.filehub.data.SearchIntent
 import com.luogen.filehub.data.WebUa
+import com.luogen.filehub.data.WebPermissionStore
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.model.FileItem
 import java.io.File
@@ -260,6 +266,11 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var showHistory by remember { mutableStateOf(false) }
     var showUa by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
+    // 网页权限：系统权限先走系统弹窗，再由这里的网页权限弹窗决定给不给这个站点
+    var webPermAsk by remember { mutableStateOf<WebPermAsk?>(null) }
+    var pendingRuntime by remember { mutableStateOf<PendingRuntime?>(null) }
+    var showWebPerms by remember { mutableStateOf(false) }
+    var permUiTick by remember { mutableIntStateOf(0) }
     var openTargets by remember { mutableStateOf<List<OpenTarget>?>(null) }
     val pickScope = rememberCoroutineScope()
     var pickLoading by remember { mutableStateOf(false) }
@@ -344,6 +355,103 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                 secMixed = n.coerceAtLeast(0)
             }
         } catch (_: Throwable) {}
+    }
+
+    val webPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val p = pendingRuntime
+        pendingRuntime = null
+        if (p != null) {
+            val stillPending = webPermAsk?.id == p.ask.id
+            val ok = hasAppPermission(ctx, p.ask.keys)
+            if (ok && stillPending) {
+                webPermAsk = p.ask
+            } else {
+                // 系统权限被拒 / 页面已经切走：这个网页请求必须明确拒绝，不能悬着
+                try { p.ask.request?.deny() } catch (_: Throwable) {}
+                try { p.ask.geo?.invoke(p.ask.geoOrigin ?: p.ask.origin, false, false) } catch (_: Throwable) {}
+                if (!ok) toast = "系统没有授予" + p.ask.keys.joinToString("、") { webPermLabel(it) } + "，网页权限已拒绝"
+            }
+        }
+    }
+
+    fun denyWebAsk(ask: WebPermAsk) {
+        try { ask.request?.deny() } catch (_: Throwable) {}
+        try { ask.geo?.invoke(ask.geoOrigin ?: ask.origin, false, false) } catch (_: Throwable) {}
+    }
+
+    fun grantWebAsk(ask: WebPermAsk) {
+        try {
+            val req = ask.request
+            if (req != null) req.grant(req.resources)
+            else ask.geo?.invoke(ask.geoOrigin ?: ask.origin, true, false)
+        } catch (_: Throwable) {}
+    }
+
+    fun finishWebAsk(ask: WebPermAsk, selected: Set<String>, remember: Boolean, allow: Boolean) {
+        if (remember) {
+            ask.keys.forEach { key ->
+                WebPermissionStore.set(ctx, ask.origin, key,
+                    if (allow && key in selected) WebPermissionStore.ALLOW else WebPermissionStore.DENY)
+            }
+        }
+        if (!allow || selected.isEmpty()) {
+            denyWebAsk(ask)
+        } else {
+            try {
+                val req = ask.request
+                if (req != null) {
+                    val grant = req.resources.filter { r ->
+                        val k = WebPermissionStore.keyOf(r)
+                        (k != null && k in selected) || r == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                    }
+                    if (grant.isEmpty()) req.deny() else req.grant(grant.toTypedArray())
+                } else {
+                    ask.geo?.invoke(ask.geoOrigin ?: ask.origin, true, false)
+                }
+            } catch (_: Throwable) {
+                denyWebAsk(ask)
+            }
+        }
+        webPermAsk = null
+    }
+
+    fun askWebPermission(originRaw: String?, keys: Set<String>, request: PermissionRequest?, geo: GeolocationPermissions.Callback?) {
+        val origin = WebPermissionStore.originOf(originRaw)
+        WebPermissionStore.markSeen(ctx, origin, keys)
+        val modes = keys.associateWith { WebPermissionStore.get(ctx, origin, it) }
+        if (modes.values.any { it == WebPermissionStore.DENY }) {
+            try { request?.deny() } catch (_: Throwable) {}
+            try { geo?.invoke(originRaw ?: origin, false, false) } catch (_: Throwable) {}
+            return
+        }
+        if (modes.values.all { it == WebPermissionStore.ALLOW }) {
+            try {
+                if (request != null) request.grant(request.resources)
+                else geo?.invoke(originRaw ?: origin, true, false)
+            } catch (_: Throwable) {}
+            return
+        }
+        val ask = WebPermAsk(System.currentTimeMillis(), origin, keys, request, geo, originRaw)
+        webPermAsk = ask
+        if (!hasAppPermission(ctx, keys)) {
+            val need = appPermissionsFor(keys)
+            pendingRuntime = PendingRuntime(ask, need)
+            try { webPermLauncher.launch(need.toTypedArray()) } catch (_: Throwable) {
+                pendingRuntime = null
+                webPermAsk = null
+                denyWebAsk(ask)
+                toast = "系统权限弹窗打不开，已拒绝这个网页的请求"
+            }
+        }
+    }
+
+    fun cancelPendingWebPerm() {
+        val ask = webPermAsk ?: return
+        webPermAsk = null
+        pendingRuntime = null
+        denyWebAsk(ask)
     }
 
     val roleLauncher = rememberLauncherForActivityResult(
@@ -496,6 +604,25 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         }
     )
 
+    webPermAsk?.let { ask ->
+        WebPermissionDialog(
+            ask = ask,
+            onDecision = { selected, remember, allow ->
+                finishWebAsk(ask, selected, remember, allow)
+                permUiTick++
+            },
+            onDismiss = {
+                // 点外面/返回：只拒绝这一次，不替用户记住
+                finishWebAsk(ask, emptySet(), false, false)
+                permUiTick++
+            }
+        )
+    }
+    if (showWebPerms) WebPermissionManagerDialog(
+        origin = WebPermissionStore.originOf(webRef?.url ?: addr),
+        onDismiss = { showWebPerms = false; permUiTick++ }
+    )
+
     LaunchedEffect(dlHint) {
         val t = dlHint ?: return@LaunchedEffect
         kotlinx.coroutines.delay(3200)
@@ -574,6 +701,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                             })
                             DropdownMenuItem(text = { Text("网站安全信息") }, onClick = {
                                 showMore = false; showSecInfo = true
+                            })
+                            DropdownMenuItem(text = { Text("网页权限") }, onClick = {
+                                showMore = false; showWebPerms = true
                             })
                             DropdownMenuItem(
                                 text = { Text(if (BrowserRole.isDefault(ctx)) "已是默认浏览器" else "设为默认浏览器") },
@@ -790,6 +920,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
 
                                 override fun onPageStarted(v: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(v, url, favicon)
+                                    // 换页了：上一页还没答复的权限请求必须立刻拒绝，不能带到新页面
+                                    cancelPendingWebPerm()
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
                                     addrErr = null
@@ -944,14 +1076,33 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                             webChromeClient = object : WebChromeClient() {
                                 // 网页要摄像头/麦克风（扫码、语音、直播）就给它，不然点了没反应
                                 override fun onPermissionRequest(request: PermissionRequest?) {
-                                    try { request?.grant(request.resources) } catch (_: Throwable) {}
+                                    if (request == null) return
+                                    try {
+                                        val resources = request.resources?.toSet() ?: emptySet()
+                                        // DRM（受保护媒体）不弹窗；其余未知资源一律拒绝，避免把没见过的能力直接放出去
+                                        val unknown = resources.filter {
+                                            it != PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID &&
+                                                WebPermissionStore.keyOf(it) == null
+                                        }
+                                        if (unknown.isNotEmpty()) { request.deny(); return }
+                                        val keys = resources.mapNotNull { WebPermissionStore.keyOf(it) }.toSet()
+                                        if (keys.isEmpty()) { request.grant(request.resources); return }
+                                        askWebPermission(request.origin?.toString(), keys, request, null)
+                                    } catch (_: Throwable) {
+                                        try { request.deny() } catch (_: Throwable) {}
+                                    }
                                 }
 
                                 override fun onGeolocationPermissionsShowPrompt(
                                     origin: String?,
                                     callback: GeolocationPermissions.Callback?
                                 ) {
-                                    callback?.invoke(origin, true, false)
+                                    if (callback == null) return
+                                    try {
+                                        askWebPermission(origin, setOf(WebPermissionStore.LOCATION), null, callback)
+                                    } catch (_: Throwable) {
+                                        try { callback.invoke(origin, false, false) } catch (_: Throwable) {}
+                                    }
                                 }
 
                                 // 网页 alert/confirm 默认会被静默吞掉，看起来像按钮坏了
@@ -1233,5 +1384,221 @@ private fun SiteSecurityDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
         dismissButton = { TextButton(onClick = onRecheck) { Text("重新验证") } }
+    )
+}
+
+// ---------------- 网页权限弹窗 ----------------
+
+private data class WebPermAsk(
+    val id: Long,
+    val origin: String,
+    val keys: Set<String>,
+    val request: PermissionRequest?,
+    val geo: GeolocationPermissions.Callback?,
+    val geoOrigin: String? = null
+)
+
+private data class PendingRuntime(
+    val ask: WebPermAsk,
+    val perms: List<String>
+)
+
+private val WEB_PERM_ORDER = listOf(
+    WebPermissionStore.CAMERA,
+    WebPermissionStore.MIC,
+    WebPermissionStore.LOCATION
+)
+
+private fun webPermLabel(key: String): String = when (key) {
+    WebPermissionStore.CAMERA -> "摄像头"
+    WebPermissionStore.MIC -> "麦克风"
+    WebPermissionStore.LOCATION -> "位置信息"
+    else -> key
+}
+
+private fun webPermDesc(key: String): String = when (key) {
+    WebPermissionStore.CAMERA -> "网页想拍照、录像或扫码"
+    WebPermissionStore.MIC -> "网页想录音、语音输入或通话"
+    WebPermissionStore.LOCATION -> "网页想读取你当前的位置"
+    else -> ""
+}
+
+private fun appPermissionsFor(keys: Set<String>): List<String> {
+    val out = ArrayList<String>()
+    if (WebPermissionStore.CAMERA in keys) out.add(Manifest.permission.CAMERA)
+    if (WebPermissionStore.MIC in keys) out.add(Manifest.permission.RECORD_AUDIO)
+    if (WebPermissionStore.LOCATION in keys) {
+        out.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        out.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+    }
+    return out.distinct()
+}
+
+private fun hasAppPermission(ctx: Context, keys: Set<String>): Boolean {
+    fun yes(p: String) = ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED
+    if (WebPermissionStore.CAMERA in keys && !yes(Manifest.permission.CAMERA)) return false
+    if (WebPermissionStore.MIC in keys && !yes(Manifest.permission.RECORD_AUDIO)) return false
+    if (WebPermissionStore.LOCATION in keys &&
+        !yes(Manifest.permission.ACCESS_FINE_LOCATION) &&
+        !yes(Manifest.permission.ACCESS_COARSE_LOCATION)
+    ) return false
+    return true
+}
+
+@Composable
+private fun WebPermissionDialog(
+    ask: WebPermAsk,
+    onDecision: (selected: Set<String>, remember: Boolean, allow: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val order = WEB_PERM_ORDER.filter { it in ask.keys }
+    var selected by remember(ask) { mutableStateOf(order.toSet()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("网页请求权限") },
+        text = {
+            Column {
+                Text(
+                    ask.origin.ifBlank { "这个网页" },
+                    fontSize = 13.sp, color = BrandBlue, maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (order.size == 1) "它想使用下面这项权限：" else "它想同时使用下面这些权限：",
+                    fontSize = 12.sp, color = TextDim
+                )
+                Spacer(Modifier.height(8.dp))
+                order.forEach { key ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable {
+                            selected = if (key in selected) selected - key else selected + key
+                        }.padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = key in selected,
+                            onCheckedChange = { on ->
+                                selected = if (on) selected + key else selected - key
+                            }
+                        )
+                        Column(Modifier.weight(1f)) {
+                            Text(webPermLabel(key), fontSize = 14.sp, color = TextMain)
+                            Text(webPermDesc(key), fontSize = 11.sp, color = TextDim)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "「仅这次」只对本次生效；「始终允许」和「拒绝」会记住这个网站，之后可在右上角「更多 → 网页权限」里改。",
+                    fontSize = 11.sp, color = TextDim
+                )
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { onDecision(emptySet(), true, false) }) {
+                    Text("拒绝", color = DangerRed)
+                }
+                TextButton(
+                    enabled = selected.isNotEmpty(),
+                    onClick = { onDecision(selected, false, true) }
+                ) { Text("仅这次") }
+                TextButton(
+                    enabled = selected.isNotEmpty(),
+                    onClick = { onDecision(selected, true, true) }
+                ) { Text("始终允许", color = BrandBlue) }
+            }
+        }
+    )
+}
+
+@Composable
+private fun WebPermissionManagerDialog(
+    origin: String,
+    onDismiss: () -> Unit
+) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var modes by remember(origin) { mutableStateOf(WebPermissionStore.all(ctx, origin)) }
+    val seen = remember(origin) { WebPermissionStore.seen(ctx, origin) }
+    fun setMode(key: String, mode: Int) {
+        WebPermissionStore.set(ctx, origin, key, mode)
+        modes = modes + (key to mode)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("网页权限") },
+        text = {
+            Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                Text(
+                    origin.ifBlank { "当前网页" },
+                    fontSize = 13.sp, color = BrandBlue, maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (seen.isEmpty()) "这个网站还没有向本页申请过权限。"
+                    else "本页申请过：" + seen.map { webPermLabel(it) }.distinct().joinToString("、"),
+                    fontSize = 11.sp, color = TextDim
+                )
+                val missing = WEB_PERM_ORDER.filter { !hasAppPermission(ctx, setOf(it)) }
+                if (missing.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "系统还没授权：" + missing.joinToString("、") { webPermLabel(it) } +
+                            "。网页这边允许了也用不了，需要去系统设置开启。",
+                        fontSize = 11.sp, color = DangerRed
+                    )
+                    TextButton(onClick = {
+                        try {
+                            ctx.startActivity(
+                                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:" + ctx.packageName))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        } catch (_: Throwable) {}
+                    }) { Text("去系统设置开权限") }
+                }
+                Spacer(Modifier.height(10.dp))
+                WEB_PERM_ORDER.forEach { key ->
+                    val mode = modes[key] ?: WebPermissionStore.ASK
+                    Text(webPermLabel(key), fontSize = 14.sp, color = TextMain)
+                    Text(webPermDesc(key), fontSize = 10.5.sp, color = TextDim)
+                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                        FilterChip(
+                            selected = mode == WebPermissionStore.ALLOW,
+                            onClick = { setMode(key, WebPermissionStore.ALLOW) },
+                            label = { Text("允许") }
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        FilterChip(
+                            selected = mode == WebPermissionStore.ASK,
+                            onClick = { setMode(key, WebPermissionStore.ASK) },
+                            label = { Text("每次询问") }
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        FilterChip(
+                            selected = mode == WebPermissionStore.DENY,
+                            onClick = { setMode(key, WebPermissionStore.DENY) },
+                            label = { Text("拒绝") }
+                        )
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                HorizontalDivider(color = BorderSoft)
+                Spacer(Modifier.height(8.dp))
+                Row {
+                    TextButton(onClick = {
+                        WEB_PERM_ORDER.forEach { setMode(it, WebPermissionStore.DENY) }
+                    }) { Text("全部拒绝", color = DangerRed) }
+                    TextButton(onClick = {
+                        WEB_PERM_ORDER.forEach { setMode(it, WebPermissionStore.ASK) }
+                    }) { Text("恢复每次询问") }
+                }
+                Text(
+                    "已经打开的摄像头/麦克风不会立刻断开；改完设置后刷新网页，新规则才生效。",
+                    fontSize = 10.5.sp, color = TextDim
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
     )
 }
