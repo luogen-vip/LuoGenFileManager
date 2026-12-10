@@ -93,7 +93,9 @@ class Iso9660(private val file: File) {
     }
 
     private fun readDirData(lba: Long, len: Long): ByteArray {
-        val out = ByteArray(len.toInt().coerceAtLeast(0))
+        // 目录长度来自镜像内部，不能直接拿去分配内存；16MB 足够放下真实目录
+        if (len <= 0 || len > 16L * 1024 * 1024) return ByteArray(0)
+        val out = ByteArray(len.toInt())
         raf.seek(base + lba * sectorSize)
         var read = 0
         while (read < out.size) {

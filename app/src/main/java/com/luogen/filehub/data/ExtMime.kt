@@ -111,7 +111,7 @@ object ExtMime {
         "x-pem-file" to "PEM 证书/密钥", "pgp-signature" to "PGP 签名", "pgp-keys" to "PGP 公钥",
         "vnd.mozilla.xul+xml" to "XUL 界面定义", "xhtml+xml" to "XHTML 网页",
         "rss+xml" to "RSS 订阅源", "atom+xml" to "Atom 订阅源",
-        "vnd.wap.wml" to "WML 无线标记", "x-www-form-urlencoded " to "表单数据",
+        "vnd.wap.wml" to "WML 无线标记", "x-www-form-urlencoded" to "表单数据",
         "vnd.openxmlformats-officedocument.wordprocessingml.document" to "Word 文档（DOCX）",
         "vnd.openxmlformats-officedocument.spreadsheetml.sheet" to "Excel 表格（XLSX）",
         "vnd.openxmlformats-officedocument.presentationml.presentation" to "PowerPoint 幻灯片（PPTX）",

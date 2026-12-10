@@ -191,7 +191,7 @@ cer	application/pkix-cert
 cfs	application/x-cfs-compressed
 cgm	image/cgm
 chat	application/x-chat
-chm	chemical/x-chemdraw
+chm	application/vnd.ms-htmlhelp
 chrt	application/vnd.kde.kchart
 cif	chemical/x-cif
 cii	application/vnd.anser-web-certificate-issue-initiation
@@ -294,7 +294,7 @@ dive	application/vnd.patentdive
 djv	image/vnd.djvu
 djvu	image/vnd.djvu
 dl	video/dl
-dll	application/x-msdos-program
+dll	application/vnd.microsoft.portable-executable
 dls	audio/dls
 dmg	application/x-apple-diskimage
 dmp	application/vnd.tcpdump.pcap
@@ -380,10 +380,10 @@ evb	audio/EVRCB
 evc	audio/EVRC
 evw	audio/EVRCWB
 evy	application/x-envoy
-exe	application/x-msdos-program
+exe	application/vnd.microsoft.portable-executable
 exi	application/exi
 exp	application/express
-exr	image/aces
+exr	image/x-exr
 ext	application/vnd.novadigm.EXT
 ez	application/andrew-inset
 ez2	application/vnd.ezpix-album
@@ -840,7 +840,7 @@ mpv	video/x-matroska
 mpw	application/vnd.exstream-empower+zip
 mpy	application/vnd.ibm.MiniPay
 mqy	application/vnd.Mobius.MQY
-mrc	application/marc
+mrc	application/octet-stream
 mrcx	application/marcxml+xml
 ms	application/x-troff-ms
 msa	application/vnd.msa-disk-image
@@ -998,7 +998,7 @@ paw	application/vnd.pawaafile
 pbd	application/vnd.powerbuilder6
 pbm	image/x-portable-bitmap
 pcap	application/vnd.tcpdump.pcap
-pcapng	application/x-pcapng
+pcapng	application/vnd.tcpdump.pcapng
 pcf	application/x-font-pcf
 pcf.z	application/x-font-pcf
 pcl	application/vnd.hp-PCL
@@ -1344,7 +1344,7 @@ stf	application/vnd.wt.stf
 sti	application/vnd.sun.xml.impress.template
 stif	application/vnd.sealed.tiff
 stix	application/stix+json
-stk	application/hyperstudio
+stk	application/octet-stream
 stl	model/stl
 stml	application/vnd.sealedmedia.softseal.html
 stp	model/step

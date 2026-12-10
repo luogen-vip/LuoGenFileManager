@@ -59,7 +59,7 @@ object CodeLang {
             kw("String Integer Long Double Float Boolean Byte Short Character Object List Map Set ArrayList HashMap Thread Runnable")
         ),
         Lang(
-            "Python", setOf("py", "pyw", "pyi", "pyx", "pxd", "ipynb"),
+            "Python", setOf("py", "pyw", "pyi", "pyx", "pxd"),
             listOf("#"),
             null,
             kw(
@@ -85,7 +85,7 @@ object CodeLang {
             kw("Object Array String Number Boolean Promise JSON Math Date RegExp Map Set Symbol console document window")
         ),
         Lang(
-            "TypeScript", setOf("ts", "tsx", "mts", "cts", "d.ts"),
+            "TypeScript", setOf("ts", "tsx", "mts", "cts"),
             listOf("//"),
             "/*" to "*/",
             kw(
@@ -453,7 +453,7 @@ object CodeLang {
             emptySet()
         ),
         Lang(
-            "Fortran", setOf("f", "f90", "f95", "f03", "for2"),
+            "Fortran", setOf("f", "for", "f90", "f95", "f03"),
             listOf("!"),
             null,
             kw("program subroutine function end if then else do while integer real complex character logical module use implicit none call return"),
@@ -509,7 +509,7 @@ object CodeLang {
             emptySet()
         ),
         Lang(
-            "Jupyter Notebook", setOf("nb"),
+            "Jupyter Notebook", setOf("ipynb"),
             listOf("#"),
             null,
             emptySet(),

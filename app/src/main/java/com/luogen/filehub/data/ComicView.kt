@@ -100,10 +100,18 @@ object ComicView {
 
     private fun readTar(f: File, dir: File, out: ArrayList<String>, limit: Int) {
         val list = ArrayList<Pair<String, ByteArray>>()
+        var total = 0L
         TarArchiveInputStream(f.inputStream().buffered()).use { tin ->
             var e = tin.nextEntry
             while (e != null) {
-                if (!e.isDirectory && nameOk(e.name)) list.add(e.name to tin.readBytes())
+                // 单个条目/总解压量都设上限，避免一个畸形 tar 把手机内存吃光
+                if (!e.isDirectory && nameOk(e.name) && e.size in 1..(64L * 1024 * 1024) &&
+                    total + e.size <= 128L * 1024 * 1024
+                ) {
+                    val one = tin.readBytes()
+                    list.add(e.name to one)
+                    total += one.size
+                }
                 e = tin.nextEntry
             }
         }

@@ -31,7 +31,7 @@ object FormatMore2 {
             "psd", "psb" -> psdPage(ctx, f)
             "gguf" -> ggufPage(ctx, f)
             "safetensors" -> stPage(ctx, f)
-            "sqlite", "sqlite3", "db3", "db", "mdb2" -> if (hasSqliteMagic(f)) sqlitePage(ctx, f) else null
+            "sqlite", "sqlite3", "db3", "db", "mdb" -> if (hasSqliteMagic(f)) sqlitePage(ctx, f) else null
             "dbf" -> dbfPage(ctx, f)
             else -> null
         }

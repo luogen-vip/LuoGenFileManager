@@ -438,7 +438,8 @@ object FormatMore5 {
         }
     }
 
-    val DOC_EXT = setOf("hdr", "exr", "xcf") + EXT
+    // 相机原片/纹理/EXR/HDR 都属于图片，不再算文档；预览仍由 EXT 负责
+    val DOC_EXT = emptySet<String>()
 
     val LABELS: Map<String, String> = mapOf(
         "pkm" to "游戏纹理 · PKM", "astc" to "游戏纹理 · ASTC",

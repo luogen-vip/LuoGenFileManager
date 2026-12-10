@@ -265,7 +265,7 @@ object GameRom {
             "wud", "wux" -> if (at(0) == "WUD\u0000" || at(0) == "WUX\u0000") "Wii U 镜像头正常" else "没看到 WUD/WUX 头"
             "rpx" -> "Wii U 可执行文件（需要放在解密后的目录里运行）"
             "nsp" -> if (at(0) == "PFS0") "NSP（PFS0）容器头正常" else "不是标准 NSP（可能是 XCI 或压缩包）"
-            "xci" -> if (head.size > 0x204 && String(head, 0x200, 4, Charsets.ISO_8859_1) == "HEAD") "XCI 卡带头正常" else "没看到 XCI 的 HEAD 头"
+            "xci" -> if (head.size > 0x104 && String(head, 0x100, 4, Charsets.ISO_8859_1) == "HEAD") "XCI 卡带头正常" else "没看到 XCI 的 HEAD 头"
             "nro" -> if (at(0) == "NRO0") "NRO 头正常" else "不是 NRO"
             "wad" -> if (head.size > 8 && head[4] == 0x49.toByte() && head[5] == 0x73.toByte()) "WAD 头正常" else "不是 Wii WAD"
             "iso" -> {

@@ -61,6 +61,7 @@ data class DlItem(
  * 前台服务保活（切去别的 APP 也继续下）、通知栏真实进度。
  */
 object DownloadHub {
+    private val saveLock = Any()
 
     val list = mutableStateListOf<DlItem>()
     private val jobs = ConcurrentHashMap<Long, Job>()
@@ -124,6 +125,7 @@ object DownloadHub {
 
     private fun save(ctx: Context) {
         try {
+            synchronized(saveLock) {
             val arr = JSONArray()
             list.forEach { d ->
                 arr.put(JSONObject().apply {
@@ -134,7 +136,10 @@ object DownloadHub {
                     put("cookie", d.cookie ?: ""); put("ua", d.ua ?: "")
                 })
             }
-            manifest(ctx).writeText(arr.toString())
+                if (!AtomicWrite.text(manifest(ctx), arr.toString())) {
+                    // 写失败就保留旧清单，别把全部下载记录清空
+                }
+            }
         } catch (_: Throwable) {
         }
     }
@@ -568,8 +573,9 @@ object DownloadHub {
         }
         if (d != null) {
             val dir = dirOf(ctx)
-            try { File(dir, d.name + ".part").delete() } catch (_: Throwable) {}
-            try { File(dir, ".${d.name}.parts").deleteRecursively() } catch (_: Throwable) {}
+            val safe = fileName(d.name, d.id)
+            try { partOf(dir, safe, d.id).delete() } catch (_: Throwable) {}
+            try { partsOf(dir, safe, d.id).deleteRecursively() } catch (_: Throwable) {}
         }
         main.post { list.removeAll { it.id == id } }
         save(ctx)

@@ -99,6 +99,8 @@ private class BlobBridge(
     @JavascriptInterface
     fun saveBase64(name: String, mime: String, b64: String) {
         try {
+            // 网页可以传任意大的 Base64；先卡 64MB，避免一个页面把进程内存打爆
+            if (b64.length > 64 * 1024 * 1024) return
             val bytes = Base64.decode(b64, Base64.DEFAULT)
             val extGuess = when {
                 mime.contains("png") -> "png"
@@ -791,6 +793,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 换页/重试时把上一页的错误条清掉，别让「重新加载」一直挂着
                                     addrErr = null
+                                    // 本地页面才允许 file:// 跨目录读；远程网页一律关掉，否则恶意网页能读全盘
+                                    try {
+                                        val local = url?.startsWith("file:") == true || url?.startsWith("content:") == true
+                                        v?.settings?.allowFileAccessFromFileURLs = local
+                                        v?.settings?.allowUniversalAccessFromFileURLs = local
+                                    } catch (_: Throwable) {}
                                     // 换页第一件事：安全结论作废，防止上一页的“安全”标到这一页
                                     securityReset(url)
                                     if (!url.isNullOrBlank()) {

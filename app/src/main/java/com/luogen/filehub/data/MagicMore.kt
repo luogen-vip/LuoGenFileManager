@@ -40,7 +40,8 @@ object MagicMore {
             return when {
                 brand.startsWith("qt") -> "mov"
                 brand.startsWith("M4A") -> "m4a"
-                brand.startsWith("3gp") || brand.startsWith("3g2") -> "3gp"
+                brand.startsWith("3g2") -> "3g2"
+                brand.startsWith("3gp") -> "3gp"
                 brand.startsWith("heic") || brand.startsWith("heix") || brand.startsWith("mif1") ||
                     brand.startsWith("msf1") || brand.startsWith("hevc") -> "heic"
                 brand.startsWith("avif") || brand.startsWith("avis") -> "avif"
@@ -77,7 +78,7 @@ object MagicMore {
         if (eqs(0, "NESM\u001A") || (m(0) == 0x4E && m(1) == 0x45 && m(2) == 0x53 && m(3) == 0x4D)) return "nsf"
         // —— 图片 ——
         if (m(0) == 0xFF && m(1) == 0x4F && m(2) == 0xFF && m(3) == 0x51) return "j2k"
-        if (eqs(0, "\u0000\u0000\u0000\u000CjP  ")) return "j2k"
+        if (eqs(0, "\u0000\u0000\u0000\u000CjP  ")) return "jp2"
         if (eqs(0, "gimp xcf")) return "xcf"
         if (m(0) == 0x76 && m(1) == 0x2F && m(2) == 0x31 && m(3) == 0x01) return "exr"
         if (eqs(0, "#?RADIANCE") || eqs(0, "#?RGBE")) return "hdr"
@@ -89,13 +90,17 @@ object MagicMore {
         if (eqs(0, "wOFF")) return "woff"
         if (eqs(0, "wOF2")) return "woff2"
         if (eqs(0, "STARTFONT")) return "bdf"
-        if (eqs(0, "\u0001fcp") || eqs(0, "\u0001fcp")) return "pcf"
+        if (eqs(0, "\u0001fcp")) return "pcf"
         // —— 可执行 / 库 ——
         if (m(0) == 0x7F && m(1) == 0x45 && m(2) == 0x4C && m(3) == 0x46) return "elf"
         if (m(0) == 0xFE && m(1) == 0xED && m(2) == 0xFA) return "macho"
         if (m(0) == 0xCF && m(1) == 0xFA && m(2) == 0xED && m(3) == 0xFE) return "macho"
         if (m(0) == 0xCE && m(1) == 0xFA && m(2) == 0xED && m(3) == 0xFE) return "macho"
-        if (m(0) == 0xCA && m(1) == 0xFE && m(2) == 0xBA && m(3) == 0xBE) return "class"
+        if (m(0) == 0xCA && m(1) == 0xFE && m(2) == 0xBA && m(3) == 0xBE) {
+            // Java class 的 major 在 6..7 字节（大端，45..90）；Mach-O FAT 的 nfat_arch 在 4..7 字节
+            val major = if (b.size >= 8) ((b[6].toInt() and 0xFF) shl 8) or (b[7].toInt() and 0xFF) else 0
+            return if (major in 45..90) "class" else "macho"
+        }
         if (eqs(0, "dex\n")) return "dex"
         if (eqs(0, "MZ")) return "exe"
         // —— 文档 / 复合文档 ——
@@ -103,13 +108,16 @@ object MagicMore {
         if (eqs(0, "%PDF")) return "pdf"
         if (eqs(0, "{\\rtf")) return "rtf"
         if (eqs(0, "SIMPLE  =") || eqs(0, "XTENSION=")) return "fits"
-        if (eqs(0, "DICM")) return "dcm"
+        if (b.size >= 132 && eqs(128, "DICM")) return "dcm"
         if (eqs(0, "-----BEGIN PGP")) return "asc"
         if (eqs(0, "-----BEGIN")) return "pem"
         if (eqs(0, "d8:announce") || eqs(0, "d10:created")) return "torrent"
         // —— 包 / 镜像 / 归档 ——
         if (eqs(0, "MSCF")) return "cab"
-        if (eqs(0, "\u0008\u0000\u0000\u0000")) return "lha"
+        if (b.size >= 7) {
+            val method = String(b, 2, 5, Charsets.ISO_8859_1)
+            if (method.startsWith("-lh") || method.startsWith("-lz") || method.startsWith("-pm")) return "lha"
+        }
         if (m(0) == 0x60 && m(1) == 0xEA) return "arj"
         if (eqs(0, "hsqs")) return "squashfs"
         if (eqs(0, "SQLite format 3")) return "sqlite"

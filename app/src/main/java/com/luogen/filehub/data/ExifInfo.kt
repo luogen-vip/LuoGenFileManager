@@ -33,7 +33,8 @@ object ExifInfo {
             add("等效焦距", e.getAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM)?.let { "$it mm" })
             add("曝光补偿", e.getAttribute(ExifInterface.TAG_EXPOSURE_BIAS_VALUE))
             add("测光方式", meterName(e.getAttributeInt(ExifInterface.TAG_METERING_MODE, -1)))
-            add("闪光灯", if (e.getAttributeInt(ExifInterface.TAG_FLASH, -1) > 0) "已闪光" else null)
+            val flash = e.getAttributeInt(ExifInterface.TAG_FLASH, -1)
+            add("闪光灯", if (flash >= 0 && (flash and 1) == 1) "已闪光" else if (flash >= 0) "未闪光" else null)
             add("白平衡", when (e.getAttributeInt(ExifInterface.TAG_WHITE_BALANCE, -1)) {
                 0 -> "自动"
                 1 -> "手动"

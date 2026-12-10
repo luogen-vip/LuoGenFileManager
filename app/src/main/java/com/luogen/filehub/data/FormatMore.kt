@@ -23,7 +23,7 @@ object FormatMore {
     val DOC_EXT = setOf(
         "plist", "bplist", "mobileprovision", "provisionprofile", "entitlements",
         "lnk", "torrent", "sketch", "pages", "numbers", "keynote", "ofd", "wasm"
-    ) + FormatMore2.EXT + FormatMore3.DOC_EXT + FormatMore4.DOC_EXT + FormatMore5.DOC_EXT
+    ) + FormatMore3.DOC_EXT + FormatMore4.DOC_EXT + FormatMore5.DOC_EXT
 
     fun supports(name: String): Boolean =
         name.substringAfterLast('.', "").lowercase() in EXT

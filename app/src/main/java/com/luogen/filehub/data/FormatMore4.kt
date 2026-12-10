@@ -441,7 +441,7 @@ object FormatMore4 {
                 raf.seek(f.length() - 512)
                 val b = ByteArray(512)
                 raf.read(b)
-                if (String(b, 0, 8, Charsets.ISO_8859_1) == "connecx") {
+                if (String(b, 0, 8, Charsets.ISO_8859_1) == "conectix") {
                     val orig = le64(b, 40)
                     val cur = le64(b, 48)
                     val type = le32(b, 60)
@@ -495,7 +495,8 @@ object FormatMore4 {
         return save(ctx, f, "ipynb", body.toString(), null)
     }
 
-    val DOC_EXT = setOf("swf", "shp", "npy", "emf", "wmf", "vsdx", "chm", "vhd", "vhdx", "ipynb")
+    // 只保留真正的文档容器；shp/npy/vhd/emf/swf 等交给图片/视频/镜像分类
+    val DOC_EXT = setOf("vsdx", "chm", "ipynb")
 
     val LABELS: Map<String, String> = mapOf(
         "swf" to "Flash 动画 · SWF", "shp" to "GIS 矢量图层 · SHP",

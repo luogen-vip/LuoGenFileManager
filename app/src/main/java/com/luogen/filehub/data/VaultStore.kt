@@ -5,6 +5,7 @@ import com.luogen.filehub.model.FileItem
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.UUID
 import javax.crypto.SecretKey
 import javax.crypto.spec.SecretKeySpec
 
@@ -77,7 +78,7 @@ object VaultStore {
 
     fun add(ctx: Context, src: File, key: SecretKey): Boolean {
         if (!src.exists() || src.isDirectory) return false
-        val id = "v_" + System.currentTimeMillis() + "_" + (Math.random() * 10000).toInt() + ".enc"
+        val id = "v_" + UUID.randomUUID().toString().replace("-", "") + ".enc"
         val target = File(dir(ctx), id)
         val ok = Crypto.encryptFile(src, target, key)
         if (!ok) {
