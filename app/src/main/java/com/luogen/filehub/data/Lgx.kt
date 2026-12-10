@@ -344,7 +344,14 @@ object Lgx {
     /** 真转码：解码成位图再按目标格式重新编码（不是改后缀） */
     fun imageConvert(src: File, dest: File, format: String): Boolean {
         return try {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = false }
+            // 转换图片也要采样：8000×8000 原图直接解是 256MB，转一张就闪退
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(src.absolutePath, bounds)
+            var sample = 1
+            while ((bounds.outWidth / sample) > 4096 || (bounds.outHeight / sample) > 4096 ||
+                (bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > 12_000_000L
+            ) sample *= 2
+            val opts = BitmapFactory.Options().apply { inSampleSize = sample }
             val bmp: Bitmap = BitmapFactory.decodeFile(src.absolutePath, opts) ?: return false
             dest.parentFile?.mkdirs()
             val ok = dest.outputStream().use { os ->

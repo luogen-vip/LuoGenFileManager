@@ -210,9 +210,14 @@ object AudioHub {
             val custom = Prefs.coverFor(p) ?: return null
             if (!File(custom).exists()) return null
             return try {
-                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                BitmapFactory.decodeFile(custom, opts)
-            } catch (_: Throwable) { null }
+                // 自定义封面可能是相机原图（8000×6000），不能只看 inSampleSize=2 就解：
+                // 先量尺寸再算采样，封面最大 512 就够，绝不按原图申请两百多兆
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(custom, bounds)
+                var sample = 1
+                while ((bounds.outWidth / sample) > 1024 || (bounds.outHeight / sample) > 1024) sample *= 2
+                BitmapFactory.decodeFile(custom, BitmapFactory.Options().apply { inSampleSize = sample })
+            } catch (o: OutOfMemoryError) { null } catch (_: Throwable) { null }
         }
         readCustom(path)?.let { return it }
         // 容器解包副本的路径会变（缓存重建）：按稳定身份、容器本体各再找一次

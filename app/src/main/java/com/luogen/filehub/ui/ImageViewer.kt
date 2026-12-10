@@ -91,8 +91,10 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     var playFor by remember { mutableStateOf<String?>(null) }
     // 0=深色棋盘 1=白底 2=纯黑；透明图（图标、白色描边）换底就能看清
     var bgMode by remember { mutableStateOf(0) }
-    // 看原图：按原始像素 1:1 解码（放大看细节时才需要，默认还是采样版，省内存）
-    var wantFull by remember { mutableStateOf(true) }
+    // 看原图：默认关。8000×8000 的照片一进来就按“原图”解码，等于每次翻图都申请 256MB 位图，
+    // 之前那张图一点开就闪退、重开 App 又因为恢复到这个页面继续闪退，根因就在这个默认值。
+    // 现在默认只解屏幕尺寸的高清版，用户主动点「看原图」或放大到 1.6 倍才去解更大的一版（也有安全上限）。
+    var wantFull by remember { mutableStateOf(false) }
 
     /**
      * 返回键归图片页自己管。
@@ -272,7 +274,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 }
                 MiniAction(if (wantFull) "原图开" else "看原图", Icons.Filled.HighQuality) {
                     wantFull = !wantFull
-                    toast = if (wantFull) "已切到原图 1:1（按原始像素解码）" else "已切回省内存的适配版"
+                    toast = if (wantFull) "已切到高清原图（超大图会按设备能承受的上限采样，不会闪退）" else "已切回适配屏幕的高清版"
                 }
                 MiniAction(
                     when (bgMode) { 1 -> "白底" ; 2 -> "黑底" ; else -> "棋盘底" },
@@ -390,9 +392,12 @@ private fun ImagePage(
 ) {
     val ctx = LocalContext.current
     val config = LocalConfiguration.current
-    val req = maxOf(config.screenWidthDp, 1080)
+    // req 是“像素”：以前拿 dp 当像素，1080 是硬编码，现在按真实屏幕像素取长边
+    val req = with(androidx.compose.ui.platform.LocalDensity.current) {
+        maxOf(config.screenWidthDp.dp.toPx(), config.screenHeightDp.dp.toPx()).toInt().coerceIn(1080, 1600)
+    }
     var bmp by remember(path) { mutableStateOf(Thumbs.peek("$req|$path")) }
-    var hi by remember(path) { mutableStateOf(Thumbs.peek("full|$path")) }
+    var hi by remember(path) { mutableStateOf(Thumbs.peekFull(path)) }
     var attempt by remember(path) { mutableStateOf(0) }
     var done by remember(path) { mutableStateOf(false) }
     LaunchedEffect(path, attempt) {
@@ -405,8 +410,11 @@ private fun ImagePage(
     // 双指缩放：手指离开后保持当前比例；放大后可自由拖动，拖到左右边缘再拖才翻页
     var scale by remember(path) { mutableStateOf(1f) }
     // 放大到 1.6 倍以上，或用户点了“看原图”，才去解原图
+    // 同一张图最多尝试一次“高清解码”：失败就安心用适配版，别在每次缩放/重组时反复解大图
+    var fullTried by remember(path) { mutableStateOf(false) }
     LaunchedEffect(path, fullRequest, scale > 1.6f) {
-        if (hi == null && (fullRequest || scale > 1.6f)) {
+        if (hi == null && !fullTried && (fullRequest || scale > 1.6f)) {
+            fullTried = true
             hi = Thumbs.loadFull(ctx, path)
         }
     }
@@ -1217,17 +1225,30 @@ private fun appVersion(ctx: android.content.Context): String = try {
 
 /** Android 9 以下没有 AnimatedImageDrawable，用 Movie 逐帧画 GIF */
 private class MovieDrawable(private val file: File) : android.graphics.drawable.Drawable() {
-    private val movie = android.graphics.Movie.decodeFile(file.absolutePath)
+    // 超大 GIF 解码失败/内存不够时直接当成静态图，别把进程带走
+    private val movie: android.graphics.Movie? = try {
+        android.graphics.Movie.decodeFile(file.absolutePath)
+    } catch (o: OutOfMemoryError) {
+        null
+    } catch (_: Throwable) {
+        null
+    }
     private val started = android.os.SystemClock.uptimeMillis()
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
+            if (!isVisible) return          // 页面关掉/图被换掉后必须停，否则一直每 40ms 唤醒 CPU
             invalidateSelf()
-            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(this, 40)
+            handler.postDelayed(this, 40)
         }
+        // 用可辨识的 tag，方便 setVisible(false) 时一次性摘掉所有排队帧
     }
 
-    init {
-        if (movie != null) android.os.Handler(android.os.Looper.getMainLooper()).post(ticker)
+    override fun setVisible(visible: Boolean, restart: Boolean): Boolean {
+        val changed = super.setVisible(visible, restart)
+        handler.removeCallbacksAndMessages(null)
+        if (visible && movie != null) handler.post(ticker)
+        return changed
     }
 
     override fun draw(canvas: android.graphics.Canvas) {
