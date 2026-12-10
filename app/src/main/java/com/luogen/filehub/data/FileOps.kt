@@ -46,7 +46,7 @@ object FileOps {
 
     fun copyRecursive(src: File, dst: File, onBytes: (Long) -> Unit = {}): Boolean {
         return try {
-        if (src.isDirectory) {
+        if (src.isDirectory && !isLink(src)) {
             if (!dst.mkdirs() && !dst.isDirectory) return false
             var all = true
             (src.listFiles() ?: emptyArray()).forEach {
@@ -73,12 +73,19 @@ object FileOps {
         }
     }
 
+    /**
+     * 符号链接：isDirectory 会“穿透”链接，递归删/算大小时会跑到链接指向的真实目录，
+     * 轻则统计出别人的空间，重则把目标目录里的文件一起删掉；指向父目录的链接还会无限递归撑爆栈。
+     * 判断办法：解析后的真实路径和字面路径不同，就当成链接，只处理链接本身、绝不穿进去。
+     */
+    private fun isLink(f: File): Boolean = try { f.canonicalPath != f.absolutePath } catch (_: Throwable) { false }
+
     fun deleteRecursive(f: File): Boolean {
-        if (f.isDirectory) f.listFiles()?.forEach { deleteRecursive(it) }
+        if (f.isDirectory && !isLink(f)) f.listFiles()?.forEach { deleteRecursive(it) }
         return f.delete()
     }
 
-    fun sizeOf(f: File): Long = if (f.isDirectory) {
+    fun sizeOf(f: File): Long = if (f.isDirectory && !isLink(f)) {
         var s = 0L
         f.listFiles()?.forEach { s += sizeOf(it) }
         s
@@ -87,7 +94,7 @@ object FileOps {
     /** 文件夹真实总大小；读不到（权限/路径消失）返回 null，避免把 0 B 当成真实大小 */
     fun sizeOfOrNull(f: File, depth: Int = 0): Long? {
         if (depth > 64 || !f.exists()) return null
-        if (!f.isDirectory) return f.length()
+        if (!f.isDirectory || isLink(f)) return f.length()
         val kids = try { f.listFiles() } catch (_: Throwable) { null } ?: return null
         var total = 0L
         for (k in kids) {

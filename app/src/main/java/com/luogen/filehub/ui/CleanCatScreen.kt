@@ -220,7 +220,9 @@ fun CleanCatScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     prog = null
                     AppState.markDataChanged()
                     AppState.cleanDirty = true
-                    toast = "已清理 $ok 项，释放 ${list.sumOf { it.size }.toSizeText()}"
+                    toast = if (cat == Cat.TRASH || cat == Cat.VAULT)
+                        "已彻底删除 $ok 项，释放 ${list.sumOf { it.size }.toSizeText()}"
+                    else "已移入回收站 $ok 项（${list.sumOf { it.size }.toSizeText()}），在回收站彻底删除后才真正释放空间"
                     selected = emptySet()
                     tick++
                 }

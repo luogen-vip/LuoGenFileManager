@@ -38,7 +38,11 @@ data class DlItem(
     val path: String? = null,
     val err: String? = null,
     val viaMirror: String? = null,
-    val threads: Int = 1
+    val threads: Int = 1,
+    /** 需要登录/防盗链的下载：Cookie 和 UA 必须跟着条目一起存，
+     *  否则点「重试」时丢了 Cookie，必然 403（以前就是这样，重试等于必失败） */
+    val cookie: String? = null,
+    val ua: String? = null
 ) {
     companion object {
         const val WAIT = 0
@@ -107,7 +111,9 @@ object DownloadHub {
                     path = o.optString("path").ifBlank { null },
                     err = if (fixed == DlItem.FAIL) "上次没下完（点重试接着下）" else null,
                     viaMirror = o.optString("mirror").ifBlank { null },
-                    threads = o.optInt("threads", 1)
+                    threads = o.optInt("threads", 1),
+                    cookie = o.optString("cookie").ifBlank { null },
+                    ua = o.optString("ua").ifBlank { null }
                 )
             }
             main.post { list.clear(); list.addAll(out.sortedByDescending { it.id }) }
@@ -125,6 +131,7 @@ object DownloadHub {
                     put("total", d.total); put("done", d.done); put("status", d.status)
                     put("path", d.path ?: ""); put("err", d.err ?: "")
                     put("mirror", d.viaMirror ?: ""); put("threads", d.threads)
+                    put("cookie", d.cookie ?: ""); put("ua", d.ua ?: "")
                 })
             }
             manifest(ctx).writeText(arr.toString())
@@ -180,7 +187,10 @@ object DownloadHub {
         } catch (_: Throwable) {
             name
         }
-        val item = DlItem(id = id, url = url, name = shown, mime = mime, status = DlItem.WAIT)
+        val item = DlItem(
+            id = id, url = url, name = shown, mime = mime, status = DlItem.WAIT,
+            cookie = cookie?.takeIf { it.isNotBlank() }, ua = ua
+        )
         main.post { list.add(0, item) }
         start(ctx, item, cookie, ua)
         startService(ctx)
@@ -191,7 +201,8 @@ object DownloadHub {
         val d = list.firstOrNull { it.id == id } ?: return
         if (d.status == DlItem.RUN) return
         update(id) { it.copy(status = DlItem.WAIT, err = null) }
-        start(ctx, d.copy(status = DlItem.WAIT, err = null), null, null)
+        // 重试必须带上原来那份 Cookie/UA，登录才能下的文件才下得动
+        start(ctx, d.copy(status = DlItem.WAIT, err = null), d.cookie, d.ua)
         startService(ctx)
     }
 

@@ -218,6 +218,10 @@ object RemoteHub {
         return try {
             task.get(ms, java.util.concurrent.TimeUnit.MILLISECONDS)
         } catch (e: java.util.concurrent.TimeoutException) {
+            // 超时后必须打断那条阻塞的 socket，否则线程和连接一直挂着：
+            // 反复重试会堆出一堆“假死”连接，服务器那头也会把会话占满
+            try { task.cancel(true) } catch (_: Throwable) {}
+            try { th.interrupt() } catch (_: Throwable) {}
             throw RuntimeException("timeout 等待 ${ms / 1000} 秒没有响应")
         } catch (e: java.util.concurrent.ExecutionException) {
             throw (e.cause ?: e)

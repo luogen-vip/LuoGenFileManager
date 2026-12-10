@@ -49,6 +49,13 @@ object ImageDecodeExtra {
         }
     }
 
+    /**
+     * 尺寸上限：边长 8192 且总像素 1200 万。
+     * 以前只限边长，8192×8192 的 TGA/PCX 会申请 256MB 位图 → 低端机直接 OOM 闪退。
+     */
+    private fun okSize(w: Int, h: Int): Boolean =
+        w > 0 && h > 0 && w <= 8192 && h <= 8192 && w.toLong() * h <= 12_000_000L
+
     // ---------------- QOI ----------------
     private fun decodeQoi(f: File): Bitmap? {
         val data = f.readBytes()
@@ -57,7 +64,7 @@ object ImageDecodeExtra {
         val w = beInt(data, p); p += 4
         val h = beInt(data, p); p += 4
         p += 2 // channels, colorspace
-        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null
+        if (!okSize(w, h)) return null
         val px = IntArray(w * h)
         val index = IntArray(64)
         var r = 0; var g = 0; var b = 0; var a = 255
@@ -116,7 +123,7 @@ object ImageDecodeExtra {
         if (data.size < 16) return null
         val w = beInt(data, 8)
         val h = beInt(data, 12)
-        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null
+        if (!okSize(w, h)) return null
         if (data.size < 16 + w * h * 8) return null
         val px = IntArray(w * h)
         var p = 16
@@ -158,7 +165,7 @@ object ImageDecodeExtra {
         val type = magic[1] - '0'
         val w = token().toIntOrNull() ?: return null
         val h = token().toIntOrNull() ?: return null
-        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null
+        if (!okSize(w, h)) return null
         val maxv = if (type == 1 || type == 4) 1 else (token().toIntOrNull() ?: return null)
         if (maxv <= 0) return null
         val px = IntArray(w * h)
@@ -240,7 +247,7 @@ object ImageDecodeExtra {
         val h = headers["HEIGHT"]?.toIntOrNull() ?: return null
         val depth = headers["DEPTH"]?.toIntOrNull() ?: 4
         val maxv = headers["MAXVAL"]?.toIntOrNull() ?: 255
-        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null
+        if (!okSize(w, h)) return null
         val bytesPer = if (maxv > 255) 2 else 1
         if (data.size < p + w * h * depth * bytesPer) return null
         val px = IntArray(w * h)
@@ -275,7 +282,7 @@ object ImageDecodeExtra {
         }
         val w = mb()
         val h = mb()
-        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null
+        if (!okSize(w, h)) return null
         val rowBytes = (w + 7) / 8
         if (data.size < p + rowBytes * h) return null
         val px = IntArray(w * h)
@@ -304,7 +311,7 @@ object ImageDecodeExtra {
         fun num(key: String): Int? = Regex("$key\\s+(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull()
         val w = num("_width") ?: return null
         val h = num("_height") ?: return null
-        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null
+        if (!okSize(w, h)) return null
         val hex = Regex("0[xX][0-9a-fA-F]{2}").findAll(text).map { it.value.substring(2).toInt(16) }.toList()
         val rowBytes = (w + 7) / 8
         if (hex.size < rowBytes * h) return null
@@ -330,7 +337,7 @@ object ImageDecodeExtra {
         if ((bitsPerPixel != 8 && bitsPerPixel != 1) || (planes != 1 && planes != 3)) return null
         val w = xmax - xmin + 1
         val h = ymax - ymin + 1
-        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null
+        if (!okSize(w, h)) return null
         if (bytesPerLine <= 0) bytesPerLine = w
         // RLE 解出原始扫描行
         val total = bytesPerLine * planes * h
@@ -426,7 +433,7 @@ object ImageDecodeExtra {
         val h = leShort(data, 14)
         val bpp = data[16].toInt() and 0xFF
         val desc = data[17].toInt() and 0xFF
-        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null
+        if (!okSize(w, h)) return null
         var p = 18 + idLen
         var palette: IntArray? = null
         if (cmapType == 1 && cmapLen > 0) {
@@ -521,7 +528,7 @@ object ImageDecodeExtra {
         if (data.size < 128) return null
         val h = leInt(data, 12)
         val w = leInt(data, 16)
-        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return null
+        if (!okSize(w, h)) return null
         val fourcc = String(data, 84, 4, Charsets.ISO_8859_1)
         val linear = leInt(data, 80)
         if (linear and 0x4 == 0 && fourcc == "DX10") return null

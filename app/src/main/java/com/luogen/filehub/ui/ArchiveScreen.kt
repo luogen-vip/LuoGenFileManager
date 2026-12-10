@@ -294,7 +294,8 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                     val r = ArchiveUtil.extractOne(file, entry.name, dir, password)
                     if (!r.ok) throw IllegalStateException(r.message)
                     val safe = entry.name.substringAfterLast('/')
-                    val made = File(dir, entry.name)
+                    // entry.name 里可能有 ../：只按最后一段找落盘结果，别拿原始路径去拼
+                    val made = File(dir, entry.name.substringAfterLast('/'))
                     when {
                         made.isFile -> made
                         File(dir, safe).isFile -> File(dir, safe)

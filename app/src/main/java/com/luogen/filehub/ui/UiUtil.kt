@@ -228,11 +228,11 @@ object Thumbs {
     fun forgetPath(path: String) {
         try {
             val snap = cache.snapshot()
-            for (k in snap.keys) if (k.contains("|$path|")) cache.remove(k)
+            for (k in snap.keys) if (k.contains(path)) cache.remove(k)
         } catch (_: Throwable) {}
         try {
             val it = failed.iterator()
-            while (it.hasNext()) if (it.next().contains("|$path|")) it.remove()
+            while (it.hasNext()) if (it.next().contains(path)) it.remove()
         } catch (_: Throwable) {}
     }
 
@@ -247,7 +247,9 @@ object Thumbs {
      * 只给“放大看细节 / 用户主动点原图”用，普通浏览还是用采样版本，免得吃内存。
      */
     suspend fun loadFull(ctx: Context, path: String): ImageBitmap? {
-        val key = "full|$path"
+        // 原图也带指纹：文件被覆盖/改名再进来时不能还显示上一张
+        val stamp = try { val f = File(path); "|${f.length()}|${f.lastModified()}" } catch (_: Throwable) { "" }
+        val key = "full|$path$stamp"
         cache.get(key)?.let { return it }
         return withContext(Dispatchers.IO) {
             gate.acquire()
@@ -343,6 +345,9 @@ object Thumbs {
     fun decodeAny(path: String, req: Int, keepColor: Boolean = false): Bitmap? {
         val f = File(path)
         if (!f.exists() || f.length() == 0L) return null
+        // 原图模式（req<=0）也要设上限：8000×6000 的照片按原尺寸解是 190MB，
+        // 低端机直接 OOM 闪退。和系统图库一样，先按 4096 边长采样，画出来肉眼没区别。
+        val reqSafe = if (req <= 0) 4096 else req
         var bmp: Bitmap? = null
         if (Build.VERSION.SDK_INT >= 28) {
             try {
@@ -350,7 +355,7 @@ object Thumbs {
                 bmp = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
                     val w = info.size.width
                     val h = info.size.height
-                    val scale = if (req <= 0) 1 else maxOf(1, minOf(w, h) / req)
+                    val scale = maxOf(1, minOf(w, h) / reqSafe)
                     decoder.setTargetSampleSize(scale)
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                     if (!keepColor) {
@@ -369,9 +374,7 @@ object Thumbs {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(path, opts)
                 var sample = 1
-                if (req > 0) {
-                    while (opts.outWidth / sample > req * 2 && opts.outHeight / sample > req * 2) sample *= 2
-                }
+                while (opts.outWidth / sample > reqSafe * 2 && opts.outHeight / sample > reqSafe * 2) sample *= 2
                 BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.ARGB_8888

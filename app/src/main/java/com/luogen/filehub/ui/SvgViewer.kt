@@ -188,7 +188,9 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
                             web = this
                         }
                     },
-                    update = { wv -> web = wv }
+                    update = { wv -> web = wv },
+                    // WebView 不 destroy 会一直占着渲染进程和几十兆内存，来回切几次就可能被系统杀
+                    onRelease = { wv -> try { wv.loadUrl("about:blank"); wv.destroy() } catch (_: Throwable) {} }
                 )
             }
 

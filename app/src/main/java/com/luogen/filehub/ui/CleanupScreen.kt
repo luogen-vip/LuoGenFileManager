@@ -154,12 +154,13 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                                     prog = Prog("正在清理", null, "准备中…")
                                     val total = selJunk.size
                                     var ok = 0
+                                    var moved = 0
                                     withContext(Dispatchers.IO) {
                                         selJunk.forEachIndexed { i, j ->
                                             prog = Prog("正在清理", i.toFloat() / total.coerceAtLeast(1), j.item.name)
                                             if (j.item.isDir) {
                                                 FileOps.deleteRecursive(File(j.item.path)); ok++
-                                            } else if (FileOps.deleteToTrash(ctx, listOf(j.item)) > 0) ok++
+                                            } else if (FileOps.deleteToTrash(ctx, listOf(j.item)) > 0) { ok++; moved++ }
                                         }
                                     }
                                     prog = null
@@ -169,7 +170,9 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                                     catSizes = catSizes.toMutableMap().apply {
                                         this[Cat.TRASH] = TrashStore.totalSize(ctx)
                                     }
-                                    toast = "已清理 $ok 项，存储空间已更新"
+                                    toast = if (moved > 0)
+                                        "已处理 $ok 项：$moved 项移入回收站（在回收站彻底删除后才真正腾出空间）"
+                                    else "已清理 $ok 项，存储空间已更新"
                                     selected = emptySet()
                                 }
                             },
