@@ -242,19 +242,161 @@ private fun queryOpenTargets(ctx: Context, url: String): List<OpenTarget> {
 /** 应用清单缓存：这个查询要遍历安装包，挺慢；几秒内重复点不该再等一次 */
 private object OpenTargetCache {
     @Volatile var at = 0L
+    @Volatile var url = ""
     @Volatile var list: List<OpenTarget> = emptyList()
 }
 
 private fun cachedOpenTargets(ctx: Context, url: String): List<OpenTarget> {
     val now = System.currentTimeMillis()
     val cached = OpenTargetCache.list
-    if (cached.isNotEmpty() && now - OpenTargetCache.at < 5 * 60_000L) return cached
+    if (cached.isNotEmpty() && OpenTargetCache.url == url && now - OpenTargetCache.at < 5 * 60_000L) return cached
     val fresh = queryOpenTargets(ctx, url)
     if (fresh.isNotEmpty()) {
         OpenTargetCache.list = fresh
+        OpenTargetCache.url = url
         OpenTargetCache.at = now
     }
     return fresh
+}
+
+/** 网页想唤起外部应用时先挂在界面上，等用户明确点“允许打开” */
+private data class PendingLaunch(
+    val raw: String,
+    val intent: Intent,
+    val appLabel: String?,
+    val icon: android.graphics.Bitmap?,
+    val chooser: Boolean,
+    val fallbackUrl: String?,
+    val sourceLabel: String,
+    val kind: String
+)
+
+// 这些包是系统设置、安装器、权限控制器等敏感入口，网页不能直接借 intent 把用户带过去
+private val DANGEROUS_LAUNCH_PACKAGES = setOf(
+    "android",
+    "com.android.settings",
+    "com.android.systemui",
+    "com.android.packageinstaller",
+    "com.google.android.packageinstaller",
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+    "com.android.intentresolver",
+    "com.google.android.intentresolver"
+)
+
+private fun drawableToBitmap(d: android.graphics.drawable.Drawable?): android.graphics.Bitmap? {
+    if (d == null) return null
+    return try {
+        val w = if (d.intrinsicWidth > 0) d.intrinsicWidth else 96
+        val h = if (d.intrinsicHeight > 0) d.intrinsicHeight else 96
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(bmp)
+        d.setBounds(0, 0, w, h)
+        d.draw(cv)
+        bmp
+    } catch (_: Throwable) { null }
+}
+
+private fun packageLabelIcon(ctx: Context, pkg: String): Pair<String?, android.graphics.Bitmap?> {
+    return try {
+        val pm = ctx.packageManager
+        val ai = pm.getApplicationInfo(pkg, 0)
+        Pair(pm.getApplicationLabel(ai)?.toString(), drawableToBitmap(ai.loadIcon(pm)))
+    } catch (_: Throwable) { Pair(null, null) }
+}
+
+/**
+ * 把 intent: / android-app: / 自定义协议解析成一个待确认的启动请求。
+ * 只允许 VIEW 类浏览跳转；不允许 file/content、URI 授权 flag、选择器、剪贴板，
+ * 也不允许借网页把用户带到系统设置/安装器/权限控制器。
+ */
+private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): PendingLaunch? {
+    val uri = try { Uri.parse(raw) } catch (_: Throwable) { return null }
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    if (scheme.isBlank()) return null
+    var intent: Intent? = null
+    var fallback: String? = null
+    var kind = "app"
+    when (scheme) {
+        "tel" -> { intent = Intent(Intent.ACTION_DIAL, uri); kind = "tel" }
+        "mailto" -> { intent = Intent(Intent.ACTION_SENDTO, uri); kind = "mailto" }
+        "sms", "smsto", "mms", "mmsto" -> { intent = Intent(Intent.ACTION_SENDTO, uri); kind = "sms" }
+        "market" -> { intent = Intent(Intent.ACTION_VIEW, uri); kind = "market" }
+        "intent" -> {
+            val i = try { Intent.parseUri(raw, Intent.URI_INTENT_SCHEME) } catch (_: Throwable) { return null }
+            // 网页只能发起“查看”类跳转；发短信/删除/授权等动作一律不接
+            if (i.action != Intent.ACTION_VIEW) return null
+            fallback = try { i.getStringExtra("browser_fallback_url") } catch (_: Throwable) { null }
+            intent = i
+        }
+        "android-app" -> {
+            val i = try { Intent.parseUri(raw, Intent.URI_ANDROID_APP_SCHEME) } catch (_: Throwable) { null }
+            if (i != null) {
+                intent = i
+            } else {
+                val pkg = uri.host ?: return null
+                intent = try { ctx.packageManager.getLaunchIntentForPackage(pkg) } catch (_: Throwable) { null }
+                    ?: Intent(Intent.ACTION_VIEW, uri).setPackage(pkg)
+            }
+        }
+        else -> { intent = Intent(Intent.ACTION_VIEW, uri) }
+    }
+    var i = intent ?: return null
+    // intent: 解析后动作必须仍是 VIEW（有的链接会塞 S.action 之类的参数）
+    if (i.action != null && i.action != Intent.ACTION_VIEW &&
+        (scheme == "intent" || scheme == "android-app")
+    ) return null
+    if (i.selector != null || i.clipData != null) return null
+    val dataScheme = i.data?.scheme?.lowercase().orEmpty()
+    if (dataScheme == "file" || dataScheme == "content") return null
+    // 网页不能借 Intent 顺手拿到本地 content:// 的读写授权
+    i.flags = i.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION).inv()
+    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val explicitPkg = i.`package` ?: i.component?.packageName
+    if (explicitPkg != null &&
+        (explicitPkg == ctx.packageName || explicitPkg in DANGEROUS_LAUNCH_PACKAGES)
+    ) return null
+    val pm = ctx.packageManager
+    val targets = try {
+        pm.queryIntentActivities(i, 0).filter { ri ->
+            val p = ri.activityInfo?.packageName
+            p != null && p != ctx.packageName && p !in DANGEROUS_LAUNCH_PACKAGES
+        }
+    } catch (_: Throwable) { emptyList() }
+    val first = targets.firstOrNull()
+    var pkg = first?.activityInfo?.packageName ?: explicitPkg
+    var label: String? = null
+    var icon: android.graphics.Bitmap? = null
+    if (first != null) {
+        label = try { first.loadLabel(pm)?.toString() } catch (_: Throwable) { null }
+        icon = try { drawableToBitmap(first.loadIcon(pm)) } catch (_: Throwable) { null }
+    }
+    if (label == null && pkg != null) {
+        val (l, ic) = packageLabelIcon(ctx, pkg)
+        label = l
+        icon = icon ?: ic
+    }
+    val sourceLabel = try {
+        val su = Uri.parse(sourceUrl ?: "")
+        when {
+            su.scheme == "file" || su.scheme == "content" -> "本地网页"
+            !su.host.isNullOrBlank() -> su.host
+            else -> "这个网页"
+        }
+    } catch (_: Throwable) { "这个网页" }
+    if (fallback != null && !(fallback.startsWith("http://") || fallback.startsWith("https://"))) {
+        fallback = null
+    }
+    return PendingLaunch(
+        raw = raw,
+        intent = i,
+        appLabel = label,
+        icon = icon,
+        chooser = targets.size > 1,
+        fallbackUrl = fallback,
+        sourceLabel = sourceLabel ?: "这个网页",
+        kind = kind
+    )
 }
 
 @Composable
@@ -283,7 +425,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     // 安全拦截状态：证书错误、外部应用跳转、被拦下的危险请求
     var sslBlock by remember { mutableStateOf<SslBlock?>(null) }
     val sslHandlers = remember { mutableListOf<SslErrorHandler>() }
-    var externalUrl by remember { mutableStateOf<String?>(null) }
+    var pendingLaunch by remember { mutableStateOf<PendingLaunch?>(null) }
     var blockedCount by remember { mutableIntStateOf(0) }
     var blockedNote by remember { mutableStateOf<String?>(null) }
     // blob 下载的一次性令牌；只有 App 自己发起的下载流程才能写文件（可同时支持多个下载）
@@ -296,6 +438,42 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var openTargets by remember { mutableStateOf<List<OpenTarget>?>(null) }
     val pickScope = rememberCoroutineScope()
     var pickLoading by remember { mutableStateOf(false) }
+
+    fun launchPending(p: PendingLaunch) {
+        try {
+            if (p.chooser) {
+                ctx.startActivity(
+                    Intent.createChooser(p.intent, "选择应用")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            } else {
+                ctx.startActivity(p.intent)
+            }
+            toast = p.appLabel?.let { "已打开「$it」" } ?: "已打开其他应用"
+        } catch (_: Throwable) {
+            val fb = p.fallbackUrl
+            if (fb != null && (fb.startsWith("http://") || fb.startsWith("https://"))) {
+                try {
+                    webRef?.loadUrl(fb)
+                    toast = "没有找到对应应用，已打开网页版"
+                } catch (_: Throwable) {
+                    toast = "没有应用能打开这个链接"
+                }
+            } else {
+                toast = "没有应用能打开这个链接"
+            }
+        }
+    }
+
+    fun offerExternal(raw: String, source: String?): Boolean {
+        val p = buildPendingLaunch(ctx, source, raw)
+        if (p == null) {
+            toast = "这个链接不是安全的浏览跳转，已拦截"
+            return true
+        }
+        pendingLaunch = p
+        return true
+    }
     // 进页面就在后台先扫一遍，点的时候直接弹，不用等
     LaunchedEffect(Unit) {
         withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -792,32 +970,72 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         )
     }
 
-    externalUrl?.let { u ->
+    pendingLaunch?.let { p ->
+        val title = when (p.kind) {
+            "tel" -> "要拨打电话吗？"
+            "mailto" -> "要发送邮件吗？"
+            "sms" -> "要发送短信吗？"
+            "market" -> "要打开应用商店吗？"
+            else -> if (p.appLabel != null) "要用「${p.appLabel}」打开吗？" else "要打开其他应用吗？"
+        }
+        val action = when (p.kind) {
+            "tel" -> "拨打"
+            "mailto" -> "发邮件"
+            "sms" -> "发短信"
+            "market" -> "打开应用商店"
+            else -> p.appLabel?.let { "打开「$it」" } ?: "允许打开"
+        }
         AlertDialog(
-            onDismissRequest = { externalUrl = null; toast = "已取消打开其他应用" },
+            onDismissRequest = { pendingLaunch = null; toast = "已取消打开其他应用" },
             shape = RoundedCornerShape(20.dp),
-            title = { Text("要打开其他应用吗", fontSize = 16.sp, color = TextMain) },
+            title = { Text(title, fontSize = 16.sp, color = TextMain) },
             text = {
-                Text(
-                    "网页想跳转到：\n${u.take(300)}\n\n只在你确认后才打开；不认识的链接建议取消。",
-                    fontSize = 12.sp, color = TextDim
-                )
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (p.icon != null) {
+                            Image(
+                                bitmap = p.icon.asImageBitmap(),
+                                contentDescription = null,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                p.appLabel?.let { "网页 ${p.sourceLabel} 想唤起「$it」" }
+                                    ?: "网页 ${p.sourceLabel} 想唤起其他应用",
+                                fontSize = 13.sp, color = TextMain
+                            )
+                            if (p.chooser) {
+                                Text("有多个应用可以打开，确认后由系统让你选择。", fontSize = 10.5.sp, color = TextDim)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "目标：${p.raw.take(320)}",
+                        fontSize = 10.5.sp, color = TextDim
+                    )
+                    if (p.fallbackUrl != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("如果没有安装对应应用，允许后会打开网页版。", fontSize = 10.5.sp, color = TextDim)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "只在你点“$action”后才跳转，不会自动打开；不认识的链接建议取消。",
+                        fontSize = 11.sp, color = TextDim
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    externalUrl = null
-                    try {
-                        ctx.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(u))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    } catch (_: Throwable) {
-                        toast = "系统里没有能打开这个链接的应用"
-                    }
-                }) { Text("打开") }
+                    val launch = p
+                    pendingLaunch = null
+                    launchPending(launch)
+                }) { Text(action) }
             },
             dismissButton = {
-                TextButton(onClick = { externalUrl = null; toast = "已取消打开" }) { Text("取消") }
+                TextButton(onClick = { pendingLaunch = null; toast = "已取消打开" }) { Text("取消") }
             }
         )
     }
@@ -955,7 +1173,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     // 先列清单让用户挑，不直接跳默认浏览器（有缓存就立刻弹）
                                     val target = url ?: ""
                                     val hit = OpenTargetCache.list
-                                    val fresh = hit.isNotEmpty() && System.currentTimeMillis() - OpenTargetCache.at < 5 * 60_000L
+                                    val fresh = hit.isNotEmpty() && OpenTargetCache.url == target &&
+                                        System.currentTimeMillis() - OpenTargetCache.at < 5 * 60_000L
                                     if (fresh) {
                                         openUrlForPick = target
                                         openTargets = hit
@@ -1277,9 +1496,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     val url = request?.url?.toString() ?: return false
                                     val scheme = try { Uri.parse(url).scheme?.lowercase() ?: "" } catch (_: Throwable) { "" }
                                     val mainFrame = request?.isForMainFrame != false
-                                    // 网页内部协议：http/https/about/data/javascript 留在本页
+                                    // 网页内部协议：http/https/about/data/javascript/blob 留在本页
                                     if (scheme == "http" || scheme == "https" || scheme == "about" ||
-                                        scheme == "data" || scheme == "javascript"
+                                        scheme == "data" || scheme == "javascript" || scheme == "blob"
                                     ) return false
                                     // file/content 只允许本地预览页用；远程网页想跳本地文件直接拦掉
                                     if (scheme == "file" || scheme == "content") {
@@ -1287,15 +1506,11 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                         noteBlocked("已拦截：远程网页试图打开本地文件")
                                         return true
                                     }
-                                    // intent: 能拉起任意应用组件，最容易变成“点一下就被带走”，直接禁止
-                                    if (scheme == "intent" || scheme == "android-app") {
-                                        noteBlocked("已拦截：网页试图用 intent 拉起其他应用")
-                                        return true
-                                    }
-                                    // 其它 tel/mailto/market/自定义协议：不自动跳，先让用户确认
+                                    // 子窗口/iframe 发起的应用跳转不弹，避免恶意页面在后台反复钓用户
                                     if (!mainFrame) return true
-                                    externalUrl = url
-                                    return true
+                                    // intent: / android-app: / tel: / mailto: / 淘宝等自定义协议：
+                                    // 不直接拦，先展示要唤起哪个应用，用户点“允许打开”才真的跳
+                                    return offerExternal(url, view?.url ?: addr)
                                 }
                             }
                             settings.setSupportMultipleWindows(true)
@@ -1469,7 +1684,25 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                             v: WebView?,
                                             request: WebResourceRequest?
                                         ): Boolean {
-                                            request?.url?.let { u -> view?.loadUrl(u.toString()) }
+                                            val u = request?.url?.toString()
+                                            if (u.isNullOrBlank()) {
+                                                try { temp.destroy() } catch (_: Throwable) {}
+                                                return true
+                                            }
+                                            val s = try { request?.url?.scheme?.lowercase() ?: "" } catch (_: Throwable) { "" }
+                                            when {
+                                                s == "http" || s == "https" || s == "about" ||
+                                                    s == "data" || s == "javascript" || s == "blob" ->
+                                                    try { view?.loadUrl(u) } catch (_: Throwable) {}
+                                                s == "file" || s == "content" -> {
+                                                    if (isLocalPage()) {
+                                                        try { view?.loadUrl(u) } catch (_: Throwable) {}
+                                                    } else {
+                                                        noteBlocked("已拦截：网页新窗口试图打开本地文件")
+                                                    }
+                                                }
+                                                else -> offerExternal(u, view?.url ?: addr)
+                                            }
                                             try { temp.destroy() } catch (_: Throwable) {}
                                             return true
                                         }
