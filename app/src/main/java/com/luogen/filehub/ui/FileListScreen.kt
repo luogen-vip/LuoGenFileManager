@@ -469,34 +469,43 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         } else curDisplay
     }
     var restored by remember(listKey) { mutableStateOf(false) }
+    /** 第一眼落在“日期分组头”上时，头本身不是文件，不能直接放弃记录；取它下面（再不行上面）那一项 */
+    fun itemNear(i: Int): FileItem? {
+        val f = flatNow()
+        f.getOrNull(i)?.let { return it }
+        for (j in (i + 1) until f.size) f[j]?.let { return it }
+        for (j in i - 1 downTo 0) f[j]?.let { return it }
+        return null
+    }
     fun saveAnchor() {
-        // 位置还没摆回原位之前，列表可能暂时停在顶部；这时候记下来的位置是假的，
-        // 会把真正的位置盖掉，所以数据没到位 / 没对齐完就不许记
-        if (!restored || curDisplay.isEmpty()) return
+        if (curDisplay.isEmpty()) return
         try {
             val idx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
             val off = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
-            val cur = flatNow().getOrNull(idx) ?: return
+            if (!restored) {
+                // 还没完成第一次对齐：只有确实停在最顶上才敢记，其它位置宁可不记，免得把错误的 0 盖上去
+                if (!(idx == 0 && off < 24)) return
+            }
+            val cur = itemNear(idx) ?: return
             // 真的停在顶上（第一条、几乎没偏移）就记“顶部”，别记成“第一张旧照片”。
             // 否则新拍一张照片插到前面，这一条就变成第二张，回来时又往下挪一格。
             val atTop = idx == 0 && off < 24
-            AppState.keepAnchor(listKey, AppState.ListAnchor(cur.key, off, gridMode, idx, cur.path, atTop))
+            // 第一眼看的是分组头，就用它下面那条文件的真实序号 + 当前偏移，回来时不会差一截
+            val realIdx = flatIndexByPath(cur.path).let { if (it >= 0) it else idx }
+            AppState.keepAnchor(listKey, AppState.ListAnchor(cur.key, off, gridMode, realIdx, cur.path, atTop))
         } catch (_: Throwable) {}
     }
-    // 进来后头两次数据变化都校准一下位置。
-    // 为什么需要两次：媒体库索引常常慢半拍，第一次拿到的列表可能少了几条最新的文件，
-    // 这时按旧序号停着，等完整列表回来就会“停在图片.zip 上、上面明明还有文件”。
-    // 所以每次数据变化都核对“第一眼那条是不是锚点那条”，不是就挪回去。
     LaunchedEffect(listKey, display, gridMode) {
         if (display.isEmpty()) return@LaunchedEffect
         val a = AppState.anchorOf(listKey)
         if (a == null || a.grid != gridMode) { restored = true; return@LaunchedEffect }
         val curIdx = if (gridMode) gridState.firstVisibleItemIndex else listState.firstVisibleItemIndex
         val curOff = if (gridMode) gridState.firstVisibleItemScrollOffset else listState.firstVisibleItemScrollOffset
-        val curPath = flatNow().getOrNull(curIdx)?.path
+        // 当前第一眼那条可能正好是日期分组头：往下取一条再比，不能拿 null 去和锚点比
+        val curPath = itemNear(curIdx)?.path
         if (!restored) {
             // 第一次对齐：这时候停在 0 不代表“用户在顶部”，可能只是缓存还没回来。
-            // 必须按锚点摆回原位，绝不能把这个 0 当成顶部记下来，否则视频/图片返回还是回顶。
+            // 必须按锚点摆回原位，绝不能把这个 0 当成顶部记下来。
             if (a.atTop) {
                 try {
                     if (gridMode) gridState.scrollToItem(0, 0) else listState.scrollToItem(0, 0)
@@ -515,14 +524,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         if (curIdx == 0 && curOff < 24) {
             // 人就停在最顶上：新照片/新视频插到最前面时，应该继续停在最顶、只多显示一条，
             // 绝不能再滚回“原来那条”去（那样看起来就是自己往下滑了一格）
-            AppState.keepAnchor(listKey, AppState.ListAnchor(curPath ?: a.path, 0, gridMode, 0, curPath ?: a.path, true))
-            restored = true
-            return@LaunchedEffect
-        }
-        if (a.atTop) {
-            try {
-                if (gridMode) gridState.scrollToItem(0, 0) else listState.scrollToItem(0, 0)
-            } catch (_: Throwable) {}
+            val topPath = curPath ?: a.path
+            AppState.keepAnchor(listKey, AppState.ListAnchor(topPath, 0, gridMode, 0, topPath, true))
             restored = true
             return@LaunchedEffect
         }
@@ -556,6 +559,13 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     }
     DisposableEffect(listKey, gridMode) {
         onDispose { saveAnchor() }
+    }
+
+    // 没有勾选、也没有搜索词时，系统返回就是要离开分类页：走之前先把位置记死，
+    // 这样从首页再进来一定是刚离开的那一处，不依赖 onDispose 谁先谁后
+    BackHandler(enabled = !LocalPageCovered.current && selected.isEmpty() && query.isBlank()) {
+        saveAnchor()
+        nav.pop()
     }
 
     Scaffold(
@@ -607,7 +617,12 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             else if (query.isNotBlank()) {
                                 query = ""
                                 AppState.setCatQuery(cat, "")
-                            } else nav.pop()
+                            } else {
+                                // 退出这个分类页之前先把当前位置钉死：不靠 onDispose 的时序，
+                                // 返回首页再点进来才是刚才那个位置
+                                saveAnchor()
+                                nav.pop()
+                            }
                         }) { Icon(Icons.Filled.ArrowBack, null, tint = TextMain) }
                     },
                     actions = {
