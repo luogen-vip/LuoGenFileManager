@@ -43,6 +43,7 @@ fun KeystoreViewerScreen(nav: NavStack, path: String) {
     var keyPassUsed by remember(path) { mutableStateOf("") }
     var keyRetry by remember(path) { mutableStateOf("") }
     val scope = rememberCoroutineScope()
+    val isDebugKeystore = f.name.equals("debug.keystore", ignoreCase = true)
 
     fun load(store: String, key: String) {
         loading = true
@@ -67,7 +68,16 @@ fun KeystoreViewerScreen(nav: NavStack, path: String) {
         }
     }
 
-    LaunchedEffect(path) { load("", "") }
+    LaunchedEffect(path) {
+        if (isDebugKeystore) {
+            // 标准 debug.keystore 的默认口令就是 android；先自动试一次，
+            // 自定义密码的 debug 库仍会落到下面的密码面板。
+            storePass = "android"
+            load("android", "")
+        } else {
+            load("", "")
+        }
+    }
     BackHandler { nav.pop() }
 
     Column(
@@ -115,6 +125,7 @@ fun KeystoreViewerScreen(nav: NavStack, path: String) {
                 )
             } ?: PasswordPanel(
                 error = error,
+                debugKeystore = isDebugKeystore,
                 store = storePass,
                 key = keyPass,
                 onStore = { storePass = it },
@@ -271,6 +282,7 @@ private fun InfoRow(label: String, value: String, color: Color = TextMain, mono:
 @Composable
 private fun PasswordPanel(
     error: String?,
+    debugKeystore: Boolean,
     store: String,
     key: String,
     onStore: (String) -> Unit,
@@ -286,6 +298,13 @@ private fun PasswordPanel(
                 error ?: "这个密钥库可能设置了仓库密码。密码只用于本次内存解析，不会保存到磁盘。",
                 fontSize = 12.sp, color = if (error == null) TextDim else KEY_BAD, lineHeight = 18.sp
             )
+            if (debugKeystore) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "这是 debug.keystore：标准默认仓库密码是 android（7 位），私钥密码通常也是 android；别名是 androiddebugkey。不是手机开机密码。",
+                    fontSize = 12.sp, color = KEY_WARN, lineHeight = 18.sp
+                )
+            }
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = store,
