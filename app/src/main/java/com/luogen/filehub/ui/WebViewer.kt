@@ -2104,6 +2104,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 )
                                 // 只有网页内刚点过，才认为是你主动点的下载；否则先弹确认
                                 if (recentWebClick(u)) {
+                                    // 一次真实点击只授权一次下载；页面在同一次点击后
+                                    // 再偷偷触发第二个下载，第二次开始仍然要确认。
+                                    gestureAt.set(0L)
+                                    gestureTrusted.set(false)
+                                    gestureIntent.set(false)
+                                    gestureHref.set("")
                                     startConfirmedDownload(ask)
                                 } else if (pendingAutoDownload != null) {
                                     if (autoDownloadQueue.size >= 8) {
