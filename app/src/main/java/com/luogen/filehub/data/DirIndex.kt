@@ -215,12 +215,8 @@ object DirIndex {
                 o.put(d.modified)
                 arr.put(o)
             }
-            val tmp = File(f.parentFile, "$FILE_NAME.tmp")
-            tmp.writeText(arr.toString())
-            if (!tmp.renameTo(f)) {
-                f.writeText(arr.toString())
-                tmp.delete()
-            }
+            // 不再“rename 失败就直接截断写原文件”：写到一半崩溃会把整个目录索引写坏
+            AtomicWrite.text(f, arr.toString())
         } catch (_: Throwable) {}
     }
 

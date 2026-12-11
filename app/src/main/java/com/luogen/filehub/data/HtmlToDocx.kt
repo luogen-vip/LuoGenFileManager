@@ -59,6 +59,19 @@ $imgDefaults
                 z.write(bytes)
                 z.closeEntry()
             }
+            fun putStream(name: String, ins: java.io.InputStream) {
+                z.putNextEntry(ZipEntry(name))
+                val buf = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > 1024L * 1024 * 1024) throw java.io.IOException("DOCX 内容超过 1 GB")
+                    z.write(buf, 0, n)
+                }
+                z.closeEntry()
+            }
             if (template != null && template.exists() && template.length() > 0) {
                 // 以原文件为模板：整包复制，只替换正文和关系表，样式/编号/图片关系保留
                 java.util.zip.ZipFile(template).use { zin ->
@@ -67,14 +80,14 @@ $imgDefaults
                         if (e.isDirectory) continue
                         if (n == "word/document.xml") continue
                         if (n == "word/_rels/document.xml.rels") {
-                            val txt = zin.getInputStream(e).use { it.readBytes().toString(Charsets.UTF_8) }
+                            val txt = zin.getInputStream(e).use { TextRead.prefix(it, 16 * 1024 * 1024) }
                             existingRels.append(txt)
                             continue
                         }
                         if (n.startsWith("word/media/") && images.isNotEmpty()) continue
                         if (n == "[Content_Types].xml" && images.isNotEmpty()) {
                             // 老模板里可能没声明 webp/gif 这些扩展名，补上再写回去
-                            var t = zin.getInputStream(e).use { it.readBytes().toString(Charsets.UTF_8) }
+                            var t = zin.getInputStream(e).use { TextRead.prefix(it, 16 * 1024 * 1024) }
                             val low = t.lowercase()
                             imgExts.forEach { ext ->
                                 if (!low.contains("extension=\"$ext\"")) {
@@ -93,7 +106,7 @@ $imgDefaults
                             put(n, t.toByteArray(Charsets.UTF_8))
                             continue
                         }
-                        put(n, zin.getInputStream(e).use { it.readBytes() })
+                        zin.getInputStream(e).use { putStream(n, it) }
                     }
                 }
                 val relsAdd = StringBuilder()
@@ -125,8 +138,17 @@ $imgDefaults
                 )
             }
         }
-        if (outFile.exists()) outFile.delete()
-        if (!tmp.renameTo(outFile)) { tmp.copyTo(outFile, overwrite = true); tmp.delete() }
+        try {
+            java.nio.file.Files.move(
+                tmp.toPath(), outFile.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE
+            )
+        } catch (_: Throwable) {
+            // 不支持原子移动时才复制；成功后再删临时文件，绝不先删用户原文件
+            tmp.copyTo(outFile, overwrite = true)
+            tmp.delete()
+        }
         true
     } catch (_: Throwable) { false }
 

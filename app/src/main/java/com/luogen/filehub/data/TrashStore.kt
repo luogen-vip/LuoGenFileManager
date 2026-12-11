@@ -148,8 +148,12 @@ object TrashStore {
         return if (src.exists()) copyErr.ifEmpty { null } else null
     }
 
+    private fun isLink(f: File): Boolean = try { f.canonicalPath != f.absolutePath } catch (_: Throwable) { false }
+
     private fun copyRecursive(src: File, dst: File): Boolean {
         return try {
+        // 绝不穿过符号链接复制：链接可能指向系统目录/其他用户文件，会把无关内容搬进回收站
+        if (isLink(src)) return false
         if (src.isDirectory) {
             if (!dst.mkdirs() && !dst.isDirectory) return false
             var all = true
@@ -167,7 +171,7 @@ object TrashStore {
 
     /** 目录里到底有多少个文件、共多少字节：用来核对复制是否完整 */
     private fun treeStats(f: File, depth: Int = 0): Pair<Int, Long> {
-        if (depth > 64 || !f.exists()) return 0 to 0L
+        if (depth > 64 || !f.exists() || isLink(f)) return 0 to 0L
         if (!f.isDirectory) return 1 to f.length()
         var files = 0
         var bytes = 0L
@@ -180,7 +184,8 @@ object TrashStore {
     }
 
     private fun deleteRecursive(f: File) {
-        if (f.isDirectory) f.listFiles()?.forEach { deleteRecursive(it) }
+        // 只删链接本身，不进入链接目标；否则一个指向相册的链接会把整本相册删掉
+        if (!isLink(f) && f.isDirectory) f.listFiles()?.forEach { deleteRecursive(it) }
         f.delete()
     }
 
@@ -228,9 +233,13 @@ object TrashStore {
         if (ok && !target.exists()) {
             return "还原失败：写入后没找到该文件（可能没有该位置写入权限）"
         }
-        if (ok && !src.exists()) {
-            if (!removeMeta(ctx, entry.id)) return "文件已还原，但回收站记录没更新；请重试"
-            return null
+        if (ok && target.exists()) {
+            // 文件已经回到原位了，不能因为回收站副本没删干净就报“还原失败”，否则用户会重复还原出两份
+            if (!src.exists()) {
+                if (!removeMeta(ctx, entry.id)) return "文件已还原，但回收站记录没更新；请重试"
+                return null
+            }
+            return "已还原到 ${target.absolutePath}；回收站副本没删干净，请手动清理"
         }
         return "还原失败" + if (err.isNotEmpty()) "：$err" else "（可能没有该位置写入权限）"
     }

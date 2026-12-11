@@ -33,7 +33,7 @@ object TextExtra {
     fun cardPage(ctx: Context, f: File): String? {
         val e = f.name.substringAfterLast('.', "").lowercase()
         if (e != "ics" && e != "ical" && e != "vcf" && e != "vcard") return null
-        val text = try { f.readText() } catch (_: Throwable) { return null }
+        val text = TextRead.prefix(f, 8 * 1024 * 1024) ?: return null
         val sb = StringBuilder()
         sb.append("<!doctype html><html><head><meta charset=\"utf-8\">")
         sb.append("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")

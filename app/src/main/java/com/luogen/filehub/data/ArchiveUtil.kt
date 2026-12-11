@@ -1126,11 +1126,22 @@ object ArchiveUtil {
         return FileOps.uniqueTarget(t.parentFile ?: destDir, t.name)
     }
 
+    private class ArchiveTooLarge(message: String) : java.io.IOException(message)
+
+    /** 解压预算：按剩余空间留足余量，同时硬顶 16 GB，防止 zip 炸弹把手机存储写满 */
+    private fun extractBudget(dest: File): Long {
+        val free = try { dest.usableSpace } catch (_: Throwable) { 0L }
+        val byDisk = if (free > 0) free / 3 * 2 else 8L * 1024 * 1024 * 1024
+        // 空间很小时不能强行按 256 MB 放行，否则会把最后一点空间写满
+        return minOf(16L * 1024 * 1024 * 1024, byDisk).coerceAtLeast(1L * 1024 * 1024)
+    }
+
     private fun extractZip(
         file: File, dest: File, skipBroken: Boolean, total: Long, done: LongArray,
         onProgress: (Long, Long, String) -> Unit, password: String? = null
     ): Int {
         var count = 0
+        val budget = extractBudget(dest)
         val z = zip4jOf(file, password)
         val bufz = ByteArray(64 * 1024)
         z.fileHeaders.forEach { h ->
@@ -1139,24 +1150,33 @@ object ArchiveUtil {
                 target.mkdirs()
                 return@forEach
             }
+            val declared = try { h.uncompressedSize } catch (_: Throwable) { -1L }
+            if (declared > budget || done[0] + declared > budget) {
+                throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防 zip 炸弹）")
+            }
             target.parentFile?.mkdirs()
             try {
                 if (try { h.isEncrypted } catch (_: Throwable) { false } && password.isNullOrEmpty()) {
                     throw ArchivePasswordRequired()
                 }
+                val entryStart = done[0]
                 z.getInputStream(h).use { ins ->
                     FileOutputStream(target).use { fos ->
                         while (true) {
                             val r = ins.read(bufz)
                             if (r <= 0) break
-                            fos.write(bufz, 0, r)
                             done[0] += r
+                            if (done[0] > budget || done[0] - entryStart > budget) {
+                                throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防 zip 炸弹）")
+                            }
+                            fos.write(bufz, 0, r)
                             onProgress(done[0], total, h.fileName)
                         }
                     }
                 }
                 count++
             } catch (t: Throwable) {
+                if (t is ArchiveTooLarge) throw t
                 val p = pwdError(t, !password.isNullOrEmpty())
                 if (p != null) throw p
                 // 磁盘满/写不进去属于环境错误，不能当成“这个文件坏了”悄悄跳过
@@ -1173,6 +1193,7 @@ object ArchiveUtil {
         onProgress: (Long, Long, String) -> Unit, password: String? = null
     ): Int {
         var count = 0
+        val budget = extractBudget(dest)
         val b7 = SevenZFile.builder().setFile(file)
         if (!password.isNullOrEmpty()) b7.setPassword(password.toCharArray())
         val zf = b7.get()
@@ -1184,13 +1205,21 @@ object ArchiveUtil {
                 if (e.isDirectory) {
                     target.mkdirs()
                 } else {
+                    val declared = try { e.size } catch (_: Throwable) { -1L }
+                    if (declared > budget || done[0] + declared > budget) {
+                        throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防 zip 炸弹）")
+                    }
                     target.parentFile?.mkdirs()
+                    val entryStart = done[0]
                     FileOutputStream(target).use { fos ->
                         while (true) {
                             val r = zf.read(buf)
                             if (r <= 0) break
-                            fos.write(buf, 0, r)
                             done[0] += r
+                            if (done[0] > budget || done[0] - entryStart > budget) {
+                                throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防 zip 炸弹）")
+                            }
+                            fos.write(buf, 0, r)
                             onProgress(done[0], total, e.name)
                         }
                     }
@@ -1209,6 +1238,7 @@ object ArchiveUtil {
         onProgress: (Long, Long, String) -> Unit
     ): Int {
         var count = 0
+        val budget = extractBudget(dest)
         TarArchiveInputStream(stream).use { tis ->
             var t: TarArchiveEntry? = tis.nextEntry
             val buf = ByteArray(64 * 1024)
@@ -1217,12 +1247,20 @@ object ArchiveUtil {
                 if (t.isDirectory) {
                     target.mkdirs()
                 } else {
+                    val declared = try { t.size } catch (_: Throwable) { -1L }
+                    if (declared > budget || done[0] + declared > budget) {
+                        throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防 zip 炸弹）")
+                    }
                     target.parentFile?.mkdirs()
+                    val entryStart = done[0]
                     FileOutputStream(target).use { fos ->
                         var r = tis.read(buf)
                         while (r > 0) {
-                            fos.write(buf, 0, r)
                             done[0] += r
+                            if (done[0] > budget || done[0] - entryStart > budget) {
+                                throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防 zip 炸弹）")
+                            }
+                            fos.write(buf, 0, r)
                             onProgress(done[0], total, t.name)
                             r = tis.read(buf)
                         }
@@ -1244,13 +1282,18 @@ object ArchiveUtil {
         GzipCompressorInputStream(BufferedInputStream(FileInputStream(file))).use { gz ->
             if (isTar) return extractTar(gz, dest, total, done, onProgress)
             val target = safeTarget(dest, innerName)
+            val budget = extractBudget(dest)
             target.parentFile?.mkdirs()
+            val entryStart = done[0]
             FileOutputStream(target).use { fos ->
                 val buf = ByteArray(64 * 1024)
                 var r = gz.read(buf)
                 while (r > 0) {
-                    fos.write(buf, 0, r)
                     done[0] += r
+                    if (done[0] > budget || done[0] - entryStart > budget) {
+                        throw ArchiveTooLarge("解压后超过可用空间/安全上限，已停止（防压缩炸弹）")
+                    }
+                    fos.write(buf, 0, r)
                     onProgress(done[0], total, innerName)
                     r = gz.read(buf)
                 }

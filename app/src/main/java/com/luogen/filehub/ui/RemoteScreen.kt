@@ -909,7 +909,18 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                                 if (!dir.exists()) dir.mkdirs()
                                 if (!dir.canWrite()) dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
                                 val out = FileOps.uniqueTarget(dir, NameSanitizer.file(n.name, "remote_download"))
-                                withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(if (n.size > 20L * 1024 * 1024) 600000L else 120000L) { f.download(n, out) } }
+                                // 先写 .part：网络断/超时不会在下载目录里留下半截文件，误当成下载成功
+                                val tmp = File(out.parentFile, out.name + ".part")
+                                try {
+                                    withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(if (n.size > 20L * 1024 * 1024) 600000L else 120000L) { f.download(n, tmp) } }
+                                    if (!tmp.renameTo(out)) {
+                                        tmp.copyTo(out, overwrite = true); tmp.delete()
+                                    }
+                                    if (!out.exists()) throw java.io.IOException("下载结果为空")
+                                } catch (t: Throwable) {
+                                    try { tmp.delete() } catch (_: Throwable) {}
+                                    throw t
+                                }
                                 toast = "已下载到 ${out.absolutePath}"
                                 AppState.markDataChanged()
                             } catch (t: Throwable) { toast = RemoteHub.explain(t, e) }

@@ -69,8 +69,8 @@ object Mesh3D {
         return when {
             ext == "obj" || ext == "off" || (ext == "gltf") ||
                 (ext == "stl" && looksText) || (ext == "ply" && String(head, Charsets.ISO_8859_1).contains("ascii")) -> {
-                val txt = try { f.readText() } catch (_: Throwable) { "" }
-                if (txt.length > 600_000) txt.take(600_000) + "\n\n…（后面还有 ${txt.length - 600_000} 个字符，太长没显示）" else txt
+                val txt = TextRead.prefix(f, 600_000) ?: ""
+                if (f.length() > 600_000L) txt + "\n\n…（文件太大，只显示前 600 KB）" else txt
             }
             ext == "3mf" -> describe3mf(f)
             else -> BinaryInfo.hexPreview(f, 4096)
@@ -87,7 +87,7 @@ object Mesh3D {
                 if (names.size > 200) sb.append("  …共 ${names.size} 个文件\n")
                 val model = zip.getEntry("3D/3dmodel.model")
                 if (model != null) {
-                    val xml = zip.getInputStream(model).use { it.readBytes().toString(Charsets.UTF_8) }
+                    val xml = zip.getInputStream(model).use { TextRead.prefix(it, 16 * 1024 * 1024) }
                     sb.append("\n---- 3D/3dmodel.model 开头 ----\n")
                     sb.append(xml.take(4000))
                 }
@@ -187,6 +187,7 @@ object Mesh3D {
 
     // ---------------- STL ----------------
     private fun loadStl(f: File): Mesh {
+        if (f.length() > 128L * 1024 * 1024) throw ModelError("STL 超过 128 MB，手机内存放不下，已停止解析。")
         val bytes = f.readBytes()
         val count = if (bytes.size >= 84) leInt(bytes, 80) else -1
         val binarySize = 84L + count.toLong() * 50L
@@ -206,7 +207,7 @@ object Mesh3D {
             val tris = IntArray(o / 3) { it }
             return build(verts.copyOf(o).toList(), tris.toList(), "STL 二进制模型 · ${o / 9} 个三角面")
         }
-        val text = try { f.readText() } catch (_: Throwable) { "" }
+        val text = TextRead.prefix(f, 64 * 1024 * 1024) ?: ""
         if (!text.contains("facet", true)) {
             throw ModelError("不是二进制 STL，也没有 facet 文本；文件可能被截断或不是 STL。")
         }
@@ -397,7 +398,7 @@ object Mesh3D {
     // ---------------- DAE (Collada) ----------------
     /** Collada：文本 XML，<source> 存顶点数组，<triangles> 存索引。 */
     private fun loadDae(f: File): Mesh {
-        val xml = try { f.readText() } catch (e: Throwable) { throw ModelError("读不了这个 DAE：${e.message}") }
+        val xml = TextRead.prefix(f, 64 * 1024 * 1024) ?: throw ModelError("读不了这个 DAE：文件太大或没有权限")
         if (!xml.contains("<COLLADA")) throw ModelError("不是 Collada 文件（缺少 <COLLADA>）。")
         // 收集所有 source：id -> (数组, 起始偏移, 步长)
         val sources = HashMap<String, Triple<FloatArray, Int, Int>>()
@@ -467,7 +468,7 @@ object Mesh3D {
 
     // ---------------- OFF ----------------
     private fun loadOff(f: File): Mesh {
-        val text = f.readText()
+        val text = TextRead.prefix(f, 64 * 1024 * 1024) ?: throw ModelError("OFF 文件太大或没有权限。")
         val lines = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
         if (lines.isEmpty()) throw ModelError("OFF 文件是空的。")
         var i = 0
@@ -513,7 +514,7 @@ object Mesh3D {
                 .firstOrNull { it.equals("3D/3dmodel.model", true) }
                 ?: zip.entries().toList().map { it.name }.firstOrNull { it.lowercase().endsWith(".model") }
                 ?: throw ModelError("ZIP 里找不到 3D/3dmodel.model。")
-            val xml = zip.getInputStream(zip.getEntry(modelName)).use { it.readBytes().toString(Charsets.UTF_8) }
+            val xml = zip.getInputStream(zip.getEntry(modelName)).use { TextRead.prefix(it, 32 * 1024 * 1024) }
             val verts = ArrayList<Float>()
             val tris = ArrayList<Int>()
             val vRe = Regex("<vertex\\s+x=\"([-0-9.eE+]+)\"\\s+y=\"([-0-9.eE+]+)\"\\s+z=\"([-0-9.eE+]+)\"")
@@ -537,6 +538,7 @@ object Mesh3D {
 
     // ---------------- GLB / glTF ----------------
     private fun loadGlb(f: File): Mesh {
+        if (f.length() > 256L * 1024 * 1024) throw ModelError("GLB 超过 256 MB，手机内存放不下，已停止解析。")
         val bytes = f.readBytes()
         if (bytes.size < 20) throw ModelError("GLB 文件太小（${bytes.size} 字节）。")
         if (leInt(bytes, 0) != 0x46546C67) throw ModelError("不是 GLB：开头不是 glTF 魔术字。")
@@ -561,7 +563,7 @@ object Mesh3D {
     }
 
     private fun loadGltf(f: File): Mesh {
-        val text = try { f.readText() } catch (e: Throwable) { throw ModelError("读不了这个 glTF：${e.message}") }
+        val text = TextRead.prefix(f, 64 * 1024 * 1024) ?: throw ModelError("读不了这个 glTF：文件太大或没有权限")
         val root = try { JSONObject(text) } catch (e: Throwable) {
             throw ModelError("这不是合法的 JSON（glTF 必须是 JSON）：${e.message}")
         }
@@ -597,10 +599,10 @@ object Mesh3D {
                     uri.isNotEmpty() -> {
                         val rel = android.net.Uri.decode(uri)
                         val cand = File(baseFile.parentFile, rel)
-                        if (cand.exists()) try { cand.readBytes() } catch (_: Throwable) { null } else {
+                        if (cand.exists() && cand.length() <= 128L * 1024 * 1024) try { cand.readBytes() } catch (_: Throwable) { null } else {
                             // 同目录里换大小写再找一次（Windows 拷过来的模型常见）
                             val alt = baseFile.parentFile?.listFiles()?.firstOrNull { it.name.equals(File(rel).name, true) }
-                            if (alt != null) try { alt.readBytes() } catch (_: Throwable) { null } else {
+                            if (alt != null && alt.length() <= 128L * 1024 * 1024) try { alt.readBytes() } catch (_: Throwable) { null } else {
                                 missingFiles.add(rel)
                                 null
                             }

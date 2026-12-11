@@ -81,7 +81,7 @@ object BinaryInfo {
                 rows.add("说明" to "JSON（TGS 还套了 gzip）描述的矢量动画，需要 Lottie 播放器渲染")
                 val plain = try {
                     if (b.size > 2 && (b[0].toInt() and 0xFF) == 0x1F && (b[1].toInt() and 0xFF) == 0x8B)
-                        String(java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(b)).use { it.readBytes() }, Charsets.UTF_8)
+                        java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(b)).use { TextRead.prefix(it, 16 * 1024 * 1024) }
                     else String(b, Charsets.UTF_8)
                 } catch (_: Throwable) { "" }
                 if (plain.isNotBlank()) {

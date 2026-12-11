@@ -212,7 +212,8 @@ internal object OdfConv {
 internal object RtfConv {
 
     fun html(f: File): String {
-        val raw = f.readBytes().toString(Charsets.ISO_8859_1)
+        if (f.length() > 64L * 1024 * 1024) throw IllegalStateException("RTF 超过 64 MB")
+        val raw = TextRead.bytes(f, 64 * 1024 * 1024)?.toString(Charsets.ISO_8859_1) ?: throw IllegalStateException("RTF 读取失败")
         val body = convert(raw)
         return DocHtml.htmlShell(f.name, body.ifBlank { "<p style=\"color:#8a94a6\">这个 RTF 里没有可显示的文字</p>" }, null)
     }

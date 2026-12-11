@@ -12,6 +12,12 @@ import java.io.RandomAccessFile
  */
 object ImageDecodeExtra {
 
+    // 这些老格式都要整文件读进来再解；先卡 96 MB，避免一个畸形/超大文件直接 OOM
+    private const val MAX_INPUT_BYTES = 96L * 1024 * 1024
+    private fun readImage(f: File): ByteArray? = try {
+        if (f.length() > MAX_INPUT_BYTES) null else f.readBytes()
+    } catch (_: Throwable) { null }
+
     val EXT = setOf("qoi", "tga", "targa", "pbm", "pgm", "ppm", "pnm", "pam", "pfm", "ff", "farbfeld", "wbmp", "xbm", "pcx", "dds")
 
     fun supports(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in EXT
@@ -58,7 +64,7 @@ object ImageDecodeExtra {
 
     // ---------------- QOI ----------------
     private fun decodeQoi(f: File): Bitmap? {
-        val data = f.readBytes()
+        val data = readImage(f) ?: return null
         if (data.size < 22) return null
         var p = 4
         val w = beInt(data, p); p += 4
@@ -119,7 +125,7 @@ object ImageDecodeExtra {
 
     // ---------------- farbfeld ----------------
     private fun decodeFarbfeld(f: File): Bitmap? {
-        val data = f.readBytes()
+        val data = readImage(f) ?: return null
         if (data.size < 16) return null
         val w = beInt(data, 8)
         val h = beInt(data, 12)
@@ -140,7 +146,7 @@ object ImageDecodeExtra {
 
     // ---------------- PNM (P1..P6) ----------------
     private fun decodePnm(f: File): Bitmap? {
-        val data = f.readBytes()
+        val data = readImage(f) ?: return null
         var p = 0
         fun skipWs() {
             while (p < data.size) {
@@ -228,7 +234,7 @@ object ImageDecodeExtra {
 
     // ---------------- PAM (P7) ----------------
     private fun decodePam(f: File): Bitmap? {
-        val data = f.readBytes()
+        val data = readImage(f) ?: return null
         var p = 0
         val headers = HashMap<String, String>()
         while (p < data.size) {
@@ -269,7 +275,7 @@ object ImageDecodeExtra {
 
     // ---------------- WBMP ----------------
     private fun decodeWbmp(f: File): Bitmap? {
-        val data = f.readBytes()
+        val data = readImage(f) ?: return null
         var p = 2
         fun mb(): Int {
             var v = 0
@@ -307,7 +313,7 @@ object ImageDecodeExtra {
     }
 
     private fun decodeXbm(f: File): Bitmap? {
-        val text = f.readText()
+        val text = TextRead.prefix(f, 4 * 1024 * 1024) ?: return null
         fun num(key: String): Int? = Regex("$key\\s+(\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull()
         val w = num("_width") ?: return null
         val h = num("_height") ?: return null
@@ -326,7 +332,7 @@ object ImageDecodeExtra {
 
     // ---------------- PCX ----------------
     private fun decodePcx(f: File): Bitmap? {
-        val data = f.readBytes()
+        val data = readImage(f) ?: return null
         if (data.size < 128) return null
         val encoding = data[2].toInt() and 0xFF
         val bitsPerPixel = data[3].toInt() and 0xFF
@@ -421,7 +427,7 @@ object ImageDecodeExtra {
 
     // ---------------- TGA ----------------
     private fun decodeTga(f: File): Bitmap? {
-        val data = f.readBytes()
+        val data = readImage(f) ?: return null
         if (data.size < 18) return null
         val idLen = data[0].toInt() and 0xFF
         val cmapType = data[1].toInt() and 0xFF
@@ -524,7 +530,7 @@ object ImageDecodeExtra {
 
     // ---------------- DDS (DXT1 / DXT3 / DXT5) ----------------
     private fun decodeDds(f: File): Bitmap? {
-        val data = f.readBytes()
+        val data = readImage(f) ?: return null
         if (data.size < 128) return null
         val h = leInt(data, 12)
         val w = leInt(data, 16)

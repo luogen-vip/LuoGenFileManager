@@ -69,7 +69,8 @@ object FormatMore {
     // ======================= 苹果 plist =======================
 
     private fun plistPage(ctx: Context, f: File): File {
-        val bytes = f.readBytes().let { if (it.size > 8 * 1024 * 1024) it.copyOf(8 * 1024 * 1024) else it }
+        val bytes = TextRead.bytes(f, 8 * 1024 * 1024)
+            ?: return save(ctx, f, "plist", f.name, "<p>属性列表文件读取失败或超过 8 MB。</p>", null)
         val isBin = bytes.size > 40 && String(bytes, 0, 8) == "bplist00"
         val body = StringBuilder()
         if (isBin) {
@@ -239,7 +240,8 @@ object FormatMore {
     }
 
     private fun provisionPage(ctx: Context, f: File): File {
-        val all = f.readBytes()
+        val all = TextRead.bytes(f, 32 * 1024 * 1024)
+            ?: return save(ctx, f, "provision", f.name, "<p>描述文件超过 32 MB 或读取失败。</p>", null)
         val text = String(all, Charsets.ISO_8859_1)
         val start = text.indexOf("<?xml")
         val body = StringBuilder()
@@ -460,7 +462,8 @@ object FormatMore {
     // ======================= Windows 快捷方式 =======================
 
     private fun lnkPage(ctx: Context, f: File): File {
-        val b = f.readBytes()
+        val b = TextRead.bytes(f, 8 * 1024 * 1024)
+            ?: return save(ctx, f, "lnk", f.name, "<p>快捷方式文件超过 8 MB 或读取失败。</p>", null)
         if (b.size < 76) return save(ctx, f, "lnk", f.name, "<p>不是有效的快捷方式文件。</p>", null)
         val flags = le(b, 0x14, 4)
         val rows = ArrayList<Pair<String, String>>()
@@ -622,7 +625,8 @@ object FormatMore {
     // ======================= BT 种子 =======================
 
     private fun torrentPage(ctx: Context, f: File): File {
-        val b = f.readBytes().let { if (it.size > 4 * 1024 * 1024) it.copyOf(4 * 1024 * 1024) else it }
+        val b = TextRead.bytes(f, 4 * 1024 * 1024)
+            ?: return save(ctx, f, "torrent", f.name, "<p>种子文件超过 4 MB 或读取失败。</p>", null)
         var pos = 0
         fun parse(): Any? {
             if (pos >= b.size) return null
@@ -730,7 +734,7 @@ object FormatMore {
             val doc = names.firstOrNull { it == "document.json" }
             var pageNames = emptyList<String>()
             if (doc != null) {
-                val text = zf.getInputStream(zf.getEntry(doc)).use { String(it.readBytes(), Charsets.UTF_8) }
+                val text = zf.getInputStream(zf.getEntry(doc)).use { TextRead.prefix(it, 8 * 1024 * 1024) }
                 pageNames = Regex("\"name\":\"([^\"]+)\"").findAll(text).map { it.groupValues[1] }
                     .filter { it.length in 1..40 }.distinct().take(40).toList()
             }
@@ -793,7 +797,7 @@ object FormatMore {
             var title = ""
             var docType = ""
             if (ofd != null) {
-                val t = zf.getInputStream(zf.getEntry(ofd)).use { String(it.readBytes(), Charsets.UTF_8) }
+                val t = zf.getInputStream(zf.getEntry(ofd)).use { TextRead.prefix(it, 8 * 1024 * 1024) }
                 Regex("<ofd:DocType>([^<]+)<").find(t)?.let { docType = it.groupValues[1] }
                 Regex("<ofd:Title>([^<]+)<").find(t)?.let { title = it.groupValues[1] }
             }
@@ -802,7 +806,7 @@ object FormatMore {
             val body = StringBuilder("<h3>").append(esc(f.name)).append("</h3>").append(kv(rows))
             val text = StringBuilder()
             pages.take(30).forEach { pg ->
-                val t = zf.getInputStream(zf.getEntry(pg)).use { String(it.readBytes(), Charsets.UTF_8) }
+                val t = zf.getInputStream(zf.getEntry(pg)).use { TextRead.prefix(it, 8 * 1024 * 1024) }
                 Regex("<ofd:TextCode[^>]*>([^<]*)<").findAll(t).forEach { m ->
                     val s = m.groupValues[1].trim()
                     if (s.isNotBlank()) text.append(s).append("\n")
@@ -824,7 +828,8 @@ object FormatMore {
     // ======================= WebAssembly =======================
 
     private fun wasmPage(ctx: Context, f: File): File {
-        val b = f.readBytes()
+        val b = TextRead.bytes(f, 64 * 1024 * 1024)
+            ?: return save(ctx, f, "wasm", f.name, "<p>WebAssembly 文件超过 64 MB 或读取失败。</p>", null)
         if (b.size < 8 || (b[0].toInt() and 0xFF) != 0x00 || (b[1].toInt() and 0xFF) != 0x61 ||
             (b[2].toInt() and 0xFF) != 0x73 || (b[3].toInt() and 0xFF) != 0x6D
         ) {

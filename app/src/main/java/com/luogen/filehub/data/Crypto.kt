@@ -126,15 +126,18 @@ object Crypto {
         val hadDst = dst.exists()
         return try {
             tmp.parentFile?.mkdirs()
-            FileInputStream(src).use { ins ->
+            val decOk = FileInputStream(src).use { ins ->
                 FileOutputStream(tmp).use { fos -> decryptStream(ins, fos, key) }
             }
+            // decryptStream 在校验失败时返回 false，但临时文件里已经有半截明文：不能 rename 当成功
+            if (!decOk) throw java.io.IOException("密钥不匹配或文件损坏")
             if (tmp.renameTo(dst)) {
                 true
             } else {
                 val ok = AtomicWrite.write(dst) { out -> tmp.inputStream().use { it.copyTo(out) } }
                 tmp.delete()
-                if (!ok) { try { dst.delete() } catch (_: Throwable) {} }
+                // 用户原来就有的目标文件，失败时绝不能再删一次
+                if (!ok && !hadDst) try { dst.delete() } catch (_: Throwable) {}
                 ok
             }
         } catch (_: Throwable) {

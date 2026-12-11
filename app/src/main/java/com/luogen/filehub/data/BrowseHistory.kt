@@ -54,7 +54,7 @@ object BrowseHistory {
                     put("url", h.url); put("title", h.title); put("time", h.time)
                 })
             }
-            file(ctx).writeText(arr.toString())
+            AtomicWrite.text(file(ctx), arr.toString())
         } catch (_: Throwable) {
         }
     }
