@@ -17,6 +17,7 @@ import android.os.Message
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -440,6 +441,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var jsDialog by remember { mutableStateOf<JsDialogState?>(null) }
     var httpAuthAsk by remember { mutableStateOf<HttpAuthAsk?>(null) }
     var webError by remember { mutableStateOf<WebErrorInfo?>(null) }
+    // 网页内最近一次触摸；用来区分“用户点出来的下载”和“网页自己偷偷触发的下载”
+    val lastWebTouchAt = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    var pendingAutoDownload by remember { mutableStateOf<AutoDownloadAsk?>(null) }
     // 网页通知：JS 兼容层把 Notification 请求转到这里，用户决定后再发系统通知
     var webNotifyAsk by remember { mutableStateOf<WebNotifyAskData?>(null) }
     var pendingNotifyAsk by remember { mutableStateOf<WebNotifyAskData?>(null) }
@@ -837,6 +841,53 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         if (t.isNullOrBlank()) return false
         val at = blobTokens.remove(t) ?: return false
         return SystemClock.uptimeMillis() - at <= 300_000L
+    }
+
+    /** 页面上刚点过（4 秒内）才算用户主动下载；超时或从没点过都按自动下载处理 */
+    fun recentWebClick(): Boolean {
+        val at = lastWebTouchAt.get()
+        return at > 0L && SystemClock.uptimeMillis() - at <= 4_000L
+    }
+
+    /** 用户确认自动下载后，才真正把文件送进内置下载器 */
+    fun startConfirmedDownload(p: AutoDownloadAsk) {
+        val u = p.url
+        when {
+            u.startsWith("blob:") || u.startsWith("data:") -> {
+                dlHint = "正在读取网页生成的文件…"
+                val token = jsQuote(newBlobToken())
+                val js = "(function(){var u=" + jsQuote(u) + ";" +
+                    "if(u.indexOf('data:')===0){var p=u.split(',');" +
+                    "AndroidBridge.saveBase64(" + token + ", '', '', p[1]||'');return;}" +
+                    "fetch(u).then(function(r){return r.blob();}).then(function(b){" +
+                    "var fr=new FileReader();fr.onload=function(){var d=fr.result;" +
+                    "AndroidBridge.saveBase64(" + token + ",''+b.type,d.substring(d.indexOf(',')+1));};" +
+                    "fr.readAsDataURL(b);}).catch(function(e){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败');});})()"
+                try { webRef?.evaluateJavascript(js, null) } catch (_: Throwable) {
+                    dlHint = "页面生成的文件读取失败"
+                }
+            }
+            u.startsWith("http", true) -> {
+                try {
+                    val same = DownloadHub.findSame(u)
+                    if (same != null) {
+                        showDownloads = true
+                        dlHint = "这个文件已经在下载列表里，没有重复下载"
+                    } else {
+                        DownloadHub.enqueue(
+                            ctx, u, p.name, p.mime,
+                            CookieManager.getInstance().getCookie(u),
+                            webRef?.settings?.userAgentString ?: ""
+                        )
+                        showDownloads = true
+                        dlHint = "已加入下载：${p.name}"
+                    }
+                } catch (e: Throwable) {
+                    dlHint = "下载失败：${e.message ?: "未知原因"}"
+                }
+            }
+            else -> dlHint = "这个下载链接不受支持：${u.take(40)}"
+        }
     }
 
     fun cancelSslBlock() {
@@ -1729,6 +1780,16 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     cancelJsDialog()
                                     // 换页了，上一页的 HTTP 登录请求也要取消，不能把 handler 悬空
                                     cancelHttpAuth(false)
+                                    // 换页了：上一页的自动下载确认作废，触摸时间也归零，
+                                    // 这样“用户点了链接→新页面偷偷下载”不会被误当成手动下载。
+                                    // 例外：如果新页面正是待确认的那个下载地址，保留确认框，
+                                    // 避免 WebView 先回调 onPageStarted 再把刚弹出的确认框清掉。
+                                    pendingAutoDownload?.let { p ->
+                                        if (!url.isNullOrBlank() && url != p.url) {
+                                            pendingAutoDownload = null
+                                        }
+                                    }
+                                    lastWebTouchAt.set(0L)
                                     // 换页了：上一页没答复的通知权限请求也要结束，并绑定新页面的来源
                                     cancelNotifyFlow()
                                     if (!url.isNullOrBlank()) {
@@ -1935,45 +1996,48 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 }
                             }
                             settings.setSupportMultipleWindows(true)
+                            // 只记“网页内部”的触摸；用于判断下载是不是用户点出来的
+                            setOnTouchListener { _, event ->
+                                if (event.actionMasked == MotionEvent.ACTION_DOWN ||
+                                    event.actionMasked == MotionEvent.ACTION_UP
+                                ) {
+                                    lastWebTouchAt.set(SystemClock.uptimeMillis())
+                                }
+                                false
+                            }
                             // 网页里的下载链接：http/https 交给系统下载器，blob:/data: 自己接住落盘
                             setDownloadListener { url, _, contentDisposition, mime, _ ->
-                                when {
-                                    url.startsWith("blob:") || url.startsWith("data:") -> {
-                                        val token = jsQuote(newBlobToken())
-                                        val js = "(function(){var u=" + jsQuote(url) + ";" +
-                                            "if(u.indexOf('data:')===0){var p=u.split(',');" +
-                                            "AndroidBridge.saveBase64(" + token + ", '', '', p[1]||'');return;}" +
-                                            "fetch(u).then(function(r){return r.blob();}).then(function(b){" +
-                                            "var fr=new FileReader();fr.onload=function(){var d=fr.result;" +
-                                            "AndroidBridge.saveBase64(" + token + ",''+b.type,d.substring(d.indexOf(',')+1));};" +
-                                            "fr.readAsDataURL(b);}).catch(function(e){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败');});})()"
-                                        evaluateJavascript(js, null)
-                                    }
-                                    url.startsWith("http") -> {
-                                        try {
-                                            val name = android.webkit.URLUtil.guessFileName(
-                                                url, contentDisposition, mime
-                                            )
-                                            // 不跳外部下载器：直接进 APP 内置下载面板，能看真实进度、断点续传、重命名
-                                            val same = DownloadHub.findSame(url)
-                                            if (same != null) {
-                                                showDownloads = true
-                                                dlHint = "这个文件已经在下载列表里，没有重复下载"
-                                            } else {
-                                                DownloadHub.enqueue(
-                                                    ctx, url, name, mime ?: "",
-                                                    CookieManager.getInstance().getCookie(url),
-                                                    settings.userAgentString
-                                                )
-                                                showDownloads = true
-                                                dlHint = "已加入下载：$name"
-                                            }
-                                        } catch (e: Throwable) {
-                                            dlHint = "下载失败：${e.message ?: "未知原因"}"
-                                        }
-                                    }
-                                    else -> dlHint = "这个下载链接不受支持：${url.take(40)}"
+                                val u = url ?: return@setDownloadListener
+                                val supported = u.startsWith("blob:") || u.startsWith("data:") ||
+                                    u.startsWith("http", true)
+                                if (!supported) {
+                                    dlHint = "这个下载链接不受支持：${u.take(40)}"
+                                    return@setDownloadListener
                                 }
+                                val name = if (u.startsWith("blob:") || u.startsWith("data:")) {
+                                    "网页生成的文件"
+                                } else {
+                                    android.webkit.URLUtil.guessFileName(u, contentDisposition, mime)
+                                }
+                                val pageHost = try {
+                                    Uri.parse(webRef?.url ?: "").host.orEmpty()
+                                } catch (_: Throwable) { "" }
+                                val ask = AutoDownloadAsk(
+                                    url = u,
+                                    name = name.ifBlank { "下载文件" },
+                                    mime = (mime ?: "").trim(),
+                                    host = pageHost.ifBlank { "当前网页" }
+                                )
+                                // 只有网页内刚点过，才认为是你主动点的下载；否则先弹确认
+                                if (recentWebClick()) {
+                                    startConfirmedDownload(ask)
+                                } else if (pendingAutoDownload != null) {
+                                    dlHint = "已有自动下载等待确认，这次自动下载先忽略"
+                                } else {
+                                    pendingAutoDownload = ask
+                                    dlHint = null
+                                }
+                                return@setDownloadListener
                             }
                             addJavascriptInterface(
                                 BlobBridge(
@@ -2311,6 +2375,57 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                 }
                 }
             }
+            pendingAutoDownload?.let { a ->
+                val isApk = a.name.endsWith(".apk", true) ||
+                    a.mime.contains("package-archive", true)
+                AlertDialog(
+                    onDismissRequest = {
+                        pendingAutoDownload = null
+                        toast = "已取消自动下载"
+                    },
+                    shape = RoundedCornerShape(20.dp),
+                    title = {
+                        Text("网页想自动下载文件", fontSize = 16.sp, color = TextMain)
+                    },
+                    text = {
+                        Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                            Text("文件：${a.name.take(180)}", fontSize = 13.sp, color = TextMain)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "类型：" + if (isApk) "APK 安装包" else a.mime.ifBlank { "未知类型" },
+                                fontSize = 12.sp, color = TextDim
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text("来源：${a.host.take(120)}", fontSize = 12.sp, color = TextDim)
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                "这不是你手动点击的下载，而是网页自动跳转或脚本触发的。确认后只会加入罗根下载列表，不会自动安装，也不会静默运行。",
+                                fontSize = 12.sp, color = TextDim, lineHeight = 18.sp
+                            )
+                            if (isApk) {
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "注意：这是 APK 安装包，下载完需要你自己点开安装。",
+                                    fontSize = 12.sp, color = DangerRed, lineHeight = 18.sp
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val p = a
+                            pendingAutoDownload = null
+                            startConfirmedDownload(p)
+                        }) { Text("继续下载", color = BrandBlue) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = {
+                            pendingAutoDownload = null
+                            toast = "已取消自动下载"
+                        }) { Text("取消", color = TextDim) }
+                    }
+                )
+            }
             (dlHint ?: toast)?.let {
                 Surface(
                     color = SurfaceDark, shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
@@ -2513,6 +2628,14 @@ private data class JsDialogState(
     val defaultValue: String,
     val alert: android.webkit.JsResult? = null,
     val prompt: android.webkit.JsPromptResult? = null
+)
+
+/** 网页自动触发的下载；确认前不开始下载 */
+private data class AutoDownloadAsk(
+    val url: String,
+    val name: String,
+    val mime: String,
+    val host: String
 )
 
 /** 网页自身错误页统一由 App 接管；中文说明 + 英文技术信息都保留 */
