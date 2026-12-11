@@ -466,6 +466,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var pendingAutoDownload by remember { mutableStateOf<AutoDownloadAsk?>(null) }
     // 连续多个自动下载按顺序一个个问，最多排 8 个，避免恶意页面无限堆确认框
     var autoDownloadQueue by remember { mutableStateOf<List<AutoDownloadAsk>>(emptyList()) }
+    // 用户刚取消过自动下载：短时间内网页再偷偷触发也不弹回来，避免像“关不掉”
+    var autoDownloadMuteUntil by remember { mutableLongStateOf(0L) }
     // 网页通知：JS 兼容层把 Notification 请求转到这里，用户决定后再发系统通知
     var webNotifyAsk by remember { mutableStateOf<WebNotifyAskData?>(null) }
     var pendingNotifyAsk by remember { mutableStateOf<WebNotifyAskData?>(null) }
@@ -926,11 +928,27 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             (clickHref.isNotBlank() && clickHref == downloadUrl)
     }
 
+    fun sameAutoDownload(a: AutoDownloadAsk, b: AutoDownloadAsk): Boolean =
+        a.url == b.url && a.name == b.name && a.mime == b.mime && a.host == b.host
+
     /** 当前自动下载处理完后，从队列里拿下一个继续问 */
     fun nextAutoDownload() {
         val next = autoDownloadQueue.firstOrNull() ?: return
         autoDownloadQueue = autoDownloadQueue.drop(1)
         pendingAutoDownload = next
+    }
+
+    /**
+     * 用户点“取消”不是只取消眼前这一条：
+     * 同一次网页爆发可能已经排了 2、3 条甚至更多相同的下载，逐条弹会让用户以为按钮失效。
+     * 所以一次取消清空整批，并短暂静音自动下载；用户真正手点链接仍然直接下载。
+     */
+    fun cancelAllAutoDownloads() {
+        val count = (if (pendingAutoDownload != null) 1 else 0) + autoDownloadQueue.size
+        pendingAutoDownload = null
+        autoDownloadQueue = emptyList()
+        autoDownloadMuteUntil = SystemClock.uptimeMillis() + 2_000L
+        toast = if (count > 1) "已取消这次网页的全部 $count 个自动下载" else "已取消自动下载"
     }
 
     /** 把点击监听注入当前页面；只装一次，页面重载后重新装 */
@@ -2197,6 +2215,13 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     mime = (mime ?: "").trim(),
                                     host = pageHost.ifBlank { "当前网页" }
                                 )
+                                // 网页一次动作可能把同一个下载回调多次：只保留一条，避免取消一次又弹一次
+                                val duplicateAsk = pendingAutoDownload?.let { sameAutoDownload(it, ask) } == true ||
+                                    autoDownloadQueue.any { sameAutoDownload(it, ask) }
+                                if (duplicateAsk) {
+                                    dlHint = "这个自动下载已经在等待确认，未重复弹出"
+                                    return@setDownloadListener
+                                }
                                 // 只有网页内刚点过，才认为是你主动点的下载；否则先弹确认
                                 if (recentWebClick(u)) {
                                     // 一次真实点击只授权一次下载；页面在同一次点击后
@@ -2206,6 +2231,10 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     gestureIntent.set(false)
                                     gestureHref.set("")
                                     startConfirmedDownload(ask)
+                                } else if (SystemClock.uptimeMillis() < autoDownloadMuteUntil) {
+                                    // 刚取消过整批自动下载：网页继续偷偷触发时先静音 2 秒，
+                                    // 不让确认框立刻重新出现；用户自己点链接已经在上面直接下载。
+                                    dlHint = "已取消自动下载，网页再次自动触发已忽略"
                                 } else if (pendingAutoDownload != null) {
                                     if (autoDownloadQueue.size >= 8) {
                                         dlHint = "自动下载太多，后面的已忽略"
@@ -2551,11 +2580,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                 val isApk = a.name.endsWith(".apk", true) ||
                     a.mime.contains("package-archive", true)
                 AlertDialog(
-                    onDismissRequest = {
-                        pendingAutoDownload = null
-                        toast = "已取消自动下载"
-                        nextAutoDownload()
-                    },
+                    onDismissRequest = { cancelAllAutoDownloads() },
                     shape = RoundedCornerShape(20.dp),
                     title = {
                         Text("网页想自动下载文件", fontSize = 16.sp, color = TextMain)
@@ -2563,6 +2588,14 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     text = {
                         Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                             Text("文件：${a.name.take(180)}", fontSize = 13.sp, color = TextMain)
+                            val batchCount = 1 + autoDownloadQueue.size
+                            if (batchCount > 1) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "这次网页共触发 $batchCount 个自动下载，点“取消”会一次全部取消。",
+                                    fontSize = 12.sp, color = BrandBlue, lineHeight = 18.sp
+                                )
+                            }
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 "类型：" + if (isApk) "APK 安装包" else a.mime.ifBlank { "未知类型" },
@@ -2593,11 +2626,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                         }) { Text("继续下载", color = BrandBlue) }
                     },
                     dismissButton = {
-                        TextButton(onClick = {
-                            pendingAutoDownload = null
-                            toast = "已取消自动下载"
-                            nextAutoDownload()
-                        }) { Text("取消", color = TextDim) }
+                        TextButton(onClick = { cancelAllAutoDownloads() }) {
+                            Text(if (autoDownloadQueue.isEmpty()) "取消" else "全部取消", color = TextDim)
+                        }
                     }
                 )
             }

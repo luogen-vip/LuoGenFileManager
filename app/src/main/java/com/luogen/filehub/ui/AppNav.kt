@@ -82,6 +82,7 @@ private fun ScreenBody(ctx: Context, nav: NavStack, repo: FileRepo, s: Screen) {
         is Screen.PdfView -> PdfViewerScreen(nav, s.path)
         is Screen.ArchiveView -> ArchiveViewerScreen(ctx, nav, s.path)
         is Screen.FontView -> FontViewerScreen(nav, s.path)
+        is Screen.Keystore -> KeystoreViewerScreen(nav, s.path)
         is Screen.CodeView -> CodeViewerScreen(nav, s.path)
         is Screen.SvgView -> SvgViewerScreen(nav, s.path)
         is Screen.Model3D -> Model3DViewerScreen(nav, s.path)
@@ -110,6 +111,7 @@ private fun refsExternalCache(ctx: Context, s: Screen): Boolean {
         is Screen.TextView -> s.path
         is Screen.PdfView -> s.path
         is Screen.ArchiveView -> s.path
+        is Screen.Keystore -> s.path
         else -> null
     }
     return p != null && p.startsWith(dir)
