@@ -120,19 +120,27 @@ object VaultStore {
             try { out.delete() } catch (_: Throwable) {}
             return "还原失败（文件损坏或密钥不匹配）"
         }
-        delete(ctx, entry)
+        if (!deleteChecked(ctx, entry)) return "文件已还原，但保险箱记录没移除；请再点一次，别重复还原"
         return null
     }
 
-    fun delete(ctx: Context, entry: Entry) {
+    private fun deleteChecked(ctx: Context, entry: Entry): Boolean {
         val ok = save(ctx, list(ctx).filterNot { it.id == entry.id })
         // 先改索引再删密文：索引失败时密文还在，文件不会凭空消失
-        if (ok) File(dir(ctx), entry.id).delete()
+        if (!ok) return false
+        val enc = File(dir(ctx), entry.id)
+        if (enc.exists() && !enc.delete()) return false
+        return true
     }
 
-    fun clear(ctx: Context) {
-        list(ctx).forEach { File(dir(ctx), it.id).delete() }
-        save(ctx, emptyList())
+    fun delete(ctx: Context, entry: Entry) { deleteChecked(ctx, entry) }
+
+    fun clear(ctx: Context): Boolean {
+        // 先成功写空索引，再删密文；反过来索引失败会留下指向空文件的幽灵条目
+        val old = list(ctx)
+        if (!save(ctx, emptyList())) return false
+        old.forEach { File(dir(ctx), it.id).delete() }
+        return true
     }
 
     fun totalSize(ctx: Context): Long = list(ctx).sumOf { it.size }

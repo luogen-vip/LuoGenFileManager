@@ -112,7 +112,7 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
         pages.getOrNull(pagerState.currentPage)?.let { Prefs.setLastViewer("image", it) }
     }
 
-    val cur = pages[pagerState.currentPage]
+    val cur = pages.getOrNull(pagerState.currentPage) ?: pages.firstOrNull() ?: ""
     fun itemOf(p: String) = FileItem(path = p, name = File(p).name, size = File(p).length(), mime = TypeDetect.mimeOf(p))
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -121,8 +121,9 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
             modifier = Modifier.fillMaxSize(),
             userScrollEnabled = !zoomed
         ) { page ->
+            val pp = pages.getOrNull(page) ?: return@HorizontalPager
             ImagePage(
-                path = pages[page],
+                path = pp,
                 onTap = { chrome = !chrome },
                 onLongPress = { selectMode = true },
                 onZoomChange = { zoomed = it },

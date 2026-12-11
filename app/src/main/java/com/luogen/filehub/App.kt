@@ -22,6 +22,16 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
+        try { com.luogen.filehub.data.RemoteStore.init(this) } catch (_: Throwable) {}
+        // 上次进程被杀留下的解密预览明文，启动时一律清掉
+        try { File(cacheDir, "vault_preview").deleteRecursively() } catch (_: Throwable) {}
+        try { File(cacheDir, "decrypted").deleteRecursively() } catch (_: Throwable) {}
+        // 外部应用送来的临时副本，进程重启后已没有对应的 content:// 映射，过一天就清
+        try {
+            File(cacheDir, "opened").listFiles()?.forEach { f ->
+                if (System.currentTimeMillis() - f.lastModified() > 24L * 60 * 60 * 1000) f.deleteRecursively()
+            }
+        } catch (_: Throwable) {}
         // 权威 MIME 扩展表（1716 条）预加载，冷门后缀也能分类+中文说明
         try { com.luogen.filehub.data.ExtMime.ensure(this) } catch (_: Throwable) {}
         // 记住本应用自己的目录：路径输入时这些地方永远算可读，不能一律当 /data 私有目录拒掉

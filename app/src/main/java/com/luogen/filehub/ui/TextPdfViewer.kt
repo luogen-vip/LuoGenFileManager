@@ -51,7 +51,7 @@ fun TextViewerScreen(nav: NavStack, path: String) {
     val ctx = LocalContext.current
     val file = remember(path) { File(path) }
     // 大文件走分块编辑器：能看也能改，不会因为字数多把主线程卡死
-    if (remember(path) { File(path).length() > 64L * 1024 }) {
+    if (remember(path) { File(path).length() > 32L * 1024 }) {
         ChunkEditorScreen(nav, path)
         return
     }
@@ -124,13 +124,11 @@ fun TextViewerScreen(nav: NavStack, path: String) {
     fun saveNow(): String {
         val encoded = text.toByteArray(enc)
         val same = try { String(encoded, enc) == text } catch (_: Throwable) { false }
-        return if (same) {
-            file.writeBytes(bom + encoded)
-            "已保存（${enc.name()}，${text.length} 字符）"
-        } else {
-            file.writeText(text)
-            "原编码 ${enc.name()} 存不下新内容，已按 UTF-8 保存"
-        }
+        val data = if (same) bom + encoded else text.toByteArray(Charsets.UTF_8)
+        val ok = com.luogen.filehub.data.AtomicWrite.bytes(file, data)
+        if (!ok) return "保存失败：原文件没有被改动（可能是空间不足、只读或文件被占用）"
+        return if (same) "已保存（${enc.name()}，${text.length} 字符）"
+        else "原编码 ${enc.name()} 存不下新内容，已按 UTF-8 保存"
     }
 
     BackHandler {

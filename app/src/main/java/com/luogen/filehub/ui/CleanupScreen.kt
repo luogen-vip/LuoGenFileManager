@@ -75,7 +75,7 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
             val dl = File(android.os.Environment.getExternalStorageDirectory(), "Download")
             val candidates = ArrayList<File>()
             if (dl.exists()) {
-                dl.listFiles()?.forEach { f ->
+                dl.walkTopDown().maxDepth(3).filter { it.isFile }.forEach { f ->
                     if (f.isFile) {
                         when {
                             f.name.endsWith(".apk", true) -> junkList.add(JunkItem(
@@ -102,7 +102,7 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                     "安全", "本应用产生的临时缓存，可随时清理"
                 ))
             }
-            val appList = repo.installedApps().take(80)
+            val appList = repo.installedApps().sortedByDescending { it.size }.take(80)
 
             withContext(Dispatchers.Main) {
                 storage = st
@@ -159,7 +159,11 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                                         selJunk.forEachIndexed { i, j ->
                                             prog = Prog("正在清理", i.toFloat() / total.coerceAtLeast(1), j.item.name)
                                             if (j.item.isDir) {
-                                                FileOps.deleteRecursive(File(j.item.path)); ok++
+                                                // 只清缓存目录里的内容，不能把 cacheDir 本身删掉
+                                                val dir = File(j.item.path)
+                                                var all = true
+                                                dir.listFiles()?.forEach { if (!FileOps.deleteRecursive(it)) all = false }
+                                                if (all) ok++
                                             } else if (FileOps.deleteToTrash(ctx, listOf(j.item)) > 0) { ok++; moved++ }
                                         }
                                     }

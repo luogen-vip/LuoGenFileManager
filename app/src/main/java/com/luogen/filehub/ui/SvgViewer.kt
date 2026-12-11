@@ -59,10 +59,12 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
     }
 
     LaunchedEffect(path) {
-        val s = SvgPreview.source(f)
+        val (s, len) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            SvgPreview.source(f) to f.length()
+        }
         src = s
         valid = SvgPreview.looksValid(s)
-        sizeLen = f.length()
+        sizeLen = len
         loading = false
         if (!valid) tab = 1
     }
@@ -105,9 +107,8 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
                             toast = "这段内容不是有效的 SVG，没保存（要包含 <svg> … </svg>）"
                         } else {
                             try {
-                                val bak = File(f.absolutePath + ".bak")
-                                if (f.exists() && !bak.exists()) f.copyTo(bak, overwrite = true)
-                                f.writeText(s)
+                                val ok = com.luogen.filehub.data.AtomicWrite.text(f, s)
+                                if (!ok) throw java.io.IOException("写入失败，原文件未改动（可能空间不足或被占用）")
                                 src = s
                                 valid = true
                                 sizeLen = f.length()

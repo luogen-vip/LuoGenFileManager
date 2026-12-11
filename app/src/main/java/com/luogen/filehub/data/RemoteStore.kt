@@ -47,6 +47,11 @@ data class RemoteNode(
 )
 
 object RemoteStore {
+    @Volatile internal var hostKeysFile: File? = null
+
+    fun init(ctx: android.content.Context) {
+        hostKeysFile = File(ctx.filesDir, "sftp_known_hosts.txt")
+    }
     private const val KEY = "remote_entries_v1"
 
     fun load(ctx: Context): List<RemoteEntry> {
@@ -151,9 +156,8 @@ object RemoteStore {
             "webdav", "alist", "webdavs" -> if (proto == "webdavs" || lower.contains("https")) 443 else 80
             else -> 0
         }
-        var protoOut = proto
-        if (proto == "webdavs") protoOut = "webdav"
-        if (proto == "webdav" && (lower.contains("https://") || port == 443)) protoOut = "webdav"
+        val protoOut = proto
+        // davs/webdavs 必须保留加密标记；以前改回 webdav 后 baseUrl 拼成 http://，对 HTTPS 服务器必然失败
         return RemoteEntry(
             id = "u" + System.currentTimeMillis(),
             proto = protoOut,
@@ -297,7 +301,17 @@ object RemoteHub {
     }
 
     fun defaultPort(proto: String) = when (proto) {
-        "ftp" -> 21; "ftps" -> 21; "sftp" -> 22; "smb" -> 445; "webdav", "alist" -> 80; else -> 0
+        "ftp" -> 21; "ftps" -> 21; "sftp" -> 22; "smb" -> 445
+        "webdav", "alist" -> 80; "webdavs" -> 443; else -> 0
+    }
+
+    internal fun xmlUnescape(s: String): String {
+        var v = s.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+        v = Regex("&#(x?)([0-9a-fA-F]+);").replace(v) { m ->
+            val code = try { if (m.groupValues[1].isEmpty()) m.groupValues[2].toInt() else m.groupValues[2].toInt(16) } catch (_: Throwable) { -1 }
+            if (code in 0..0x10FFFF) String(Character.toChars(code)) else m.value
+        }
+        return v
     }
 
     // ---------------- WebDAV ----------------
@@ -359,13 +373,13 @@ object RemoteHub {
                 throw RuntimeException("HTTP $code $err")
             }
             val xml = c.inputStream.bufferedReader().readText()
-            val self = pathUrl(folder).let { URLDecoder.decode(it, "UTF-8") }.trimEnd('/')
+            val self = pathUrl(folder).let { URLDecoder.decode(xmlUnescape(it), "UTF-8") }.trimEnd('/')
             val ns = Regex("<[^>]*response[^>]*>([\\s\\S]*?)</[^>]*response>", RegexOption.IGNORE_CASE)
             val out = ArrayList<RemoteNode>()
             ns.findAll(xml).forEach { m ->
                 val block = m.groupValues[1]
                 val href = Regex("<[^>]*href[^>]*>([^<]+)</[^>]*href>", RegexOption.IGNORE_CASE)
-                    .find(block)?.groupValues?.get(1)?.let { URLDecoder.decode(it.trim(), "UTF-8") } ?: return@forEach
+                    .find(block)?.groupValues?.get(1)?.let { URLDecoder.decode(xmlUnescape(it.trim()), "UTF-8") } ?: return@forEach
                 val col = block.contains("collection", true)
                 val size = Regex("<[^>]*getcontentlength[^>]*>\\s*(\\d+)", RegexOption.IGNORE_CASE)
                     .find(block)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
@@ -420,7 +434,8 @@ object RemoteHub {
             val target = pathUrl((if (parent.isEmpty()) "" else "$parent/") + newName)
             val c = conn(pathUrl(node.path), "MOVE")
             c.setRequestProperty("Destination", target)
-            c.setRequestProperty("Overwrite", "T")
+            // 默认不覆盖远端已有文件；界面确认同名才允许（当前统一拒绝同名重命名）
+            c.setRequestProperty("Overwrite", "F")
             val code = c.responseCode
             if (code !in 200..299) throw RuntimeException("HTTP $code")
         }
@@ -435,6 +450,7 @@ object RemoteHub {
 
     // ---------------- FTP / FTPS ----------------
     private class FtpFs(val e: RemoteEntry, val secure: Boolean) : RemoteFs {
+        @Volatile private var ftpReady = false
         private val client: org.apache.commons.net.ftp.FTPClient by lazy {
             val port = if (e.port > 0) e.port else 21
             // 990 是隐式 FTPS（连上就是 TLS）；其余端口按显式 FTPS（AUTH TLS）处理，
@@ -512,24 +528,69 @@ object RemoteHub {
             if (!exists) throw RuntimeException("mkdir failed ${client.replyString}")
         }
 
-        override fun close() = try { client.disconnect() } catch (_: Throwable) {}
+        override fun close() {
+            // 从未连接成功时绝不能碰 lazy client：那会为了 close 而发起一次真实连接
+            if (ftpReady) try { client.disconnect() } catch (_: Throwable) {}
+        }
+    }
+
+    /** 首次连接记住主机指纹，之后指纹变了直接拒绝（不再无条件信任任何 SFTP 服务器） */
+    private class PinnedHosts(private val file: File) : com.jcraft.jsch.HostKeyRepository {
+        private fun line(host: String, b64: String) = host + " * " + b64
+
+        override fun check(host: String?, key: ByteArray?): Int {
+            if (host == null || key == null) return com.jcraft.jsch.HostKeyRepository.NOT_INCLUDED
+            val b64 = android.util.Base64.encodeToString(key, android.util.Base64.NO_WRAP)
+            val rows = try { file.readLines() } catch (_: Throwable) { emptyList() }
+            val sameHost = rows.filter { it.startsWith(host + " ") }
+            if (sameHost.isEmpty()) {
+                // 首次见：记录指纹并接受（TOFU）；下次同主机换指纹就会判 CHANGED
+                try { file.parentFile?.mkdirs(); file.appendText(line(host, b64) + "\n") } catch (_: Throwable) {}
+                return com.jcraft.jsch.HostKeyRepository.OK
+            }
+            return if (sameHost.any { it.endsWith(" " + b64) }) com.jcraft.jsch.HostKeyRepository.OK
+            else com.jcraft.jsch.HostKeyRepository.CHANGED
+        }
+
+        override fun add(hostkey: com.jcraft.jsch.HostKey?, ui: com.jcraft.jsch.UserInfo?) {
+            if (hostkey == null) return
+            try { file.parentFile?.mkdirs(); file.appendText(line(hostkey.host, hostkey.key) + "\n") } catch (_: Throwable) {}
+        }
+
+        override fun remove(host: String?, type: String?) {
+            if (host == null) return
+            val rows = try { file.readLines() } catch (_: Throwable) { return }
+            try { AtomicWrite.text(file, rows.filterNot { it.startsWith(host + " ") }.joinToString("\n")) } catch (_: Throwable) {}
+        }
+
+        override fun remove(host: String?, type: String?, key: ByteArray?) = remove(host, type)
+
+        override fun getKnownHostsRepositoryID(): String = file.absolutePath
+
+        override fun getHostKey(): Array<com.jcraft.jsch.HostKey> = emptyArray()
+        override fun getHostKey(host: String?, type: String?): Array<com.jcraft.jsch.HostKey> = emptyArray()
     }
 
     // ---------------- SFTP ----------------
     private class SftpFs(val e: RemoteEntry) : RemoteFs {
+        @Volatile private var opened = false
+        @Volatile private var channelReady = false
         private val session by lazy {
             val jsch = com.jcraft.jsch.JSch()
+            RemoteStore.hostKeysFile?.let { jsch.hostKeyRepository = PinnedHosts(it) }
             val s = jsch.getSession(e.user, e.host, if (e.port > 0) e.port else 22)
             s.setPassword(e.pass)
-            s.setConfig("StrictHostKeyChecking", "no")
+            s.setConfig("StrictHostKeyChecking", if (RemoteStore.hostKeysFile != null) "yes" else "ask")
             s.setConfig("PreferredAuthentications", "password,keyboard-interactive")
             s.timeout = 20000
             s.connect(15000)
+            opened = true
             s
         }
         private val ch by lazy {
             val c = session.openChannel("sftp") as com.jcraft.jsch.ChannelSftp
             c.connect(15000)
+            channelReady = true
             c
         }
 
@@ -571,7 +632,8 @@ object RemoteHub {
         override fun mkdir(folder: String) { ch.mkdir(folder) }
 
         override fun close() {
-            try { ch.disconnect() } catch (_: Throwable) {}
+            if (!opened) return
+            if (channelReady) try { ch.disconnect() } catch (_: Throwable) {}
             try { session.disconnect() } catch (_: Throwable) {}
         }
     }

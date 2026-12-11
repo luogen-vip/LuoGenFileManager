@@ -21,6 +21,8 @@ object ScoreView {
     }
 
     fun page(ctx: Context, f: File): String? {
+        // 乐谱解析是整文件读入内存：超过 32MB 先拒绝，避免一个坏文件把 App 撑爆
+        if (f.length() > 32L * 1024 * 1024) return null
         val ext = f.name.substringAfterLast('.', "").lowercase()
         val html = when (ext) {
             "mid", "midi", "rmi" -> midiPage(f)

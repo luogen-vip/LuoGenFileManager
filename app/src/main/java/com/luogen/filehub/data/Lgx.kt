@@ -144,7 +144,7 @@ object Lgx {
             ctx.cacheDir,
             "lgx/" + (f.absolutePath + "#" + f.length()).hashCode().toUInt().toString(16) + "_" + f.length()
         ).apply { mkdirs() }
-        val out = File(outDir, name.replace('/', '_'))
+        val out = File(outDir, NameSanitizer.file(name, "restored.bin"))
         val expect = h.optLong("size")
         if (out.exists() && out.isFile && out.length() > 0 && (expect <= 0 || out.length() == expect)) {
             writeSidecar(ctx, f, out, h, name)

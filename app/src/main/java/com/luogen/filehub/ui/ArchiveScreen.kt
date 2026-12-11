@@ -44,6 +44,15 @@ import java.io.File
 fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     val file = remember(path) { File(path) }
     val scope = rememberCoroutineScope()
+    // 上次预览解到 cache 的文件可能留下明文/旧内容：进页面先清掉超过 1 小时的缓存
+    LaunchedEffect(Unit) {
+        listOf("arcview", "nested").forEach { name ->
+            val d = File(ctx.cacheDir, name)
+            d.listFiles()?.forEach { f ->
+                if (System.currentTimeMillis() - f.lastModified() > 60L * 60 * 1000) runCatching { f.deleteRecursively() }
+            }
+        }
+    }
     var entries by remember { mutableStateOf<List<ArchiveEntry>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -75,6 +84,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
     var pwdNeedForEntry by remember { mutableStateOf<String?>(null) }
     var pwdTick by remember { mutableStateOf(0) }
     var pwdChecking by remember { mutableStateOf(false) }
+    var pwdUnverified by remember { mutableStateOf(false) }
     var retryAfterPwd by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun askPassword(hint: String?, wrong: Boolean, retry: (() -> Unit)?) {
@@ -361,14 +371,18 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
             return
         }
         scope.launch {
-            val cache = File(ctx.cacheDir, "arcview/" + entry.name.hashCode())
+            // 每次预览用独立目录：同名同 hash 的旧缓存绝不能复用，失败时也不会打开上一次的内容
+            val cache = File(ctx.cacheDir, "arcview/" + System.currentTimeMillis())
+            cache.mkdirs()
             prog = Prog("正在解出这一个文件", null, entry.name)
             val r = withContext(Dispatchers.IO) {
                 try { ArchiveUtil.extractOne(file, entry.name, cache, password) } catch (_: Throwable) { null }
             }
             prog = null
-            val target = File(cache, entry.name)
-            if (target.exists() && target.isFile) {
+            // safeTarget 可能把同名项改成 name(1)，按目录里实际落盘的文件找
+            val target = File(cache, com.luogen.filehub.data.NameSanitizer.file(entry.name.substringAfterLast('/'), "entry"))
+                .let { if (it.isFile) it else cache.listFiles()?.firstOrNull { f -> f.isFile } }
+            if (target != null && target.exists() && target.isFile) {
                 pendingEntry = null
                 openItem(
                     ctx, nav,
@@ -746,7 +760,7 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
                         value = pwdInput,
-                        onValueChange = { pwdInput = it; pwdError = null },
+                        onValueChange = { pwdInput = it; pwdError = null; pwdUnverified = false },
                         singleLine = true,
                         label = { Text("密码") },
                         visualTransformation = PasswordVisualTransformation(),
@@ -764,29 +778,38 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                     if (v.isEmpty()) {
                         pwdError = "密码不能为空"
                     } else {
-                        // 先真拿这个密码去读一下：错了框不关、原地红字，对了才关框继续
-                        pwdError = null
-                        pwdChecking = true
-                        scope.launch {
-                            val okv = withContext(Dispatchers.IO) {
-                                try { ArchiveUtil.verify(file, v) } catch (_: Throwable) { null }
-                            }
-                            pwdChecking = false
-                            if (okv == false) {
-                                pwdWrong = true
-                                pwdError = "密码不正确，再试一次"
-                                return@launch
-                            }
+                        fun accept() {
                             password = v
                             pwdPrompt = false
                             pwdWrong = false
                             pwdError = null
+                            pwdUnverified = false
                             val again = retryAfterPwd
                             retryAfterPwd = null
                             if (again != null) again.invoke() else pwdTick++
                         }
+                        if (pwdUnverified) {
+                            // 用户已经确认“无法校验也要试”，直接带入，不再反复卡在密码框
+                            accept()
+                        } else {
+                            pwdError = null
+                            pwdChecking = true
+                            scope.launch {
+                                val okv = withContext(Dispatchers.IO) {
+                                    try { ArchiveUtil.verify(file, v) } catch (_: Throwable) { null }
+                                }
+                                pwdChecking = false
+                                if (okv == false) {
+                                    pwdWrong = true
+                                    pwdError = "密码不正确，再试一次"
+                                } else if (okv == null) {
+                                    pwdUnverified = true
+                                    pwdError = "这个格式无法预检密码；确认要直接用这个密码尝试吗？"
+                                } else accept()
+                            }
+                        }
                     }
-                }) { Text(if (pwdChecking) "正在验证…" else "确定") }
+                }) { Text(if (pwdChecking) "正在验证…" else if (pwdUnverified) "仍然尝试" else "确定") }
             },
             dismissButton = {
                 TextButton(onClick = { pwdPrompt = false; retryAfterPwd = null }) { Text("取消") }

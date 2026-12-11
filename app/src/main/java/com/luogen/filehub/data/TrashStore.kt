@@ -87,8 +87,9 @@ object TrashStore {
         val id = "t_" + System.currentTimeMillis() + "_" + (Math.random() * 1000).toInt() + (if (src.isDirectory) ".dir" else ".bin")
         val target = File(dir(ctx), id)
         val wasDir = src.isDirectory
-        val size = if (wasDir) 0L else src.length()
         val dirStats = if (wasDir) treeStats(src) else null
+        // 文件夹也要记真实占用：以前记 0，清理页显示“可释放 0 B”
+        val size = if (wasDir) (dirStats?.second ?: 0L) else src.length()
         var copyErr = ""
         val moved = try {
             when {
@@ -96,9 +97,16 @@ object TrashStore {
                 else -> {
                     val copied = copyRecursive(src, target)
                     if (copied) {
-                        // 复制成功还得真删掉源文件，删不掉就不能算“已移入”
-                        deleteRecursive(src)
-                        !src.exists()
+                        // 先核对回收站副本完整，再删源；即使源只删掉一部分，也绝不把完整副本删掉
+                        val dirOkNow = if (wasDir && dirStats != null) treeStats(target) == dirStats else true
+                        if (!dirOkNow || (!wasDir && target.length() != size)) {
+                            copyErr = "回收站副本不完整，源文件保持原样"
+                            false
+                        } else {
+                            deleteRecursive(src)
+                            if (src.exists()) copyErr = "部分源文件没删掉（可能被占用），完整副本已放进回收站"
+                            true
+                        }
                     } else {
                         copyErr = "系统不让读取或写入（权限不足）"
                         false
@@ -114,11 +122,7 @@ object TrashStore {
             try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
             return if (copyErr.isNotEmpty()) "移不进去：$copyErr" else "移不进去：系统拒绝写入（可能没有权限或文件被占用）"
         }
-        // 再核对一遍：源文件真的没了、回收站里真的有了、大小对得上
-        if (src.exists()) {
-            try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
-            return "移不进去：源文件还在（系统拒绝删除，可能没有权限）"
-        }
+        // 只核对回收站副本是否完整；源文件哪怕只删掉一部分，也保留这份完整副本，不能再删它
         val dirOk = if (wasDir && dirStats != null) treeStats(target) == dirStats else true
         if (!target.exists() || (!wasDir && target.length() != size) || !dirOk) {
             try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
@@ -131,12 +135,17 @@ object TrashStore {
             )
         )
         if (!save(ctx, list)) {
-            // 索引没写进去就等于没进回收站：把文件放回去，别让它变成“看不见的垃圾”
+            // 索引没写进去就等于没进回收站：把文件放回去；放不回去也绝不删唯一完好的副本
             val back = try { target.renameTo(src) } catch (_: Throwable) { false }
-            if (!back) { try { copyRecursive(target, src) } catch (_: Throwable) {} }
+            if (!back) {
+                val copiedBack = try { copyRecursive(target, src) } catch (_: Throwable) { false }
+                if (!copiedBack) {
+                    return "回收站记录写入失败，完整副本还在 ${target.absolutePath}，请勿清理该目录"
+                }
+            }
             return "移不进去：回收站记录写入失败"
         }
-        return null
+        return if (src.exists()) copyErr.ifEmpty { null } else null
     }
 
     private fun copyRecursive(src: File, dst: File): Boolean {
@@ -199,6 +208,7 @@ object TrashStore {
                 copyRecursive(src, target).also { done ->
                     if (done) {
                         deleteRecursive(src)
+                        if (src.exists()) err = "已还原，但回收站副本没删掉；请再点一次还原或手动清理"
                     } else {
                         // 直写被系统拦下时，走 MediaStore 兜底（Android 10+ 公共目录）
                         if (target.exists()) { try { target.delete() } catch (_: Throwable) {} }
@@ -218,8 +228,8 @@ object TrashStore {
         if (ok && !target.exists()) {
             return "还原失败：写入后没找到该文件（可能没有该位置写入权限）"
         }
-        if (ok) {
-            removeMeta(ctx, entry.id)
+        if (ok && !src.exists()) {
+            if (!removeMeta(ctx, entry.id)) return "文件已还原，但回收站记录没更新；请重试"
             return null
         }
         return "还原失败" + if (err.isNotEmpty()) "：$err" else "（可能没有该位置写入权限）"
@@ -280,21 +290,22 @@ object TrashStore {
         val f = File(dir(ctx), entry.id)
         if (f.exists()) deleteRecursive(f)
         if (f.exists()) return false
-        removeMeta(ctx, entry.id)
-        return true
+        return removeMeta(ctx, entry.id)
     }
 
-    private fun removeMeta(ctx: Context, id: String) {
+    private fun removeMeta(ctx: Context, id: String): Boolean {
         val list = list(ctx).filterNot { it.id == id }
-        save(ctx, list)
+        return save(ctx, list)
     }
 
     fun clear(ctx: Context) {
-        list(ctx).forEach { deleteRecursive(File(dir(ctx), it.id)) }
-        save(ctx, emptyList())
+        // 先确认空索引写盘成功，再删文件；反过来失败会把记录变成指向空文件的幽灵
+        val old = list(ctx)
+        if (!save(ctx, emptyList())) return
+        old.forEach { deleteRecursive(File(dir(ctx), it.id)) }
     }
 
-    fun totalSize(ctx: Context): Long = list(ctx).sumOf { if (it.isDir) 0L else it.size }
+    fun totalSize(ctx: Context): Long = list(ctx).sumOf { it.size }
 }
 
 /** TrashStore 用的轻量系统目录判定（与 ui/PathGuard 同一套规则，避免数据层依赖界面层） */

@@ -117,7 +117,11 @@ object DownloadHub {
                     ua = o.optString("ua").ifBlank { null }
                 )
             }
-            main.post { list.clear(); list.addAll(out.sortedByDescending { it.id }) }
+            val apply: () -> Unit = {
+                list.clear(); list.addAll(out.sortedByDescending { it.id })
+            }
+            // 通知栏 Receiver 在新进程里是主线程调用：必须当场装好，不能 post 完就去 save 空列表
+            if (Looper.myLooper() == Looper.getMainLooper()) apply() else main.post(apply)
             seq = (out.maxOfOrNull { it.id } ?: 0L) + 1
         } catch (_: Throwable) {
         }
@@ -151,14 +155,19 @@ object DownloadHub {
         }
     }
 
+    @Synchronized
     private fun unique(dir: File, name: String): File {
+        // 用 createNewFile 原子占位，两个同名下载并发时不会拿到同一个目标互相覆盖
         var t = File(dir, name)
-        if (!t.exists()) return t
+        var n = 1
         val base = name.substringBeforeLast('.', name)
         val dot = if (name.contains('.')) "." + name.substringAfterLast('.') else ""
-        var n = 1
-        while (t.exists()) t = File(dir, "$base(${n++})$dot")
-        return t
+        while (true) {
+            try {
+                if (t.createNewFile()) return t
+            } catch (_: Throwable) {}
+            t = File(dir, "$base(${n++})$dot")
+        }
     }
 
     /** 前台服务：切到别的 APP、锁屏也继续下 */
@@ -196,13 +205,15 @@ object DownloadHub {
             id = id, url = url, name = shown, mime = mime, status = DlItem.WAIT,
             cookie = cookie?.takeIf { it.isNotBlank() }, ua = ua
         )
-        main.post { list.add(0, item) }
+        val add = { if (list.none { it.id == item.id }) list.add(0, item) }
+        if (Looper.myLooper() == Looper.getMainLooper()) add() else main.post { add() }
         start(ctx, item, cookie, ua)
         startService(ctx)
         return item
     }
 
     fun retry(ctx: Context, id: Long) {
+        ensureLoaded(ctx)
         val d = list.firstOrNull { it.id == id } ?: return
         if (d.status == DlItem.RUN) return
         update(id) { it.copy(status = DlItem.WAIT, err = null) }
@@ -212,6 +223,7 @@ object DownloadHub {
     }
 
     fun cancel(ctx: Context, id: Long) {
+        ensureLoaded(ctx)
         jobs.remove(id)?.cancel()
         val d = list.firstOrNull { it.id == id }
         if (d != null) {
@@ -296,7 +308,7 @@ object DownloadHub {
                 var ranges = false
                 for (cand in DownloadMirror.candidates(item.url)) {
                     if (!isActive) return@launch
-                    val p = probe(cand, cookie, ua) ?: continue
+                    val p = probe(cand, if (cand == item.url) cookie else null, ua) ?: continue
                     bases.add(cand)
                     if (total <= 0) total = p.first
                     if (p.second) ranges = true
@@ -393,7 +405,7 @@ object DownloadHub {
                             var conn: HttpURLConnection? = null
                             var got = 0L
                             try {
-                                conn = open(base, cookie, ua, "bytes=$start-$end")
+                                conn = open(base, if (base == item.url) cookie else null, ua, "bytes=$start-$end")
                                 val code = conn.responseCode
                                 if (code != 206) throw IllegalStateException("分段请求返回 HTTP $code")
                                 conn.inputStream.use { input ->
@@ -448,6 +460,7 @@ object DownloadHub {
         }
         val size = target.length()
         if (size != total) {
+            try { target.delete() } catch (_: Throwable) {}
             update(item.id) {
                 it.copy(status = DlItem.FAIL, done = size, total = total, err = "合并后大小不对（$size/$total），点重试重新下")
             }
@@ -460,7 +473,7 @@ object DownloadHub {
         }
         save(ctx)
         try { com.luogen.filehub.ui.AppState.markDataChanged() } catch (_: Throwable) {}
-        DownloadNotify.done(ctx, list.firstOrNull { it.id == item.id } ?: item)
+        DownloadNotify.done(ctx, item.copy(status = DlItem.DONE, done = total, total = total, path = target.absolutePath))
     }
 
     private suspend fun downloadSingle(
@@ -479,12 +492,12 @@ object DownloadHub {
             var conn: HttpURLConnection? = null
             var existing = if (part.exists()) part.length() else 0L
             try {
-                conn = open(base, cookie, ua, if (existing > 0) "bytes=$existing-" else null)
+                conn = open(base, if (base == item.url) cookie else null, ua, if (existing > 0) "bytes=$existing-" else null)
                 var code = conn.responseCode
                 if (code == 416) {
                     part.delete(); existing = 0
                     conn.disconnect()
-                    conn = open(base, cookie, ua, null)
+                    conn = open(base, if (base == item.url) cookie else null, ua, null)
                     code = conn.responseCode
                 }
                 if (code !in 200..299) {
@@ -510,6 +523,9 @@ object DownloadHub {
                     FileOutputStream(part, code == 206).use { out ->
                         val buf = ByteArray(64 * 1024)
                         while (true) {
+                            if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                                throw kotlinx.coroutines.CancellationException("已取消")
+                            }
                             val r = input.read(buf)
                             if (r <= 0) break
                             out.write(buf, 0, r)
@@ -530,15 +546,29 @@ object DownloadHub {
                 }
                 val target = unique(dir, safeName)
                 if (!part.renameTo(target)) {
-                    part.copyTo(target, overwrite = true)
+                    // 不直接 copyTo 目标：失败会把最终文件名写成半截文件
+                    val ok = AtomicWrite.write(target) { out -> part.inputStream().use { it.copyTo(out) } }
+                    if (!ok || target.length() != part.length()) {
+                        try { target.delete() } catch (_: Throwable) {}
+                        lastReason = "写入最终文件失败，临时文件保留可重试"
+                        continue
+                    }
                     part.delete()
                 }
                 update(item.id) {
-                    it.copy(status = DlItem.DONE, done = done, total = if (total > 0) total else done, path = target.absolutePath, err = null)
+                    it.copy(
+                        status = DlItem.DONE, done = done, total = if (total > 0) total else done,
+                        path = target.absolutePath,
+                        err = if (total <= 0) "服务器没给文件长度，无法确认是否完整；打不开就点重试" else null
+                    )
                 }
                 save(ctx)
                 try { com.luogen.filehub.ui.AppState.markDataChanged() } catch (_: Throwable) {}
-        DownloadNotify.done(ctx, list.firstOrNull { it.id == item.id } ?: item)
+                DownloadNotify.done(ctx, item.copy(
+                    status = DlItem.DONE, done = done, total = if (total > 0) total else done,
+                    path = target.absolutePath,
+                    err = if (total <= 0) "服务器没给文件长度，无法确认是否完整" else null
+                ))
                 return
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -561,11 +591,13 @@ object DownloadHub {
             total = file.length(), done = file.length(),
             status = DlItem.DONE, path = file.absolutePath
         )
-        main.post { list.add(0, item) }
+        val add = { if (list.none { it.id == item.id }) list.add(0, item) }
+        if (Looper.myLooper() == Looper.getMainLooper()) add() else main.post { add() }
         save(ctx)
     }
 
     fun remove(ctx: Context, id: Long, deleteFile: Boolean) {
+        ensureLoaded(ctx)
         jobs.remove(id)?.cancel()
         val d = list.firstOrNull { it.id == id }
         if (deleteFile && d?.path != null) {
@@ -582,9 +614,12 @@ object DownloadHub {
     }
 
     fun rename(ctx: Context, id: Long, newName: String): String? {
+        ensureLoaded(ctx)
         val d = list.firstOrNull { it.id == id } ?: return "记录不见了"
-        val name = newName.trim()
-        if (name.isEmpty()) return "名字不能是空的"
+        val raw = newName.trim()
+        if (raw.isEmpty()) return "名字不能是空的"
+        val name = NameSanitizer.file(raw, "未命名", 180)
+        if (name != raw) return "名字里不能有 /、.. 或系统不允许的符号，请换一个"
         val old = d.path?.let { File(it) }
         if (d.status == DlItem.DONE && old != null && old.exists()) {
             val target = File(old.parentFile, name)
@@ -599,6 +634,7 @@ object DownloadHub {
     }
 
     fun clearFinished(ctx: Context) {
+        ensureLoaded(ctx)
         val gone = list.filter { it.finished }.map { it.id }
         gone.forEach { id -> main.post { list.removeAll { it.id == id } } }
         save(ctx)

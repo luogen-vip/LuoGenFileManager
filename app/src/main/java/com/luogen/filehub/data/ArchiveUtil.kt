@@ -880,8 +880,9 @@ object ArchiveUtil {
         return try {
             val file = CrxUnwrap.unwrap(rawFile)
             if (!destDir.exists()) destDir.mkdirs()
-            val target = SafePath.resolve(destDir, entryName)
+            val resolved = SafePath.resolve(destDir, entryName)
                 ?: return ArchiveResult(false, "压缩包里的路径不安全，已拒绝解压")
+            val target = safeTarget(destDir, entryName)
             val e = effExt(file)
             if (e in ZIPLIKE) {
                 val z = zip4jOf(file, password)
@@ -934,7 +935,8 @@ object ArchiveUtil {
                 if (n < 0) return ArchiveResult(false, "压缩包里没有这个文件")
                 ArchiveResult(true, "已解压 $entryName", count = n)
             } else {
-                extract(file, destDir, password = password)
+                // 不能偷偷退化成“解压整个包”：用户点的是“解压这个”，会把无关文件一起铺出来
+                return ArchiveResult(false, "这个格式（${formatName(file)}）只支持整体解压，请用“解压全部”")
             }
         } catch (t: Throwable) {
             val p = pwdError(t, !password.isNullOrEmpty())
@@ -1116,7 +1118,13 @@ object ArchiveUtil {
         }
     }
 
-    private fun safeTarget(destDir: File, name: String): File = SafePath.safeOrFlat(destDir, name)
+    /** 压缩包条目落地目标：防穿越之外，已存在的同名文件绝不直接截断覆盖，自动改成 name(1) */
+    private fun safeTarget(destDir: File, name: String): File {
+        val t = SafePath.safeOrFlat(destDir, name)
+        if (!t.exists()) return t
+        if (t.isDirectory) return t
+        return FileOps.uniqueTarget(t.parentFile ?: destDir, t.name)
+    }
 
     private fun extractZip(
         file: File, dest: File, skipBroken: Boolean, total: Long, done: LongArray,
@@ -1287,6 +1295,11 @@ object ArchiveUtil {
         onProgress: (Long, Long, String) -> Unit, password: String? = null
     ): Int {
         if (Unrar.available()) {
+            // 原生 unrar 由库自己按条目名落盘，先列出条目逐个校验，发现 ../ 越界就拒绝，绝不写到目标目录外
+            val unsafe = try {
+                Unrar.list(file, password).firstOrNull { SafePath.resolve(dest, it.name) == null }
+            } catch (_: Throwable) { null }
+            if (unsafe != null) throw ArchiveUnsupported("压缩包包含不安全路径（${unsafe.name}），已拒绝解压")
             return Unrar.extract(file, dest, password, null) { bytes, name ->
                 done[0] = bytes
                 onProgress(done[0], total, name)

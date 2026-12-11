@@ -92,6 +92,7 @@ import com.luogen.filehub.data.WebNotify
 import com.luogen.filehub.data.WebNotifyAskData
 import com.luogen.filehub.data.WebNotifyBridge
 import com.luogen.filehub.data.FileOps
+import com.luogen.filehub.data.NameSanitizer
 import com.luogen.filehub.model.FileItem
 import java.io.File
 import java.io.FileOutputStream
@@ -127,9 +128,26 @@ private class BlobBridge(
     fun saveBase64(token: String?, name: String, mime: String, b64: String) {
         if (!consumeToken(token)) return
         try {
-            // 网页可以传任意大的 Base64；先卡 64MB，避免一个页面把进程内存打爆
-            if (b64.length > 64 * 1024 * 1024) return
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            if (b64.length > 88 * 1024 * 1024) { onDone("文件超过 64 MB，网页生成的下载太大了，请改用系统下载或分享"); return }
+            saveBytes(name, mime, Base64.decode(b64, Base64.DEFAULT))
+        } catch (e: Throwable) {
+            onDone("下载失败：${e.message ?: "未知原因"}")
+        }
+    }
+
+    @JavascriptInterface
+    fun saveTextData(token: String?, name: String, mime: String, text: String) {
+        if (!consumeToken(token)) return
+        try {
+            if (text.length > 64 * 1024 * 1024) { onDone("文件超过 64 MB，网页生成的下载太大了，请改用系统下载或分享"); return }
+            saveBytes(name, mime, text.toByteArray(Charsets.UTF_8))
+        } catch (e: Throwable) {
+            onDone("下载失败：${e.message ?: "未知原因"}")
+        }
+    }
+
+    private fun saveBytes(name: String, mime: String, bytes: ByteArray) {
+        try {
             val extGuess = when {
                 mime.contains("png") -> "png"
                 mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
@@ -143,12 +161,8 @@ private class BlobBridge(
                 mime.contains("text") -> "txt"
                 else -> "bin"
             }
-            // 网页给的文件名完全不可信：带 ../ 或斜杠就能写到下载目录以外，
-            // 必须去路径、去控制字符、去非法符号后再落盘
-            val clean = name.replace('\\', '/').substringAfterLast('/')
-                .map { c -> if (c.code < 32 || c in "\u0000:*?\"<>|") '_' else c }.joinToString("")
-                .trim().trimEnd('.')
-            val safe = clean.ifBlank { "网页下载_${System.currentTimeMillis()}.$extGuess" }.take(180)
+            // 网页给的文件名完全不可信：带 ../ 或斜杠就能写到下载目录以外
+            val safe = NameSanitizer.file(name.ifBlank { "网页下载_${System.currentTimeMillis()}.$extGuess" }, "网页下载.$extGuess")
             var dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             if (!dir.exists()) dir.mkdirs()
             var out = File(dir, safe)
@@ -162,7 +176,7 @@ private class BlobBridge(
             val base = out.nameWithoutExtension
             val ext = out.extension.let { if (it.isEmpty()) "" else ".$it" }
             while (target.exists()) target = File(dir, "$base(${n++})$ext")
-            FileOutputStream(target).use { it.write(bytes) }
+            if (!com.luogen.filehub.data.AtomicWrite.bytes(target, bytes)) throw java.io.IOException("写入失败")
             try { onFile(target, mime) } catch (_: Throwable) {}
             onDone("已保存：${target.name}（下载记录里也能看到）")
         } catch (e: Throwable) {
@@ -974,7 +988,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                 val token = jsQuote(newBlobToken())
                 val js = "(function(){var u=" + jsQuote(u) + ";" +
                     "if(u.indexOf('data:')===0){var p=u.split(',');" +
-                    "AndroidBridge.saveBase64(" + token + ", '', '', p[1]||'');return;}" +
+                    "if(u.indexOf(';base64,')>=0){AndroidBridge.saveBase64(" + token + ", '', '', p[1]||'');}" +
+                    "else{try{AndroidBridge.saveTextData(" + token + ", '', '', decodeURIComponent(p.slice(1).join(',')))}catch(_){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败')}}return;}" +
                     "fetch(u).then(function(r){return r.blob();}).then(function(b){" +
                     "var fr=new FileReader();fr.onload=function(){var d=fr.result;" +
                     "AndroidBridge.saveBase64(" + token + ",''+b.type,d.substring(d.indexOf(',')+1));};" +

@@ -45,7 +45,10 @@ fun KeystoreViewerScreen(nav: NavStack, path: String) {
     val scope = rememberCoroutineScope()
     val isDebugKeystore = f.name.equals("debug.keystore", ignoreCase = true)
 
-    fun load(store: String, key: String) {
+    fun load(storeRaw: String, keyRaw: String) {
+        // 输入法/粘贴常带首尾空格，密钥库口令基本不会以空格结尾；不去掉会一直判“密码错误”
+        val store = storeRaw.trim()
+        val key = keyRaw.trim()
         loading = true
         error = null
         scope.launch {
@@ -301,7 +304,7 @@ private fun PasswordPanel(
             if (debugKeystore) {
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "这是 debug.keystore：标准默认仓库密码是 android（7 位），私钥密码通常也是 android；别名是 androiddebugkey。不是手机开机密码。",
+                    "这是 debug.keystore：标准默认仓库密码是 android（7 位），私钥密码通常也是 android；别名是 androiddebugkey。不是手机开机密码。输入时别带首尾空格。",
                     fontSize = 12.sp, color = KEY_WARN, lineHeight = 18.sp
                 )
             }

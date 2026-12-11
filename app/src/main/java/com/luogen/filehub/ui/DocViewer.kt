@@ -56,6 +56,7 @@ private object DocCache {
     private val map = HashMap<String, DocHtml.Result>()
     fun get(key: String): DocHtml.Result? = map[key]
     fun put(key: String, v: DocHtml.Result) { if (map.size > 6) map.clear(); map[key] = v }
+    fun invalidate(path: String) { map.keys.removeAll { it.substringBefore('|') == path } }
 }
 
 private class DocBridge(
@@ -125,7 +126,21 @@ fun DocViewerScreen(nav: NavStack, path: String) {
         if (uri == null) return@rememberLauncherForActivityResult
         val dataUrl = with(ctx) {
             try {
-                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@with null
+                val bytes = contentResolver.openInputStream(uri)?.use { ins ->
+                    // 边读边卡上限：不能先 readBytes() 再判断大小，几 GB 的图会先 OOM
+                    val max = 32L * 1024 * 1024
+                    val buf = java.io.ByteArrayOutputStream()
+                    val tmp = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = ins.read(tmp)
+                        if (n <= 0) break
+                        total += n
+                        if (total > max) return@use null
+                        buf.write(tmp, 0, n)
+                    }
+                    buf.toByteArray()
+                } ?: return@with null
                 val mime = contentResolver.getType(uri) ?: "image/png"
                 "data:$mime;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
             } catch (_: Throwable) { null }
@@ -161,18 +176,17 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                 var target = File(file.parentFile, "$base-编辑版.html")
                 var n = 2
                 while (target.exists()) { target = File(file.parentFile, "$base-编辑版($n).html"); n++ }
-                if (runCatching { target.writeText(content) }.isSuccess) "已另存为 ${target.name}" else "保存失败：没有写入权限"
+                if (com.luogen.filehub.data.AtomicWrite.text(target, content)) "已另存为 ${target.name}" else "保存失败：没有写入权限或空间不足"
             } else if (overwrite) {
                 val tmp = File(ctx.cacheDir, "doc_overwrite_${System.currentTimeMillis()}.docx")
                 if (!HtmlToDocx.save(content, tmp, template = file)) return@withContext "写不出来：临时空间不足"
                 val writable = file.canWrite() || file.setWritable(true)
                 if (!writable) { tmp.delete(); return@withContext "原文件不可写（只读目录，或被别的应用占用）" }
-                val ok = try {
-                    tmp.inputStream().use { ins -> file.outputStream().use { out -> ins.copyTo(out) } }
-                    true
-                } catch (_: Throwable) { false }
+                val ok = com.luogen.filehub.data.AtomicWrite.write(file) { out ->
+                    tmp.inputStream().use { it.copyTo(out) }
+                }
                 tmp.delete()
-                if (ok) "已保存（覆盖原文件）" else "覆盖失败：原文件可能正在被占用"
+                if (ok) "已保存（覆盖原文件）" else "覆盖失败：原文件没有被改动（可能被占用或空间不足）"
             } else {
                 val base = file.nameWithoutExtension
                 var target = File(file.parentFile, "$base-编辑版.docx")
@@ -189,7 +203,7 @@ fun DocViewerScreen(nav: NavStack, path: String) {
         if (overwrite && result.startsWith("已保存")) {
             editing = false
             web?.evaluateJavascript("window.stopEdit&&window.stopEdit();", null)
-            DocCache.put(key, DocHtml.Result(html ?: "", note))
+            DocCache.invalidate(path)
             AppState.markDataChanged()
         }
     }

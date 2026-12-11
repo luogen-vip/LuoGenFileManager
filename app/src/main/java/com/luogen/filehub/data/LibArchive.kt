@@ -113,7 +113,7 @@ object LibArchive {
                 Archive.readDataSkip(a)
                 continue
             }
-            val target = safeUnder(dest, name)
+            val target = targetFor(dest, name)
             if (dir) {
                 target.mkdirs()
                 Archive.readDataSkip(a)
@@ -144,7 +144,7 @@ object LibArchive {
             }
             count++
         }
-        if (expected > 0 && written == 0L) throw java.io.IOException("libarchive 没有读出数据")
+        if (expected > 0 && written < expected) throw java.io.IOException("解压数据不完整（$written/$expected），压缩包可能被截断")
         count
     }
 
@@ -172,9 +172,10 @@ object LibArchive {
         true
     }
 
-    private fun safeUnder(dest: File, name: String): File {
-        val root = dest.canonicalFile
-        val f = File(root, name).canonicalFile
-        return if (f.absolutePath.startsWith(root.absolutePath)) f else File(root, File(name).name)
+    private fun targetFor(dest: File, name: String): File {
+        val safe = SafePath.resolve(dest, name) ?: SafePath.safeOrFlat(dest, name)
+        if (!safe.exists()) return safe
+        if (safe.isDirectory) return safe
+        return FileOps.uniqueTarget(safe.parentFile ?: dest, safe.name)
     }
 }

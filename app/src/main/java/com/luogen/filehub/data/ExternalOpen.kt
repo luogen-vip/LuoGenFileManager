@@ -43,14 +43,32 @@ object ExternalOpen {
     /** 把编辑后的内容写回原文件（覆盖写）。true=成功，false=原文件不可写，null=不是外部打开的副本 */
     fun writeBack(ctx: Context, copyPath: String, contentFile: File): Boolean? {
         val src = sourceOf(ctx, copyPath) ?: return null
+        val uri = Uri.parse(src)
+        // content:// 没有跨进程原子替换：先把原内容备份到缓存，写失败时尽力恢复，别让原文件只剩半截
+        val backup = File(ctx.cacheDir, "writeback_" + System.currentTimeMillis() + ".bak")
+        var hadBackup = false
+        try {
+            ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                backup.outputStream().use { out -> ins.copyTo(out, 64 * 1024) }
+                hadBackup = true
+            }
+        } catch (_: Throwable) {}
         return try {
-            val uri = Uri.parse(src)
             ctx.contentResolver.openOutputStream(uri, "wt")?.use { out ->
                 contentFile.inputStream().use { ins -> ins.copyTo(out, 64 * 1024) }
                 out.flush()
             } ?: return false
+            backup.delete()
             true
         } catch (_: Throwable) {
+            if (hadBackup) {
+                try {
+                    ctx.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                        backup.inputStream().use { it.copyTo(out, 64 * 1024) }
+                    }
+                } catch (_: Throwable) {}
+            }
+            backup.delete()
             false
         }
     }
@@ -82,7 +100,8 @@ object ExternalOpen {
     }
 
     /** 在某个公开目录里取一个不重名的文件（a.mp4 → a (2).mp4） */
-    fun uniquePublic(dir: File, name: String): File {
+    fun uniquePublic(dir: File, rawName: String): File {
+        val name = NameSanitizer.file(rawName, "文件")
         val base = name.substringBeforeLast('.', name)
         val ext = name.substringAfterLast('.', "")
         var f = File(dir, name)
@@ -117,7 +136,7 @@ object ExternalOpen {
                     )
                 }
                 prune(ctx)
-                val safeName = name.replace('/', '_').replace('\\', '_').ifBlank { "外部文件" }
+                val safeName = NameSanitizer.file(name, "外部文件")
                 val target = unique(dir(ctx), safeName)
                 if (!copyTo(ctx, uri, target)) return@withContext null
                 rememberSource(ctx, target.absolutePath, uri)
@@ -133,11 +152,16 @@ object ExternalOpen {
 
     /** 把 uri 的内容写进 target：先试 openInputStream，不行再用 ParcelFileDescriptor 兜底 */
     private fun copyTo(ctx: Context, uri: Uri, target: File): Boolean {
+        // 复制成功与否看“流正常读完”，不看文件长度：合法的 0 字节 txt/json 也要能打开
         try {
             val input = ctx.contentResolver.openInputStream(uri)
             if (input != null) {
-                input.use { ins -> target.outputStream().use { out -> ins.copyTo(out, 64 * 1024) } }
-                if (target.exists() && target.length() > 0L) return true
+                try {
+                    input.use { ins -> target.outputStream().use { out -> ins.copyTo(out, 64 * 1024) } }
+                    return true
+                } catch (_: Throwable) {
+                    try { target.delete() } catch (_: Throwable) {}
+                }
             }
         } catch (_: Throwable) {
         }
@@ -148,8 +172,9 @@ object ExternalOpen {
                     target.outputStream().use { out -> ins.copyTo(out, 64 * 1024) }
                 }
             }
-            return target.exists() && target.length() > 0L
+            return true
         } catch (_: Throwable) {
+            try { target.delete() } catch (_: Throwable) {}
             return false
         }
     }
