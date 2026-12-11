@@ -152,6 +152,8 @@ object SqliteView {
     }
 
     private fun dumpTables(db: File): String? {
+        // 超大数据库整页预览会连 BLOB 一起读进 CursorWindow，直接 OOM；只给文件信息
+        if (db.length() > 64L * 1024 * 1024) return "<p>数据库超过 64 MB，为避免内存溢出，只显示文件信息，不读取表数据。</p>"
         val d = try {
             SQLiteDatabase.openDatabase(db.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
         } catch (_: Throwable) { return null }

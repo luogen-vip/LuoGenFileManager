@@ -31,7 +31,8 @@ object FileOps {
         x.st_dev == y.st_dev && x.st_ino == y.st_ino
     } catch (_: Throwable) { false }
 
-    fun uniqueTarget(dir: File, name: String): File {
+    fun uniqueTarget(dir: File, rawName: String): File {
+        val name = NameSanitizer.file(rawName, "文件")
         var f = File(dir, name)
         if (!f.exists()) return f
         val base = name.substringBeforeLast('.', name)
@@ -137,7 +138,14 @@ object FileOps {
         items.forEach { item ->
             val src = File(item.path)
             if (!src.exists()) return@forEach
-            if (src.absolutePath == destDir.absolutePath) return@forEach
+            // 移到“当前目录”就是原地不动；以前这里拿文件路径和目录路径比，永远不相等，
+            // 结果原地“移动”反而生成 name (1)。必须比较父目录。
+            val sameParent = try {
+                src.parentFile?.canonicalPath == destDir.canonicalPath
+            } catch (_: Throwable) {
+                src.parentFile?.absolutePath == destDir.absolutePath
+            }
+            if (sameParent) return@forEach
             if (src.isDirectory && inside(destDir, src)) {
                 lastOpError = "不能把文件夹移动到它自己里面"
                 return@forEach
@@ -157,13 +165,19 @@ object FileOps {
             } else {
                 val success = copyRecursive(src, target) { }
                 if (success) {
-                    deleteRecursive(src)
-                    Prefs.moveOriginal(item.path, target.absolutePath)
-                    if (Prefs.isFav(item.path)) {
-                        Prefs.removeFav(item.path)
-                        Prefs.addFav(target.absolutePath)
+                    // 复制成功不等于移动成功：源文件被占用/写保护时删不掉，不能报“已移动”，
+                    // 更不能把收藏和原路径改到目标，否则用户会看到两份且不知道哪份是新的
+                    val removed = deleteRecursive(src) && !src.exists()
+                    if (removed) {
+                        Prefs.moveOriginal(item.path, target.absolutePath)
+                        if (Prefs.isFav(item.path)) {
+                            Prefs.removeFav(item.path)
+                            Prefs.addFav(target.absolutePath)
+                        }
+                        ok++
+                    } else {
+                        lastOpError = "已复制到目标，但原文件没删掉（可能被占用或只读）：两份都保留，请手动确认"
                     }
-                    ok++
                 } else {
                     lastOpError = "有文件没复制完，源文件已保留（可能是空间不足或权限被拒）"
                     try { deleteRecursive(target) } catch (_: Throwable) {}
@@ -308,6 +322,19 @@ object FileOps {
         if (targetName.contains('/') || targetName.contains('\\')) return "原名里有非法字符"
         val target = File(f.parentFile, targetName)
         if (target.exists() && target.absolutePath != f.absolutePath) {
+            // FAT/exFAT 大小写不敏感：photo.JPG → photo.jpg 是同一个 inode，
+            // 不能当成“另一个文件”生成 photo(1).jpg；经临时名绕一圈即可
+            if (sameFile(f, target)) {
+                val tmp = File(f.parentFile, ".lgx-case-" + System.nanoTime())
+                if (!f.renameTo(tmp)) return "恢复失败（可能被占用或没有权限）"
+                if (!tmp.renameTo(target)) {
+                    try { tmp.renameTo(f) } catch (_: Throwable) {}
+                    return "恢复失败（可能被占用或没有权限）"
+                }
+                remapPath(f.absolutePath, target.absolutePath)
+                afterRename(f.absolutePath, target.absolutePath)
+                return null
+            }
             val n = uniqueTarget(f.parentFile, targetName)
             if (!f.renameTo(n)) return "恢复失败（可能被占用或没有权限）"
             remapPath(f.absolutePath, n.absolutePath)
@@ -388,9 +415,10 @@ object FileOps {
         val f = File(dir, clean)
         return try {
             dir.mkdirs()
-            f.writeText(content)
+            if (!AtomicWrite.text(f, content)) throw java.io.IOException("写入失败")
             f to null
         } catch (t: Throwable) {
+            try { f.delete() } catch (_: Throwable) {}
             null to createFailReason(dir, clean, t)
         }
     }

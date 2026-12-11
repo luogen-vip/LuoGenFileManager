@@ -103,7 +103,7 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
             kotlinx.coroutines.delay(10000)
             if (hasAllFilesAccess(ctx)) {
                 val c = withContext(Dispatchers.IO) { try { repo.counts() } catch (_: Throwable) { emptyMap() } }
-                if (c.isNotEmpty() && mediaSum(c) > 0) {
+                if (c.isNotEmpty() && (mediaSum(c) > 0 || hasAllFilesAccess(ctx))) {
                     counts = c
                     AppState.storeCounts(c)
                     Prefs.setCountsCache(c)
@@ -124,7 +124,7 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
             val trash = withContext(Dispatchers.IO) { try { TrashStore.list(ctx).size } catch (_: Throwable) { 0 } }
             val vault = withContext(Dispatchers.IO) { try { VaultStore.list(ctx).size } catch (_: Throwable) { 0 } }
             // 没权限时 MediaStore 会全返回 0：这种“假零”不缓存，等授权后重算
-            if (c.isNotEmpty() && mediaSum(c) > 0) {
+            if (c.isNotEmpty() && (mediaSum(c) > 0 || hasAllFilesAccess(ctx))) {
                 counts = c
                 AppState.storeCounts(c)
                 Prefs.setCountsCache(c)
@@ -148,7 +148,7 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
             val trash = withContext(Dispatchers.IO) { try { TrashStore.list(ctx).size } catch (_: Throwable) { 0 } }
             val vault = withContext(Dispatchers.IO) { try { VaultStore.list(ctx).size } catch (_: Throwable) { 0 } }
             // 没权限时 MediaStore 会全返回 0：这种“假零”不缓存，等授权后重算
-            if (c.isNotEmpty() && mediaSum(c) > 0) {
+            if (c.isNotEmpty() && (mediaSum(c) > 0 || hasAllFilesAccess(ctx))) {
                 counts = c
                 AppState.storeCounts(c)
                 Prefs.setCountsCache(c)
@@ -357,7 +357,7 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
 
         Spacer(Modifier.height(12.dp))
         Text(
-            "v2.17.5 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
+            "v2.17.6 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
             color = TextDim,
             fontSize = 11.sp
         )

@@ -99,7 +99,7 @@ fun CleanCatScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             )
         },
         bottomBar = {
-            if (selected.isNotEmpty()) {
+            if (selected.isNotEmpty() && cat != Cat.APP) {
                 Surface(color = SurfaceDark) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
@@ -138,9 +138,9 @@ fun CleanCatScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                         val checked = selected.contains(item.key)
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable {
+                                .then(if (cat == Cat.APP) Modifier else Modifier.clickable {
                                     selected = if (checked) selected - item.key else selected + item.key
-                                }
+                                })
                                 .padding(horizontal = 14.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {

@@ -251,6 +251,8 @@ object TypeDetect {
             if (Lgx.isLgx(f)) return Lgx.catOfFile(f)
         }
         val byName = catOf(f.name, mime)
+        // .md 先看文件头：0x100 有 SEGA 才是世嘉 ROM，否则才是 Markdown
+        if (f.name.substringAfterLast('.', "").equals("md", true) && GameRom.looksSegaRom(f)) return Cat.FILE
         // .ts 名称上算代码，但内容真是 MPEG-TS 传输流就按视频
         if (f.name.substringAfterLast('.', "").lowercase() == "ts" && looksMpegTs(f)) return Cat.VIDEO
         // Ogg 家族（ogg/oga/ogv/ogx/ogm/opus/spx）：同一个容器既能装音频也能装视频，

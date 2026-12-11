@@ -174,10 +174,12 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                         }
                     }
                     val t = tmp
-                    if (!t.renameTo(file)) {
-                        t.copyTo(file, overwrite = true)
-                        t.delete()
+                    // 失败时绝不截断原文件，也不删除唯一完好的临时副本
+                    val ok = com.luogen.filehub.data.AtomicWrite.write(file) { out ->
+                        t.inputStream().use { it.copyTo(out) }
                     }
+                    if (!ok) throw java.io.IOException("保存失败，原文件未改动；恢复副本在 ${t.name}")
+                    try { t.delete() } catch (_: Throwable) {}
                     // 从别的 App 转进来的文件只会改到缓存副本，必须写回原文件，
                     // 否则“提示保存成功”，原文件一点没变
                     val back = com.luogen.filehub.data.ExternalOpen.writeBack(ctx, file.absolutePath, file)

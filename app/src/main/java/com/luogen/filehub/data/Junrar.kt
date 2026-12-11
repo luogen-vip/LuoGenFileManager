@@ -83,14 +83,19 @@ object Junrar {
             while (fh != null) {
                 val name = nameOf(fh)
                 val clean = name.replace('\\', '/').trimStart('/')
-                val target = SafePath.resolve(destDir, clean)
+                var target = SafePath.resolve(destDir, clean)
                 if (target != null && fh.isDirectory) {
                     target.mkdirs()
                 } else if (target != null) {
+                    if (target.exists()) {
+                        target = if (target.isDirectory) FileOps.uniqueTarget(target.parentFile ?: destDir, target.name)
+                        else FileOps.uniqueTarget(target.parentFile ?: destDir, target.name)
+                    }
                     target.parentFile?.mkdirs()
                     try {
                         FileOutputStream(target).use { fos -> archive.extractFile(fh, fos) }
                     } catch (t: Throwable) {
+                        try { target.delete() } catch (_: Throwable) {}
                         throw mapPwd(t)
                     }
                     count++

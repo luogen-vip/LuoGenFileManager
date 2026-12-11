@@ -443,15 +443,36 @@ fun RomScreen(nav: NavStack, path: String) {
                                 return@TextButton
                             }
                             val dst = File(f.parentFile, if (target.endsWith(".zip", true)) target else "$target.zip")
-                            val ok = runCatching {
-                                if (dst.exists()) dst.delete()
-                                f.renameTo(dst)
-                            }.getOrDefault(false)
+                            if (dst.absolutePath == f.absolutePath) {
+                                toast("已经是这个标准名了")
+                                return@TextButton
+                            }
+                            // 绝不能先删同名目标：默认目标很可能就是原 ROM 自己，删了就永久丢游戏
+                            if (dst.exists()) {
+                                val same = runCatching {
+                                    android.system.Os.stat(f.absolutePath).let { a ->
+                                        android.system.Os.stat(dst.absolutePath).let { b ->
+                                            a.st_dev == b.st_dev && a.st_ino == b.st_ino
+                                        }
+                                    }
+                                }.getOrDefault(false)
+                                if (!same) {
+                                    toast("同名文件已存在：${dst.name}，请换一个名字")
+                                    return@TextButton
+                                }
+                                val tmp = File(f.parentFile, ".rom-rename-" + System.nanoTime())
+                                if (!f.renameTo(tmp) || !tmp.renameTo(dst)) {
+                                    runCatching { tmp.renameTo(f) }
+                                    toast("改名失败（可能被占用）")
+                                    return@TextButton
+                                }
+                            } else if (!f.renameTo(dst)) {
+                                toast("改名失败（可能没有写权限）")
+                                return@TextButton
+                            }
                             renameTo = null
-                            if (ok) {
-                                toast("已改名为 " + dst.name + "，重新点这个游戏")
-                                nav.pop()
-                            } else toast("改名失败（可能没有写权限）")
+                            toast("已改名为 " + dst.name + "，重新点这个游戏")
+                            nav.pop()
                         }) { Text("改") }
                     },
                     dismissButton = { TextButton(onClick = { renameTo = null }) { Text("取消") } }

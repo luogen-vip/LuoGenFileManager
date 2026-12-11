@@ -40,6 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.FileOps
+import com.luogen.filehub.data.NameSanitizer
 import com.luogen.filehub.data.RemoteEntry
 import com.luogen.filehub.data.RemoteFs
 import com.luogen.filehub.data.RemoteHub
@@ -174,8 +176,10 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         fs = null
         if (old != null) scope.launch(Dispatchers.IO) { try { old.close() } catch (_: Throwable) {} }
         scope.launch {
+            var opened: RemoteFs? = null
             try {
                 val f = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { RemoteHub.open(e) } }
+                opened = f
                 if (gen != reqGen[0]) {
                     withContext(Dispatchers.IO) { try { f.close() } catch (_: Throwable) {} }
                     return@launch
@@ -191,6 +195,9 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 hist.clear()
                 hist.add((e.path.ifBlank { "/" }) to list)
             } catch (t: Throwable) {
+                if (gen == reqGen[0] && opened != null && opened !== fs) {
+                    withContext(Dispatchers.IO) { try { opened?.close() } catch (_: Throwable) {} }
+                }
                 if (gen == reqGen[0]) showErr(RemoteHub.explain(t, e))
             } finally {
                 if (gen == reqGen[0]) { busy = false; stage = "" }
@@ -214,7 +221,12 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         }
         stage = "连接已断开，正在重新连接…"
         val nf = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { RemoteHub.open(entry) } }
-        withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { nf.list(dir) } }
+        try {
+            withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { nf.list(dir) } }
+        } catch (t: Throwable) {
+            withContext(Dispatchers.IO) { try { nf.close() } catch (_: Throwable) {} }
+            throw t
+        }
         RemoteKeep.fs = nf
         return nf
     }
@@ -238,8 +250,10 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         scope.launch {
             var tmp: File? = null
             try {
-                val name = contentName(uri)
-                val tf = File(ctx.cacheDir, "up_" + System.currentTimeMillis() + "_" + name.replace('/', '_').replace('\\', '_'))
+                val name = NameSanitizer.file(contentName(uri), "upload.bin")
+                // 临时文件必须保留原文件名：远端按 file.name 命名，前缀会永久污染成 up_时间戳_xxx
+                val tmpDir = File(ctx.cacheDir, "remote_up/" + System.currentTimeMillis()).apply { mkdirs() }
+                val tf = File(tmpDir, name)
                 tmp = tf
                 withContext(Dispatchers.IO) {
                     ctx.contentResolver.openInputStream(uri)?.use { ins ->
@@ -248,7 +262,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                 }
                 stage = "正在上传 ${name} …"
                 val f = liveFs(entry, dir)
-                withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(180000L) { f.upload(tf, dir) } }
+                withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(if (tf.length() > 20L * 1024 * 1024) 600000L else 180000L) { f.upload(tf, dir) } }
                 val list = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(dir) } }
                 if (gen == reqGen[0]) {
                     nodes = list
@@ -428,7 +442,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         val nm = renameText.trim()
         val dir = path
         if (nm.isBlank()) { toast = "名字不能为空"; return }
-        if (nm.contains("/") || nm.contains("\\")) { toast = "名字里不能带斜杠"; return }
+        if (nm.contains("/") || nm.contains("\\") || nm == ".." || nm == ".") { toast = "名字里不能带斜杠或 .."; return }
         if (nm == n.name) { renameFor = null; return }
         val gen = ++reqGen[0]
         busy = true; error = null
@@ -437,6 +451,13 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         scope.launch {
             try {
                 val f = liveFs(entry, dir)
+                // 先查同目录是否已有同名项，避免 WebDAV/SMB 静默覆盖远端旧文件
+                val exists = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(dir) } }
+                    .firstOrNull { it.name == nm }
+                if (exists != null) {
+                    if (gen == reqGen[0]) { toast = "目标已存在：$nm，请换一个名字"; busy = false; stage = "" }
+                    return@launch
+                }
                 withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(30000L) { f.rename(n, nm) } }
                 val list = withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(15000L) { f.list(dir) } }
                 if (gen == reqGen[0]) {
@@ -458,6 +479,9 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
         val entry = conn ?: return
         val nm = mkdirText.trim()
         if (nm.isBlank()) { toast = "给文件夹起个名字"; return }
+        if (nm.contains("/") || nm.contains("\\") || nm == ".." || nm == ".") {
+            toast = "文件夹名只能是一个名字，不能带 / 或 .."; return
+        }
         val dir = path
         val gen = ++reqGen[0]
         busy = true; error = null
@@ -884,8 +908,8 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                                 var dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                                 if (!dir.exists()) dir.mkdirs()
                                 if (!dir.canWrite()) dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
-                                val out = File(dir, n.name)
-                                withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(120000L) { f.download(n, out) } }
+                                val out = FileOps.uniqueTarget(dir, NameSanitizer.file(n.name, "remote_download"))
+                                withContext(Dispatchers.IO) { RemoteHub.blockingTimeout(if (n.size > 20L * 1024 * 1024) 600000L else 120000L) { f.download(n, out) } }
                                 toast = "已下载到 ${out.absolutePath}"
                                 AppState.markDataChanged()
                             } catch (t: Throwable) { toast = RemoteHub.explain(t, e) }
@@ -1079,7 +1103,7 @@ private fun clearPreviewCache(ctx: Context) {
     } catch (_: Throwable) {}
 }
 
-private fun safeName(n: String): String = n.replace('/', '_').replace('\\', '_').take(120)
+private fun safeName(n: String): String = NameSanitizer.file(n, "remote_preview", 120)
 
 private fun sizeText(b: Long): String {
     if (b <= 0) return "0 B"

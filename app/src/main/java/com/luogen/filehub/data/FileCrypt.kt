@@ -137,8 +137,9 @@ object FileCrypt {
             }
         } catch (t: Throwable) {
             runCatching { out.delete() }
-            if (t is BadPassword) throw t
-            throw BadPassword()
+            if (t is BadPassword || t is javax.crypto.AEADBadTagException) throw BadPassword()
+            if (t is Broken) throw t
+            throw Broken("文件不完整或已损坏（${t.javaClass.simpleName}），不是密码问题")
         } finally {
             useKey.fill(0)
         }
@@ -146,9 +147,11 @@ object FileCrypt {
 
     /** 解到临时目录，用来预览 */
     fun decryptToTemp(src: File, cacheDir: File, pwd: String): File {
-        val name = innerName(src.name).ifBlank { "decrypted" }
+        val name = NameSanitizer.file(innerName(src.name).ifBlank { "decrypted" }, "decrypted")
         val dir = File(cacheDir, "decrypted")
         dir.mkdirs()
+        // 上一次预览的明文不能一直留着；同名也不会再互相覆盖
+        dir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
         val out = File(dir, name)
         decrypt(src, out, pwd)
         return out
@@ -172,6 +175,8 @@ object FileCrypt {
             val iv = head.copyOfRange(p, p + IV); p += IV
             val iter = ((head[p].toInt() and 0xFF) shl 24) or ((head[p + 1].toInt() and 0xFF) shl 16) or
                 ((head[p + 2].toInt() and 0xFF) shl 8) or (head[p + 3].toInt() and 0xFF)
+            // 迭代次数来自文件头，畸形容器写个几十亿会让校验卡死；正常文件不超过 20 万
+            if (iter <= 0 || iter > 2_000_000) throw Broken("文件头的密钥迭代次数异常")
             val check = head.copyOfRange(p + 4, p + 4 + CHECK)
             return Header(salt, iv, iter, check, version)
         }

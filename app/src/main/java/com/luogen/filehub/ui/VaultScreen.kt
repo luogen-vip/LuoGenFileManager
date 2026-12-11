@@ -61,6 +61,10 @@ import kotlin.math.sqrt
 
 @Composable
 fun VaultScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
+    // 退出保险箱时清掉解密预览留下的明文缓存
+    DisposableEffect(Unit) {
+        onDispose { runCatching { File(ctx.cacheDir, "vault_preview").deleteRecursively() } }
+    }
     var key by remember { mutableStateOf<SecretKey?>(AppState.vaultKey) }
     val k = key
     if (k == null) {
@@ -737,12 +741,15 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
         scope.launch {
             prog = Prog("正在解密预览", null, e.name)
             val dir = File(ctx.cacheDir, "vault_preview").apply { mkdirs() }
-            val out = File(dir, e.name)
+            // 明文不能长期堆在 cache：每次预览先清掉上一次，文件名也净化，避免互相覆盖
+            dir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+            val out = File(dir, com.luogen.filehub.data.NameSanitizer.file(e.name, "preview"))
             val ok = withContext(Dispatchers.IO) { VaultStore.exportTo(ctx, e, out, key) }
             prog = null
             if (ok) {
                 openItem(ctx, nav, FileItem(path = out.absolutePath, name = e.name, mime = e.mime), emptyList())
             } else {
+                runCatching { out.delete() }
                 toast = "解密失败（文件可能已损坏）"
             }
         }
@@ -1026,6 +1033,7 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                     prog = Prog("正在解密还原", null, "准备中…")
                     val list = VaultStore.list(ctx)
                     var ok = 0
+                    val failed = ArrayList<String>()
                     withContext(Dispatchers.IO) {
                         val fallback = File(android.os.Environment.getExternalStorageDirectory(), "Download/保险箱还原")
                         fallback.mkdirs()
@@ -1039,10 +1047,13 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                     }
                     prog = null
                     if (ok == list.size) {
-                        VaultStore.clear(ctx)
-                        VaultManager.clearAll()
-                        toast = "已全部解密还原并关闭保险箱"
-                        onLock()
+                        if (VaultStore.clear(ctx)) {
+                            VaultManager.clearAll()
+                            toast = "已全部解密还原并关闭保险箱"
+                            onLock()
+                        } else {
+                            toast = "文件都已还原，但保险箱索引写入失败，密文还在；请重试关闭"
+                        }
                     } else {
                         toast = "解密 $ok/${list.size}，剩余文件未删除，请重试"
                     }
@@ -1151,20 +1162,22 @@ private fun VaultAddDialog(
                 scope.launch {
                     onProgress(Prog("正在加密", null, "准备中…"))
                     var ok = 0
+                    val failed = ArrayList<String>()
                     withContext(Dispatchers.IO) {
                         list.forEachIndexed { i, it0 ->
                             onProgress(Prog("正在加密", i.toFloat() / list.size.coerceAtLeast(1), it0.name))
                             val f = File(it0.path)
                             if (f.exists() && !f.isDirectory) {
                                 if (VaultStore.add(ctx, f, key)) {
-                                    FileOps.deletePermanent(listOf(it0))
-                                    ok++
+                                    // 加密成功但原文件删不掉时，绝不能报“已加密”然后让用户以为原图没了
+                                    val removed = FileOps.deletePermanent(listOf(it0)) > 0 && !f.exists()
+                                    if (removed) ok++ else failed.add(it0.name)
                                 }
                             }
                         }
                     }
                     onProgress(null)
-                    onDone("已加密 $ok/${list.size} 个文件")
+                    onDone("已加密 $ok/${list.size} 个文件" + if (failed.isEmpty()) "" else "；${failed.size} 个原文件没删掉（可能被占用），加密副本已保留，请手动确认")
                 }
             }
         )

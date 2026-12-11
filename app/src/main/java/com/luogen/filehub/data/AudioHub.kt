@@ -405,6 +405,12 @@ object AudioHub {
             if (first == null || !File(first).isFile) {
                 withContext(kotlinx.coroutines.Dispatchers.Main) {
                     if (gen != playGen) return@withContext
+                    // 新歌解析失败就停掉旧歌：界面已经切到这首，旧歌继续响会让人以为播错文件
+                    val old = player
+                    try { old?.stop(); old?.clearMediaItems() } catch (_: Throwable) {}
+                    playing = false
+                    position = 0; duration = 0
+                    pushState(); refreshNotification()
                     toastMain("《${Lgx.displayName(File(clicked))}》放不了：格式不支持或文件已损坏（可分享出去转码）")
                 }
                 return@launch
@@ -642,32 +648,37 @@ object AudioHub {
 
     /** 把一批音频追加到当前播放列表；队列为空时直接开始播第一首 */
     fun enqueue(rawPaths: List<String>, ctx: Context): Int {
-        val valid = resolvePaths(rawPaths, ctx).filter { it.isNotBlank() }
-        if (valid.isEmpty()) return 0
+        if (rawPaths.isEmpty()) return 0
         val p = ensure(ctx)
         if (playlist.isEmpty()) {
-            play(valid, 0, ctx)
-            return valid.size
+            play(rawPaths, 0, ctx)
+            return rawPaths.size
         }
-        val existing = playlist.toSet()
-        val add = valid.filter { it !in existing }
-        if (add.isEmpty()) return 0
-        // 播放器队列被系统清过，先把原队列补回去再追加
+        // 身份按“容器路径”算：LGX 播放列表里存的是原容器，resolvePaths 出来的是缓存副本，
+        // 直接比较路径会把同一首 LGX 每次都当成新歌；用 containerOf 归一到原容器再比。
+        val existing = playlist.map { com.luogen.filehub.data.Lgx.containerOf(it) }.toSet()
+        val incoming = rawPaths.filter { com.luogen.filehub.data.Lgx.containerOf(it) !in existing }
+            .distinctBy { com.luogen.filehub.data.Lgx.containerOf(it) }
+        if (incoming.isEmpty()) return 0
+        val resolved = resolvePaths(incoming, ctx).filter { it.isNotBlank() }
+        if (resolved.isEmpty()) return 0
+        // 播放器队列被系统清过，先把原队列补回去再追加（补的是能直接播放的 resolved 路径）
         if (p.mediaItemCount == 0) {
-            playlist.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
+            val rebuild = if (playPaths.size == playlist.size) playPaths else resolvePaths(playlist, ctx)
+            rebuild.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
             p.seekTo(index.coerceIn(0, playlist.lastIndex), 0)
             p.prepare()
         }
-        add.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
+        resolved.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
         val before = playlist.size
-        playlist = playlist + add
-        if (playPaths.size == before) playPaths = playPaths + add else playPaths = emptyList()
+        playlist = playlist + incoming
+        if (playPaths.size == before) playPaths = playPaths + resolved else playPaths = emptyList()
         applyRepeat()
         p.shuffleModeEnabled = shuffleOn
         saveState()
         pushState()
         refreshNotification()
-        return add.size
+        return incoming.size
     }
 
     /** 从播放列表删除一首；删的是当前曲目时播放器会自动切到下一首 */

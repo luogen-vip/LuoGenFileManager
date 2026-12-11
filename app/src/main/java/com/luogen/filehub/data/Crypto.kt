@@ -120,12 +120,27 @@ object Crypto {
         false
     }
 
-    fun decryptFile(src: File, dst: File, key: SecretKey): Boolean = try {
-        dst.parentFile?.mkdirs()
-        FileInputStream(src).use { ins ->
-            FileOutputStream(dst).use { fos -> decryptStream(ins, fos, key) }
+    fun decryptFile(src: File, dst: File, key: SecretKey): Boolean {
+        // 先写同目录临时文件，GCM 最后校验失败时才不会把半截明文留在用户选的位置
+        val tmp = File(dst.parentFile ?: File("."), ".${dst.name}.${System.nanoTime()}.part")
+        val hadDst = dst.exists()
+        return try {
+            tmp.parentFile?.mkdirs()
+            FileInputStream(src).use { ins ->
+                FileOutputStream(tmp).use { fos -> decryptStream(ins, fos, key) }
+            }
+            if (tmp.renameTo(dst)) {
+                true
+            } else {
+                val ok = AtomicWrite.write(dst) { out -> tmp.inputStream().use { it.copyTo(out) } }
+                tmp.delete()
+                if (!ok) { try { dst.delete() } catch (_: Throwable) {} }
+                ok
+            }
+        } catch (_: Throwable) {
+            try { tmp.delete() } catch (_: Throwable) {}
+            if (!hadDst) try { dst.delete() } catch (_: Throwable) {}
+            false
         }
-    } catch (_: Throwable) {
-        false
     }
 }

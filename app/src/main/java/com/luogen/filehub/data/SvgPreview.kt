@@ -53,6 +53,8 @@ object SvgPreview {
     /** 真的是 SVG 吗（有 <svg 且能闭合） */
     fun looksValid(src: String?): Boolean {
         if (src.isNullOrBlank()) return false
+        // 禁止 DOCTYPE/ENTITY，避免 SVG 预览触发 XML 外部实体或实体膨胀
+        if (src.contains("<!DOCTYPE", true) || src.contains("<!ENTITY", true)) return false
         val head = src.trimStart().take(4096)
         val lower = head.lowercase()
         return lower.contains("<svg") && (lower.contains("</svg") || lower.contains("/>"))
