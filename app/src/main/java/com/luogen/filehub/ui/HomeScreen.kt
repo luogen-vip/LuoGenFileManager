@@ -357,7 +357,7 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
 
         Spacer(Modifier.height(12.dp))
         Text(
-            "v2.16.99 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
+            "v2.17.0 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
             color = TextDim,
             fontSize = 11.sp
         )

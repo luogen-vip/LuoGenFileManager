@@ -613,6 +613,27 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     // 顶部的地址/搜索框：不用退回文件列表也能接着搜、接着开新网址
     val entryKey = remember(startUrl, path) { startUrl ?: path }
     var addr by remember { mutableStateOf(AppState.webLastUrl[entryKey] ?: startUrl ?: "") }
+    // 页面实例被复用时（外部再次发来一个网址），startUrl 变了也要真的跳过去，
+    // 不能只改参数不加载，否则会出现“提示正在打开网页但页面没变化”。
+    var appliedStartUrl by remember { mutableStateOf(startUrl) }
+
+    LaunchedEffect(startUrl) {
+        val u = startUrl ?: return@LaunchedEffect
+        if (u.isBlank() || u == appliedStartUrl) return@LaunchedEffect
+        appliedStartUrl = u
+        // 换地址了：旧的确认/错误/证书状态先清掉，再让 WebView 真正加载新地址
+        pendingAutoDownload = null
+        lastWebTouchAt.set(0L)
+        webError = null
+        httpAuthAsk = null
+        sslBlock = null
+        addr = u
+        try {
+            webRef?.loadUrl(u)
+        } catch (_: Throwable) {
+            toast = "打不开这个网址"
+        }
+    }
     var addrEditing by remember { mutableStateOf(false) }
     var addrErr by remember { mutableStateOf<String?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
