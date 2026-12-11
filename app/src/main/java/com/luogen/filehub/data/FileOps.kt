@@ -47,7 +47,9 @@ object FileOps {
 
     fun copyRecursive(src: File, dst: File, onBytes: (Long) -> Unit = {}): Boolean {
         return try {
-        if (src.isDirectory && !isLink(src)) {
+        // 符号链接只处理链接本身：直接 inputStream 会穿透到目标，可能把系统目录整棵复制出来
+        if (isLink(src)) return false
+        if (src.isDirectory) {
             if (!dst.mkdirs() && !dst.isDirectory) return false
             var all = true
             (src.listFiles() ?: emptyArray()).forEach {

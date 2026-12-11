@@ -128,6 +128,9 @@ object DownloadHub {
     }
 
     private fun save(ctx: Context) {
+        // update() 都是 post 到主线程的；如果这里立刻在后台读 list，会把“刚完成”写成“下载中”，
+        // 下次启动就变成“上次没下完”。统一排到主线程队列最后，保证先改状态再落盘。
+        val job = Runnable {
         try {
             synchronized(saveLock) {
             val arr = JSONArray()
@@ -146,6 +149,8 @@ object DownloadHub {
             }
         } catch (_: Throwable) {
         }
+        }
+        main.post(job)
     }
 
     private fun update(id: Long, f: (DlItem) -> DlItem) {
@@ -205,10 +210,14 @@ object DownloadHub {
             id = id, url = url, name = shown, mime = mime, status = DlItem.WAIT,
             cookie = cookie?.takeIf { it.isNotBlank() }, ua = ua
         )
-        val add = { if (list.none { it.id == item.id }) list.add(0, item) }
-        if (Looper.myLooper() == Looper.getMainLooper()) add() else main.post { add() }
-        start(ctx, item, cookie, ua)
-        startService(ctx)
+        val addAndStart = {
+            if (list.none { it.id == item.id }) list.add(0, item)
+            save(ctx)
+            start(ctx, item, cookie, ua)
+            startService(ctx)
+        }
+        // 必须先加到列表，再启动下载；否则第一帧进度更新找不到这一条，界面会一直停在“等待中”
+        if (Looper.myLooper() == Looper.getMainLooper()) addAndStart() else main.post(addAndStart)
         return item
     }
 
@@ -591,9 +600,11 @@ object DownloadHub {
             total = file.length(), done = file.length(),
             status = DlItem.DONE, path = file.absolutePath
         )
-        val add = { if (list.none { it.id == item.id }) list.add(0, item) }
-        if (Looper.myLooper() == Looper.getMainLooper()) add() else main.post { add() }
-        save(ctx)
+        val add = {
+            if (list.none { it.id == item.id }) list.add(0, item)
+            save(ctx)
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) add() else main.post(add)
     }
 
     fun remove(ctx: Context, id: Long, deleteFile: Boolean) {
@@ -609,8 +620,10 @@ object DownloadHub {
             try { partOf(dir, safe, d.id).delete() } catch (_: Throwable) {}
             try { partsOf(dir, safe, d.id).deleteRecursively() } catch (_: Throwable) {}
         }
-        main.post { list.removeAll { it.id == id } }
-        save(ctx)
+        main.post {
+            list.removeAll { it.id == id }
+            save(ctx)
+        }
     }
 
     fun rename(ctx: Context, id: Long, newName: String): String? {
@@ -635,8 +648,10 @@ object DownloadHub {
 
     fun clearFinished(ctx: Context) {
         ensureLoaded(ctx)
-        val gone = list.filter { it.finished }.map { it.id }
-        gone.forEach { id -> main.post { list.removeAll { it.id == id } } }
-        save(ctx)
+        val gone = list.filter { it.finished }.map { it.id }.toSet()
+        main.post {
+            list.removeAll { it.id in gone }
+            save(ctx)
+        }
     }
 }

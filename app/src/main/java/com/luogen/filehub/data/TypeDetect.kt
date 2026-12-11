@@ -424,7 +424,7 @@ object TypeDetect {
             fun has(p: String) = names.contains(p)
             fun mimeLine(): String = try {
                 val e = zf.getEntry("mimetype")
-                if (e == null) "" else zf.getInputStream(e).use { String(it.readBytes(), Charsets.UTF_8) }
+                if (e == null) "" else zf.getInputStream(e).use { TextRead.prefix(it, 8 * 1024 * 1024) }
             } catch (_: Throwable) { "" }
             // APK：清单 + 代码/资源，缺一不可，避免把普通 zip 误判成安装包
             if (has("AndroidManifest.xml") && (has("classes.dex") || has("resources.arsc"))) return "apk"

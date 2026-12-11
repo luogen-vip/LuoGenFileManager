@@ -42,7 +42,7 @@ object FontConvert {
 
     // ---------------- WOFF ----------------
     private fun fromWoff(ctx: android.content.Context, f: File): Prep {
-        val d = f.readBytes()
+        val d = TextRead.bytes(f, 64 * 1024 * 1024) ?: return Prep(null, "字体超过 64 MB 或读取失败")
         if (d.size < 44) return Prep(null, "文件太小，不像 WOFF")
         if (String(d, 0, 4, Charsets.ISO_8859_1) != "wOFF") return Prep(null, "不是 WOFF 文件头")
         val flavor = beInt(d, 4)
@@ -70,7 +70,7 @@ object FontConvert {
 
     // ---------------- WOFF2 ----------------
     private fun fromWoff2(ctx: android.content.Context, f: File): Prep {
-        val d = f.readBytes()
+        val d = TextRead.bytes(f, 64 * 1024 * 1024) ?: return Prep(null, "字体超过 64 MB 或读取失败")
         if (d.size < 48) return Prep(null, "文件太小，不像 WOFF2")
         if (String(d, 0, 4, Charsets.ISO_8859_1) != "wOF2") return Prep(null, "不是 WOFF2 文件头")
         val flavor = beInt(d, 4)
@@ -112,7 +112,7 @@ object FontConvert {
         val compressed = d.copyOfRange(p, p + totalCompressed)
         val raw = try {
             java.io.ByteArrayInputStream(compressed).use { ins ->
-                org.brotli.dec.BrotliInputStream(ins).use { it.readBytes() }
+                org.brotli.dec.BrotliInputStream(ins).use { TextRead.bytes(it, 64 * 1024 * 1024) }
             }
         } catch (e: Throwable) {
             return Prep(null, "WOFF2 解压失败：${e.message ?: e.javaClass.simpleName}")
@@ -140,7 +140,7 @@ object FontConvert {
 
     // ---------------- EOT ----------------
     private fun fromEot(ctx: android.content.Context, f: File): Prep {
-        val d = f.readBytes()
+        val d = TextRead.bytes(f, 64 * 1024 * 1024) ?: return Prep(null, "字体超过 64 MB 或读取失败")
         if (d.size < 82) return Prep(null, "文件太小，不像 EOT")
         val flags = leInt(d, 12)
         val compressed = flags and 0x00000004 != 0

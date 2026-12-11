@@ -144,8 +144,7 @@ object FormatMore5 {
     // ================= HDR =================
 
     private fun hdrPage(ctx: Context, f: File): File {
-        val bytes = f.readBytes()
-        val text = String(bytes, 0, minOf(bytes.size, 8192), Charsets.UTF_8)
+        val text = f.inputStream().use { TextRead.prefix(it, 8192) }
         if (!text.startsWith("#?")) return save(ctx, f, "hdr", "<p>不是 Radiance HDR 图像。</p>", null)
         val rows = ArrayList<Pair<String, String>>()
         rows.add("格式" to "Radiance HDR 高动态范围图")

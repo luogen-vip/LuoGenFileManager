@@ -11,6 +11,7 @@ object XcfView {
     fun supports(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in EXT
 
     fun page(ctx: Context, f: File): String? {
+        if (f.length() > 96L * 1024 * 1024) return null
         val bytes = try { f.readBytes() } catch (_: Throwable) { return null }
         if (bytes.size < 32) return null
         val magic = String(bytes, 0, 9, Charsets.ISO_8859_1)

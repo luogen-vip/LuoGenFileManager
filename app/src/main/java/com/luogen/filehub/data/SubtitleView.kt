@@ -13,7 +13,7 @@ object SubtitleView {
     class Cue(val start: Double, val end: Double, val text: String)
 
     fun page(ctx: Context, f: File): String? {
-        val raw = try { f.readText() } catch (_: Throwable) { return null }
+        val raw = TextRead.prefix(f, 16 * 1024 * 1024) ?: return null
         val ext = f.name.substringAfterLast('.', "").lowercase()
         val cues = when (ext) {
             "ass", "ssa" -> parseAss(raw)

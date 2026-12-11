@@ -18,11 +18,11 @@ object LinkView {
             "desktop" -> rows.addAll(parseIni(f))
             "url", "website" -> rows.addAll(parseIni(f))
             "webloc" -> {
-                val t = try { f.readText() } catch (_: Throwable) { "" }
+                val t = TextRead.prefix(f, 8 * 1024 * 1024) ?: ""
                 Regex("<string>([^<]+)</string>").find(t)?.let { rows.add("网址" to it.groupValues[1]) }
             }
             "appref-ms" -> {
-                val t = try { f.readText() } catch (_: Throwable) { "" }
+                val t = TextRead.prefix(f, 8 * 1024 * 1024) ?: ""
                 rows.add("内容" to t.take(500))
             }
             "shortcut" -> return null // macOS 快捷指令是 plist，走结构说明
@@ -57,6 +57,7 @@ object LinkView {
 
     private fun parseLnk(f: File): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
+        if (f.length() > 8L * 1024 * 1024) return out
         val b = try { f.readBytes() } catch (_: Throwable) { return out }
         if (b.size < 76) return out
         if (leInt(b, 0) != 0x4C) return out

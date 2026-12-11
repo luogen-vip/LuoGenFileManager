@@ -451,15 +451,25 @@ object Lgx {
     /** 真转码：文本类重新按 UTF-8 写出（可换成 txt/md/html 外壳） */
     fun textConvert(src: File, dest: File, format: String): Boolean {
         return try {
-            val txt = TextSniff.decode(src.readBytes().take(16 * 1024 * 1024).toByteArray())
+            // 不能先 readBytes 再 take：几 GB 的日志会在 take 之前就把内存吃光
+            val cap = 16 * 1024 * 1024
+            val buf = java.io.ByteArrayOutputStream()
+            src.inputStream().use { ins ->
+                val tmp = ByteArray(8192)
+                var total = 0
+                while (total < cap) {
+                    val n = ins.read(tmp, 0, minOf(tmp.size, cap - total))
+                    if (n <= 0) break
+                    buf.write(tmp, 0, n); total += n
+                }
+            }
+            val txt = TextSniff.decode(buf.toByteArray())
             val body = when (format) {
                 "html" -> DocHtml.htmlShell(src.name, "<pre>" + DocHtml.esc(txt) + "</pre>", null)
                 "md" -> "# " + src.name.substringBeforeLast('.') + "\n\n" + txt
                 else -> txt
             }
-            dest.parentFile?.mkdirs()
-            dest.writeText(body, Charsets.UTF_8)
-            true
+            AtomicWrite.text(dest, body)
         } catch (_: Throwable) {
             false
         }

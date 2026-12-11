@@ -168,6 +168,8 @@ object MediaConv {
             val encRate = rateNow.coerceIn(8000, 48000)
             val encCh = chNow.coerceIn(1, 2)
             val bitrate = if (kbps in 32..320) kbps * 1000 else 128_000
+            if (use.length() > 128L * 1024 * 1024)
+                return "音频太长（PCM 超过 128 MB），手机内存放不下，已停止转换"
             val pcm = use.readBytes()
             val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, encRate, encCh)
             fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -252,6 +254,8 @@ object MediaConv {
             } catch (_: Throwable) { return "这个设备没有 FLAC 编码器，转不了 FLAC" }
             codec.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
+            if (use.length() > 128L * 1024 * 1024)
+                return "音频太长（PCM 超过 128 MB），手机内存放不下，已停止转换"
             val pcm = use.readBytes()
             java.io.FileOutputStream(dest).use { os ->
                 val info = MediaCodec.BufferInfo()
@@ -305,9 +309,13 @@ object MediaConv {
     private fun resample(src: File, dest: File, inRate: Int, inCh: Int, outRate: Int, outCh: Int): Boolean {
         return try {
             if (inRate <= 0 || inCh !in 1..2 || outRate <= 0 || outCh !in 1..2) return false
+            if (src.length() > 128L * 1024 * 1024) return false
             val bytes = src.readBytes()
             val frames = bytes.size / (2 * inCh)
-            val outFrames = (frames.toLong() * outRate / inRate).toInt()
+            if (frames <= 0) return false
+            val outFramesL = frames.toDouble() * outRate / inRate
+            if (outFramesL > Int.MAX_VALUE / 2) return false
+            val outFrames = outFramesL.toInt()
             java.io.FileOutputStream(dest).use { os ->
                 val buf = ByteArray(outFrames * outCh * 2)
                 var w = 0
@@ -401,61 +409,87 @@ object MediaConv {
 
     // ---------------- 压缩包 ----------------
 
-    /** ZIP → TAR（真解包再按 tar 重新打包，条目内容原样） */
+    /** ZIP → TAR（流式重打包，不把单个条目整个读进内存） */
     fun zipToTar(src: File, dest: File): String? {
         return try {
-            FileOutputStream(dest).use { fos ->
-                ZipInputStream(src.inputStream().buffered()).use { zis ->
-                    var e = zis.nextEntry
-                    while (e != null) {
-                        val name = e.name
-                        val size = if (e.size >= 0) e.size else -1L
-                        val data = zis.readBytes()
-                        tarWrite(fos, name, if (e.isDirectory) null else data, e.time)
-                        zis.closeEntry()
-                        e = zis.nextEntry
-                        @Suppress("UNUSED_VARIABLE") val ignore = size
+            java.util.zip.ZipFile(src).use { zf ->
+                FileOutputStream(dest).use { fos ->
+                    var total = 0L
+                    for (e in zf.entries()) {
+                        val size = if (e.isDirectory) 0L else e.size
+                        if (size < 0) throw java.io.IOException("压缩包条目大小未知")
+                        if (size > 4L * 1024 * 1024 * 1024) throw java.io.IOException("单个条目超过 4 GB")
+                        total += size
+                        if (total > 16L * 1024 * 1024 * 1024) throw java.io.IOException("解压总量超过 16 GB")
+                        tarWriteHeader(fos, e.name, size, e.isDirectory, e.time)
+                        if (!e.isDirectory) {
+                            var written = 0L
+                            zf.getInputStream(e).use { ins ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val r = ins.read(buf)
+                                    if (r <= 0) break
+                                    fos.write(buf, 0, r)
+                                    written += r
+                                }
+                            }
+                            if (written != size) throw java.io.IOException("条目长度与声明不一致")
+                            val pad = (512 - (size % 512)) % 512
+                            if (pad > 0) fos.write(ByteArray(pad.toInt()))
+                        }
                     }
-                    // tar 结束：两个全零块
                     fos.write(ByteArray(1024))
                 }
             }
             null
         } catch (_: Throwable) {
             try { dest.delete() } catch (_: Throwable) {}
-            "ZIP 转 TAR 失败：可能压缩包加密/损坏"
+            "ZIP 转 TAR 失败：可能压缩包加密/损坏或体积过大"
         }
     }
 
-    /** TAR → ZIP */
+    /** TAR → ZIP（流式，不按声明大小一次性分配数组） */
     fun tarToZip(src: File, dest: File): String? {
         return try {
             ZipOutputStream(dest.outputStream().buffered()).use { zos ->
                 RandomAccessFile(src, "r").use { raf ->
                     val hdr = ByteArray(512)
+                    var total = 0L
                     while (true) {
                         if (raf.read(hdr) != 512) break
                         if (hdr.all { it == 0.toByte() }) break
                         val name = String(hdr, 0, 100, Charsets.UTF_8).trimEnd('\u0000')
                         val sizeStr = String(hdr, 124, 12, Charsets.US_ASCII).trim().trim('\u0000').ifBlank { "0" }
                         val size = sizeStr.toLongOrNull(8) ?: 0L
+                        if (size < 0 || size > 4L * 1024 * 1024 * 1024) throw java.io.IOException("TAR 条目大小异常")
+                        total += size
+                        if (total > 16L * 1024 * 1024 * 1024) throw java.io.IOException("TAR 解压总量超过 16 GB")
                         val mode = String(hdr, 100, 8, Charsets.US_ASCII).trim().trim('\u0000')
                         val isDir = mode.startsWith("5") || name.endsWith("/")
-                        val data = ByteArray(size.toInt())
-                        raf.readFully(data)
-                        val pad = (512 - (size % 512)) % 512
-                        if (pad > 0L) raf.seek(raf.filePointer + pad)
                         val entry = ZipEntry(normalizeTarName(name))
                         zos.putNextEntry(entry)
-                        if (!isDir) zos.write(data)
+                        if (!isDir) {
+                            var left = size
+                            val buf = ByteArray(64 * 1024)
+                            while (left > 0) {
+                                val n = raf.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                                if (n <= 0) throw java.io.IOException("TAR 数据被截断")
+                                zos.write(buf, 0, n)
+                                left -= n
+                            }
+                        }
                         zos.closeEntry()
+                        if (!isDir) {
+                            val pad = (512 - (size % 512)) % 512
+                            if (pad > 0) raf.seek(raf.filePointer + pad)
+                        }
                     }
                 }
             }
             null
         } catch (_: Throwable) {
             try { dest.delete() } catch (_: Throwable) {}
-            "TAR 转 ZIP 失败：可能不是标准 tar"
+            "TAR 转 ZIP 失败：可能不是标准 tar 或体积过大"
         }
     }
 
@@ -465,30 +499,34 @@ object MediaConv {
     }
 
     private fun tarWrite(os: FileOutputStream, name: String, data: ByteArray?, mtimeSec: Long) {
+        tarWriteHeader(os, name, data?.size?.toLong() ?: 0L, data == null, mtimeSec)
+        if (data != null) {
+            os.write(data)
+            val pad = (512 - (data.size % 512)) % 512
+            if (pad > 0) os.write(ByteArray(pad))
+        }
+    }
+
+    private fun tarWriteHeader(os: FileOutputStream, name: String, size: Long, isDir: Boolean, mtimeSec: Long) {
         val hdr = ByteArray(512)
         val n = name.toByteArray(Charsets.UTF_8).take(100)
         System.arraycopy(n, 0, hdr, 0, n.size)
-        val mode = if (data == null) "0000755\u0000" else "0000644\u0000"
+        val mode = if (isDir) "0000755\u0000" else "0000644\u0000"
         System.arraycopy(mode.toByteArray(), 0, hdr, 100, 8)
         System.arraycopy("0000000\u0000".toByteArray(), 0, hdr, 108, 8) // uid
         System.arraycopy("0000000\u0000".toByteArray(), 0, hdr, 116, 8) // gid
-        val sizeOct = String.format("%011o", data?.size ?: 0) + "\u0000"
+        val sizeOct = String.format("%011o", size) + "\u0000"
         System.arraycopy(sizeOct.toByteArray(), 0, hdr, 124, 12)
         val m = String.format("%011o", mtimeSec) + "\u0000"
         System.arraycopy(m.toByteArray(), 0, hdr, 136, 12)
         System.arraycopy("        ".toByteArray(), 0, hdr, 148, 8)
-        hdr[156] = if (data == null) '5'.code.toByte() else '0'.code.toByte()
+        hdr[156] = if (isDir) '5'.code.toByte() else '0'.code.toByte()
         System.arraycopy("ustar\u000000".toByteArray(), 0, hdr, 257, 8)
         var sum = 0
         for (b in hdr) sum += (b.toInt() and 0xFF)
         val chk = String.format("%06o\u0000 ", sum)
         System.arraycopy(chk.toByteArray(), 0, hdr, 148, 8)
         os.write(hdr)
-        if (data != null) {
-            os.write(data)
-            val pad = (512 - (data.size % 512)) % 512
-            if (pad > 0) os.write(ByteArray(pad))
-        }
     }
 
     private fun le32(b: ByteArray, off: Int, v: Int) {

@@ -16,6 +16,7 @@ object NetCapture {
         val rows: List<List<String>>
         val summary: String
         if (ext == "har") {
+            if (f.length() > 64L * 1024 * 1024) return null
             val json = try { JSONObject(f.readText()) } catch (_: Throwable) { return null }
             val entries = json.optJSONObject("log")?.optJSONArray("entries") ?: return null
             summary = "HAR · ${entries.length()} 个请求"
@@ -37,6 +38,7 @@ object NetCapture {
             rows = list
             return render(ctx, f, summary, listOf("方法", "地址", "状态", "耗时", "大小"), rows, "这是浏览器导出的抓包记录，接口地址、状态码、耗时都在上面。")
         }
+        if (f.length() > 128L * 1024 * 1024) return null
         val b = try { f.readBytes() } catch (_: Throwable) { return null }
         if (b.size < 24) return null
         val magic = leInt(b, 0)

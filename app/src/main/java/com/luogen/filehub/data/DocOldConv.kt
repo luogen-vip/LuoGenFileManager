@@ -9,6 +9,7 @@ import java.io.File
 internal object DocOldConv {
 
     fun html(f: File): String {
+        if (f.length() > 64L * 1024 * 1024) throw IllegalStateException("旧版 Word 文档超过 64 MB，手机内存放不下")
         val bytes = f.readBytes()
         val zip = Cfb.open(bytes) ?: throw IllegalStateException("不是 Word 复合文档（CFB）结构")
         val wd = zip["WordDocument"] ?: throw IllegalStateException("里面没有 WordDocument 流")

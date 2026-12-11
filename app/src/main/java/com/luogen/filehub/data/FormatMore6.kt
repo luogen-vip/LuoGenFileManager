@@ -105,7 +105,7 @@ object FormatMore6 {
         for (c in cards) {
             if (c.startsWith("HDUNAME") || c.startsWith("EXTNAME")) exts++
             val key = c.take(8).trim()
-            val raw = c.substring(10).substringBefore('/').trim()
+            val raw = (if (c.length > 10) c.substring(10) else "").substringBefore('/').trim()
             when (key) {
                 "SIMPLE" -> rows.add("主数据单元" to (if (raw == "T") "标准 FITS" else "非标准"))
                 "BITPIX" -> bitpix = raw

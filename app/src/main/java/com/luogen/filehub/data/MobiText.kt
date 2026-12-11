@@ -13,6 +13,8 @@ object MobiText {
     fun page(ctx: Context, f: File): String? {
         val ext = f.name.substringAfterLast('.', "").lowercase()
         if (ext == "fb2") return fb2(ctx, f)
+        // MOBI 需要按整包偏移解析，截断会读错；超大文件直接拒绝，别用 readBytes 把内存撑爆
+        if (f.length() > 64L * 1024 * 1024) return null
         val bytes = f.readBytes()
         if (bytes.size < 100) return null
         val numRecords = be16(bytes, 76)
@@ -106,12 +108,12 @@ object MobiText {
         sb.append("</body></html>")
         val dir = File(ctx.cacheDir, "bookview").apply { mkdirs() }
         val tmp = File(dir, "mobi_${f.name.hashCode()}.html")
-        tmp.writeText(sb.toString())
+        AtomicWrite.text(tmp, sb.toString())
         return tmp.absolutePath
     }
 
     private fun fb2(ctx: Context, f: File): String? {
-        val xml = try { f.readText() } catch (_: Throwable) { return null }
+        val xml = TextRead.prefix(f, 16 * 1024 * 1024) ?: return null
         val title = Regex("<book-title>(.*?)</book-title>", RegexOption.DOT_MATCHES_ALL).find(xml)?.groupValues?.get(1) ?: ""
         val body = xml.substringAfter("<body", "").substringBefore("</body>")
         val text = htmlToText(body)

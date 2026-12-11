@@ -207,7 +207,10 @@ object KeystoreView {
 
     /** JKS 只读解析：读别名、证书链、有效期/指纹，并校验完整性密码；不导出、不解密私钥 */
     private fun parseJksLegacy(f: File, storePassword: String, keyPassword: String?): ParseResult {
-        val all = try { f.readBytes() } catch (t: Throwable) {
+        val all = try {
+            if (f.length() > 8L * 1024 * 1024) throw IllegalStateException("密钥库文件异常大（超过 8 MB）")
+            f.readBytes()
+        } catch (t: Throwable) {
             return ParseResult.Err("读取文件失败：${t.message ?: "未知原因"}", false, listOf("JKS"))
         }
         if (all.size < 32) return ParseResult.Err("文件太短，不是有效 JKS", false, listOf("JKS"))

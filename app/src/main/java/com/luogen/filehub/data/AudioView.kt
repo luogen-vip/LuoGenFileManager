@@ -186,6 +186,7 @@ object AudioView {
     }
 
     private fun readAiff(f: File): PcmInfo? {
+        if (f.length() > 128L * 1024 * 1024) return null
         val b = f.readBytes()
         if (b.size < 54) return null
         if (ascii(b, 0, 4) != "FORM") return null
@@ -222,6 +223,7 @@ object AudioView {
     }
 
     private fun readAu(f: File): PcmInfo? {
+        if (f.length() > 128L * 1024 * 1024) return null
         val b = f.readBytes()
         if (b.size < 24) return null
         if (ascii(b, 0, 4) != ".snd") return null
@@ -267,6 +269,7 @@ object AudioView {
     }
 
     private fun readWav(f: File): PcmInfo? {
+        if (f.length() > 128L * 1024 * 1024) return null
         val b = f.readBytes()
         if (b.size < 44) return null
         if (ascii(b, 0, 4) != "RIFF" || ascii(b, 8, 4) != "WAVE") return null

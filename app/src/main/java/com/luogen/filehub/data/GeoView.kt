@@ -10,7 +10,7 @@ object GeoView {
     fun supports(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in setOf("geojson", "topojson")
 
     fun page(ctx: Context, f: File): String? {
-        val text = try { f.readText() } catch (_: Throwable) { return null }
+        val text = TextRead.prefix(f, 32 * 1024 * 1024) ?: return null
         if (!text.contains("\"Feature") && !text.contains("\"coordinates\"")) return null
         val root = try { JSONObject(text) } catch (_: Throwable) { return null }
         val shapes = ArrayList<Pair<String, List<Pair<Double, Double>>>>() // 名称, 点列（首尾可能不闭合）

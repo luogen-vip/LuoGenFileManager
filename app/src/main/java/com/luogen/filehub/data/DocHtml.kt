@@ -77,12 +77,12 @@ object DocHtml {
 
     internal fun entryText(z: ZipFile, path: String): String? = try {
         val e: ZipEntry? = z.getEntry(path)
-        if (e == null) null else z.getInputStream(e).use { it.readBytes().toString(Charsets.UTF_8) }
+        if (e == null) null else z.getInputStream(e).use { TextRead.prefix(it, 32 * 1024 * 1024) }
     } catch (_: Throwable) { null }
 
     internal fun entryBytes(z: ZipFile, path: String): ByteArray? = try {
         val e: ZipEntry? = z.getEntry(path)
-        if (e == null) null else z.getInputStream(e).use { it.readBytes() }
+        if (e == null) null else z.getInputStream(e).use { TextRead.bytes(it, 128 * 1024 * 1024) }
     } catch (_: Throwable) { null }
 
     /** 关系文件：rId → 目标相对路径 */

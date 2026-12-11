@@ -11,6 +11,7 @@ object DjvuView {
     fun supports(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in EXT
 
     fun page(ctx: Context, f: File): String? {
+        if (f.length() > 128L * 1024 * 1024) return null
         val b = try { f.readBytes() } catch (_: Throwable) { return null }
         if (b.size < 16) return null
         val magic = String(b, 0, 8, Charsets.ISO_8859_1)

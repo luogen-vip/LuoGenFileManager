@@ -23,6 +23,7 @@ object MailView {
         val ext = f.name.substringAfterLast('.', "").lowercase()
         if (ext == "msg") return null // 交给 BinaryInfo 的结构页
         val raw = try {
+            if (f.length() > 64L * 1024 * 1024) return null
             val bytes = f.readBytes()
             String(bytes, Charsets.UTF_8)
         } catch (_: Throwable) {
@@ -48,7 +49,7 @@ object MailView {
         sb.append(sanitize(m.bodyHtml))
         sb.append("</div></body></html>")
         val out = File(File(ctx.cacheDir, "mailview").apply { mkdirs() }, f.name.hashCode().toString() + ".html")
-        out.writeText(sb.toString())
+        AtomicWrite.text(out, sb.toString())
         return out.absolutePath
     }
 

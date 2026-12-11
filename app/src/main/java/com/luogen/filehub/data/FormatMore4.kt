@@ -116,10 +116,11 @@ object FormatMore4 {
         rows.add("文件大小" to sizeText(f.length()))
         var data: ByteArray? = null
         if (sig == "FWS") {
-            data = f.readBytes()
+            data = TextRead.bytes(f, 32 * 1024 * 1024)
         } else if (sig == "CWS") {
             try {
-                val raw = f.readBytes()
+                val raw = TextRead.bytes(f, 32 * 1024 * 1024) ?: throw java.io.IOException("SWF 过大")
+
                 val inf = Inflater()
                 inf.setInput(raw, 8, raw.size - 8)
                 val out = java.io.ByteArrayOutputStream()
@@ -372,7 +373,7 @@ object FormatMore4 {
                 body.append("<h4>各页形状数</h4><table><tr><th>页</th><th>形状数</th></tr>")
                 pages.sorted().take(40).forEach { pg ->
                     val t = try {
-                        zf.getInputStream(zf.getEntry(pg)).use { String(it.readBytes(), Charsets.UTF_8) }
+                        zf.getInputStream(zf.getEntry(pg)).use { TextRead.prefix(it, 8 * 1024 * 1024) }
                     } catch (_: Throwable) { "" }
                     val shapes = Regex("<Shape\\s").findAll(t).count()
                     body.append("<tr><td>").append(esc(pg.substringAfterLast('/'))).append("</td><td>")
@@ -468,7 +469,7 @@ object FormatMore4 {
     // ================= IPYNB =================
 
     private fun ipynbPage(ctx: Context, f: File): File {
-        val text = f.readText().let { if (it.length > 8 * 1024 * 1024) it.take(8 * 1024 * 1024) else it }
+        val text = TextRead.prefix(f, 8 * 1024 * 1024) ?: ""
         val rows = ArrayList<Pair<String, String>>()
         rows.add("格式" to "Jupyter 笔记本（.ipynb）")
         val code = Regex("\"cell_type\"\\s*:\\s*\"code\"").findAll(text).count()

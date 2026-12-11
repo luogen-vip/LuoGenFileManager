@@ -39,6 +39,7 @@ object ScoreView {
     private class TrackInfo(val name: String, val notes: Int, val program: Int)
 
     private fun midiPage(f: File): String? {
+        if (f.length() > 128L * 1024 * 1024) return null
         val b = try { f.readBytes() } catch (_: Throwable) { return null }
         if (b.size < 14 || ascii(b, 0, 4) != "MThd") return null
         val div = ((b[12].toInt() and 0xFF) shl 8) or (b[13].toInt() and 0xFF)
@@ -195,11 +196,11 @@ object ScoreView {
                 "mscz" -> ZipFile(f).use { zip ->
                     val entry = zip.entries().toList().firstOrNull { it.name.lowercase().endsWith(".mscx") }
                         ?: zip.entries().toList().firstOrNull { it.name.lowercase().endsWith(".xml") }
-                    entry?.let { zip.getInputStream(it).use { s -> s.readBytes().toString(Charsets.UTF_8) } }
+                    entry?.let { zip.getInputStream(it).use { s -> TextRead.prefix(s, 8 * 1024 * 1024) } }
                 }
                 "mxl" -> ZipFile(f).use { zip ->
                     val entry = zip.entries().toList().firstOrNull { it.name.lowercase().endsWith(".xml") && !it.name.contains("META-INF") }
-                    entry?.let { zip.getInputStream(it).use { s -> s.readBytes().toString(Charsets.UTF_8) } }
+                    entry?.let { zip.getInputStream(it).use { s -> TextRead.prefix(s, 8 * 1024 * 1024) } }
                 }
                 else -> f.readText()
             }

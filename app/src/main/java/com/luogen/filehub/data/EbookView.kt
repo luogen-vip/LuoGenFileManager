@@ -21,10 +21,10 @@ object EbookView {
                 val names = zf.entries().toList().filter { !it.isDirectory }.map { it.name }
                 val container = names.firstOrNull { it.equals("META-INF/container.xml", true) }
                     ?: return null
-                val containerXml = zf.getInputStream(zf.getEntry(container)).use { String(it.readBytes(), Charsets.UTF_8) }
+                val containerXml = zf.getInputStream(zf.getEntry(container)).use { TextRead.prefix(it, 4 * 1024 * 1024) }
                 val opfPath = Regex("full-path=\"([^\"]+)\"").find(containerXml)?.groupValues?.get(1)
                     ?: names.firstOrNull { it.endsWith(".opf") } ?: return null
-                val opf = zf.getInputStream(zf.getEntry(opfPath) ?: return null).use { String(it.readBytes(), Charsets.UTF_8) }
+                val opf = zf.getInputStream(zf.getEntry(opfPath) ?: return null).use { TextRead.prefix(it, 16 * 1024 * 1024) }
                 val base = opfPath.substringBeforeLast('/', "")
                 val opfDir = base
 
@@ -41,15 +41,32 @@ object EbookView {
                 if (spineIds.isEmpty()) return null
 
                 // 先整包解压到缓存（图片靠相对路径引用，必须落地）
+                // 但 EPUB 也是 zip，不能无上限解压：单条 64 MB、整包最多用剩余空间 2/3（硬顶 1 GB）
+                val free = try { dir.usableSpace } catch (_: Throwable) { 0L }
+                val budget = minOf(1024L * 1024 * 1024, if (free > 0) free / 3 * 2 else 512L * 1024 * 1024)
+                    .coerceAtLeast(64L * 1024 * 1024)
+                var extracted = 0L
                 for (n in names) {
+                    val entry = zf.getEntry(n) ?: continue
+                    if (entry.size > 64L * 1024 * 1024 || extracted + entry.size > budget) return null
                     val target = SafePath.resolve(dir, n) ?: continue
                     if (target.exists()) continue
                     target.parentFile?.mkdirs()
                     try {
-                        zf.getInputStream(zf.getEntry(n)).use { ins ->
-                            java.io.FileOutputStream(target).use { ins.copyTo(it) }
+                        zf.getInputStream(entry).use { ins ->
+                            java.io.FileOutputStream(target).use { out ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val r = ins.read(buf)
+                                    if (r <= 0) break
+                                    extracted += r
+                                    if (extracted > budget) throw java.io.IOException("EPUB 解压超过上限")
+                                    out.write(buf, 0, r)
+                                }
+                            }
                         }
                     } catch (_: Throwable) {
+                        try { target.delete() } catch (_: Throwable) {}
                     }
                 }
 
@@ -74,7 +91,7 @@ object EbookView {
                 var total = 0
                 for (ch in chapters) {
                     if (total > 3_000_000) break
-                    val raw = try { ch.readText() } catch (_: Throwable) { continue }
+                    val raw = ch.inputStream().use { TextRead.prefix(it, 4 * 1024 * 1024) }
                     total += raw.length
                     val body = Regex("<body[^>]*>([\\s\\S]*?)</body>", RegexOption.IGNORE_CASE).find(raw)?.groupValues?.get(1) ?: raw
                     sb.append("<div class=\"chapter\">").append(body).append("</div>")

@@ -14,6 +14,7 @@ object AniCursor {
     /** 返回帧文件列表（已缓存），失败返回空 */
     fun framesToCache(ctx: android.content.Context, f: File, maxFrames: Int = 120): List<String> {
         return try {
+            if (f.length() > 32L * 1024 * 1024) return emptyList()
             val data = f.readBytes()
             if (data.size < 32) return emptyList()
             if (String(data, 0, 4, Charsets.ISO_8859_1) != "RIFF") return emptyList()
