@@ -17,7 +17,6 @@ import android.os.Message
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Base64
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -441,9 +440,28 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var jsDialog by remember { mutableStateOf<JsDialogState?>(null) }
     var httpAuthAsk by remember { mutableStateOf<HttpAuthAsk?>(null) }
     var webError by remember { mutableStateOf<WebErrorInfo?>(null) }
-    // 网页内最近一次触摸；用来区分“用户点出来的下载”和“网页自己偷偷触发的下载”
-    val lastWebTouchAt = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    // 网页内最近一次真实点击：isTrusted=true 才算用户点的；
+    // 自动 .click()/dispatchEvent 是 false，iframe/脚本直链根本没有 click。
+    val gestureToken = remember { UUID.randomUUID().toString().replace("-", "") }
+    val gestureAt = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    val gestureTrusted = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val gestureIntent = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    val gestureHref = remember { java.util.concurrent.atomic.AtomicReference("") }
+    // 记录“点击发生的那一页”和“当前页”，跨页自动下载不能沿用上一页的点击
+    val currentPageUrl = remember { java.util.concurrent.atomic.AtomicReference("") }
+    val gesturePageUrl = remember { java.util.concurrent.atomic.AtomicReference("") }
+    val gestureBridge = remember {
+        WebGestureBridge(gestureToken) { trusted, intent, href ->
+            gesturePageUrl.set(currentPageUrl.get())
+            gestureHref.set(href ?: "")
+            gestureAt.set(SystemClock.uptimeMillis())
+            gestureTrusted.set(trusted)
+            gestureIntent.set(intent)
+        }
+    }
     var pendingAutoDownload by remember { mutableStateOf<AutoDownloadAsk?>(null) }
+    // 连续多个自动下载按顺序一个个问，最多排 8 个，避免恶意页面无限堆确认框
+    var autoDownloadQueue by remember { mutableStateOf<List<AutoDownloadAsk>>(emptyList()) }
     // 网页通知：JS 兼容层把 Notification 请求转到这里，用户决定后再发系统通知
     var webNotifyAsk by remember { mutableStateOf<WebNotifyAskData?>(null) }
     var pendingNotifyAsk by remember { mutableStateOf<WebNotifyAskData?>(null) }
@@ -623,7 +641,13 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         appliedStartUrl = u
         // 换地址了：旧的确认/错误/证书状态先清掉，再让 WebView 真正加载新地址
         pendingAutoDownload = null
-        lastWebTouchAt.set(0L)
+        autoDownloadQueue = emptyList()
+        gestureAt.set(0L)
+        gestureTrusted.set(false)
+        gestureIntent.set(false)
+        gesturePageUrl.set("")
+        gestureHref.set("")
+        currentPageUrl.set(u)
         webError = null
         httpAuthAsk = null
         sslBlock = null
@@ -864,10 +888,41 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         return SystemClock.uptimeMillis() - at <= 300_000L
     }
 
-    /** 页面上刚点过（4 秒内）才算用户主动下载；超时或从没点过都按自动下载处理 */
-    fun recentWebClick(): Boolean {
-        val at = lastWebTouchAt.get()
-        return at > 0L && SystemClock.uptimeMillis() - at <= 4_000L
+    /** 只有“最近一次点击是用户真实点击、点在链接/按钮上，而且就在当前页”才算主动下载 */
+    fun recentWebClick(downloadUrl: String): Boolean {
+        val at = gestureAt.get()
+        if (at <= 0L) return false
+        if (SystemClock.uptimeMillis() - at > 5_000L) return false
+        if (!gestureTrusted.get() || !gestureIntent.get()) return false
+        val cur = currentPageUrl.get()
+        val clickPage = gesturePageUrl.get()
+        val clickHref = gestureHref.get()
+        // 1) 用户就在当前页点的（按钮触发、同一页 script 下载）；
+        // 2) 点中的 a 标签 href 正好就是这次下载地址（直链下载，即使 WebView 已跳到下载地址）。
+        // 不走“当前页 == 下载地址”这种宽松判断，否则点普通链接后 meta refresh 自动下载会被误放行。
+        return (cur.isNotBlank() && cur == clickPage) ||
+            (clickHref.isNotBlank() && clickHref == downloadUrl)
+    }
+
+    /** 当前自动下载处理完后，从队列里拿下一个继续问 */
+    fun nextAutoDownload() {
+        val next = autoDownloadQueue.firstOrNull() ?: return
+        autoDownloadQueue = autoDownloadQueue.drop(1)
+        pendingAutoDownload = next
+    }
+
+    /** 把点击监听注入当前页面；只装一次，页面重载后重新装 */
+    fun injectGesture(v: WebView?) {
+        val js = "(function(){var t=" + jsQuote(gestureToken) + ";" +
+            "if(window.__lgGestureInstalled){return;}" +
+            "window.__lgGestureInstalled=true;" +
+            "document.addEventListener('click',function(e){" +
+            "var it=false,hv='';try{var el=e.target;if(el&&el.closest){" +
+            "var a=el.closest('a');if(a){hv=a.href||'';}" +
+            "it=!!el.closest('a,button,input,label,[role=\"button\"]');}}catch(_){}" +
+            "try{LuogenGesture.click(e.isTrusted?'1':'0',it?'1':'0',hv,t);}catch(_){}} ,true);" +
+            "})()"
+        try { v?.evaluateJavascript(js, null) } catch (_: Throwable) {}
     }
 
     /** 用户确认自动下载后，才真正把文件送进内置下载器 */
@@ -1810,12 +1865,17 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                             pendingAutoDownload = null
                                         }
                                     }
-                                    lastWebTouchAt.set(0L)
+                                    // 跨页的排队项也作废，不能把上一页的自动下载带到新页面
+                                    if (!url.isNullOrBlank()) autoDownloadQueue = emptyList()
+                                    // 不在这里清点击记录：点击直链时 WebView 可能先报 onPageStarted 再报下载，
+                                    // 清了就会把“用户手点”误判成自动下载。跨页判断改用 currentPageUrl/gesturePageUrl。
+                                    currentPageUrl.set(url ?: "")
                                     // 换页了：上一页没答复的通知权限请求也要结束，并绑定新页面的来源
                                     cancelNotifyFlow()
                                     if (!url.isNullOrBlank()) {
                                         notifyBridge.bind(WebPermissionStore.originOf(url), url)
                                         notifyBridge.inject(v)
+                                        injectGesture(v)
                                     }
                                     blobTokens.clear()
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
@@ -1953,6 +2013,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     if (!pgTitle.isNullOrBlank()) title = pgTitle
                                     // 文档开始注入没生效（老内核/缓存页）时，页面结束再补一次
                                     notifyBridge.inject(v)
+                                    injectGesture(v)
+                                    currentPageUrl.set(url ?: "")
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
                                     // 网页的 navigator.clipboard 在 WebView 里会被系统直接拒（就是你看到的那句“请开启剪贴板权限”）。
                                     // 装一个转发：网页以为复制成功了，实际写进系统剪贴板。
@@ -2017,15 +2079,6 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 }
                             }
                             settings.setSupportMultipleWindows(true)
-                            // 只记“网页内部”的触摸；用于判断下载是不是用户点出来的
-                            setOnTouchListener { _, event ->
-                                if (event.actionMasked == MotionEvent.ACTION_DOWN ||
-                                    event.actionMasked == MotionEvent.ACTION_UP
-                                ) {
-                                    lastWebTouchAt.set(SystemClock.uptimeMillis())
-                                }
-                                false
-                            }
                             // 网页里的下载链接：http/https 交给系统下载器，blob:/data: 自己接住落盘
                             setDownloadListener { url, _, contentDisposition, mime, _ ->
                                 val u = url ?: return@setDownloadListener
@@ -2050,16 +2103,22 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     host = pageHost.ifBlank { "当前网页" }
                                 )
                                 // 只有网页内刚点过，才认为是你主动点的下载；否则先弹确认
-                                if (recentWebClick()) {
+                                if (recentWebClick(u)) {
                                     startConfirmedDownload(ask)
                                 } else if (pendingAutoDownload != null) {
-                                    dlHint = "已有自动下载等待确认，这次自动下载先忽略"
+                                    if (autoDownloadQueue.size >= 8) {
+                                        dlHint = "自动下载太多，后面的已忽略"
+                                    } else {
+                                        autoDownloadQueue = autoDownloadQueue + ask
+                                        dlHint = "还有 ${autoDownloadQueue.size} 个自动下载排队，处理完当前确认框再问"
+                                    }
                                 } else {
                                     pendingAutoDownload = ask
                                     dlHint = null
                                 }
                                 return@setDownloadListener
                             }
+                            addJavascriptInterface(gestureBridge, "LuogenGesture")
                             addJavascriptInterface(
                                 BlobBridge(
                                     ctx,
@@ -2190,7 +2249,10 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     resultMsg: Message?
                                 ): Boolean {
                                     // 没有用户点击的自动弹窗直接拒绝，避免网页自己开窗钓鱼
-                                    if (!isUserGesture) return false
+                                    if (!isUserGesture) {
+                                        dlHint = "已拦截网页自动弹窗"
+                                        return false
+                                    }
                                     val temp = WebView(ctx)
                                     temp.webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(
@@ -2403,6 +2465,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                     onDismissRequest = {
                         pendingAutoDownload = null
                         toast = "已取消自动下载"
+                        nextAutoDownload()
                     },
                     shape = RoundedCornerShape(20.dp),
                     title = {
@@ -2437,12 +2500,14 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                             val p = a
                             pendingAutoDownload = null
                             startConfirmedDownload(p)
+                            nextAutoDownload()
                         }) { Text("继续下载", color = BrandBlue) }
                     },
                     dismissButton = {
                         TextButton(onClick = {
                             pendingAutoDownload = null
                             toast = "已取消自动下载"
+                            nextAutoDownload()
                         }) { Text("取消", color = TextDim) }
                     }
                 )
@@ -2650,6 +2715,18 @@ private data class JsDialogState(
     val alert: android.webkit.JsResult? = null,
     val prompt: android.webkit.JsPromptResult? = null
 )
+
+/** 网页点击桥：只有带 token 的真实点击才被记录；页面无法伪造 token */
+private class WebGestureBridge(
+    private val token: String,
+    private val onClick: (trusted: Boolean, intent: Boolean, href: String?) -> Unit
+) {
+    @JavascriptInterface
+    fun click(trusted: String?, intent: String?, href: String?, t: String?) {
+        if (t == null || t != token) return
+        onClick(trusted == "1", intent == "1", href)
+    }
+}
 
 /** 网页自动触发的下载；确认前不开始下载 */
 private data class AutoDownloadAsk(
