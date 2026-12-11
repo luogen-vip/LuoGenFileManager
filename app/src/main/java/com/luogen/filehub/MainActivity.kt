@@ -2,6 +2,7 @@ package com.luogen.filehub.ui
 
 import android.Manifest
 import android.content.Context
+import android.app.SearchManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -247,7 +248,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** 从「用其他应用打开」的网址，或「分享」的纯文本里取出 http(s) 链接 */
+    /** 从「用其他应用打开」的网址、「分享」或文字选择里取出要打开的网址 */
     private fun webUrlOf(i: Intent?): String? {
         if (i == null) return null
         when (i.action) {
@@ -259,11 +260,35 @@ class MainActivity : ComponentActivity() {
                 if (i.type?.startsWith("text/") != true) return null
                 @Suppress("DEPRECATION")
                 val txt = i.getStringExtra(Intent.EXTRA_TEXT) ?: return null
-                val m = Regex("https?://[^\\s\u3000\"<>）)】]+").find(txt) ?: return null
-                return m.value
+                return searchUrlOf(txt)
+            }
+            // 系统长按文字选「网页搜索 / 用浏览器搜索」时走这个 action
+            Intent.ACTION_WEB_SEARCH, Intent.ACTION_SEARCH -> {
+                val q = i.getStringExtra(SearchManager.QUERY)
+                    ?: i.getStringExtra(Intent.EXTRA_TEXT)
+                return searchUrlOf(q)
+            }
+            // 部分系统/输入法的文字选择菜单走 PROCESS_TEXT
+            Intent.ACTION_PROCESS_TEXT -> {
+                @Suppress("DEPRECATION")
+                val txt = i.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
+                return searchUrlOf(txt)
             }
             else -> return null
         }
+    }
+
+    /** 把选中的文字变成可打开的网址：本来就是网址就直开，否则用百度搜索 */
+    private fun searchUrlOf(raw: String?): String? {
+        val text = raw?.trim().orEmpty()
+        if (text.isBlank()) return null
+        val found = Regex("https?://[^\\s\\u3000\"<>）)】]+").find(text)
+        if (found != null) return found.value
+        if (text.startsWith("http://", true) || text.startsWith("https://", true)) return text
+        if (Regex("^[A-Za-z0-9._-]+\\.[A-Za-z0-9._-]+(/.*)?$").matches(text)) {
+            return "https://$text"
+        }
+        return "https://www.baidu.com/s?wd=" + Uri.encode(text)
     }
 
     /** 直接用内置浏览器打开外部传来的网址：不沿用上次那个页面的地址 */
@@ -618,7 +643,7 @@ sealed class Screen {
     // 本地网页：用内置 WebView 真渲染（可切源码、可外部浏览器打开、可分享）
     data class WebView(val path: String) : Screen()
     /** 直接看一个网址（搜索、粘贴链接用），不落地文件 */
-    data class WebUrl(val url: String) : Screen()
+    data class WebUrl(val url: String, val id: Long = System.nanoTime()) : Screen()
     // 文档：docx/xlsx/pptx/odt/rtf/doc 还原排版后用 WebView 渲染，可富文本编辑另存
     data class DocView(val path: String) : Screen()
     data class PdfView(val path: String) : Screen()
