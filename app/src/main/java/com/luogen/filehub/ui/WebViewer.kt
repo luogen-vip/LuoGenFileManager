@@ -67,9 +67,13 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -476,6 +480,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     // 连续返回保护：网站反复拦截返回时，第三次强制退出
     var backGuardAt by remember { mutableLongStateOf(0L) }
     var backGuardUrl by remember { mutableStateOf<String?>(null) }
+    var backGuardIndex by remember { mutableIntStateOf(-1) }
     var backGuardCount by remember { mutableIntStateOf(0) }
     var httpWarnedUrl by remember { mutableStateOf<String?>(null) }
     var openTargets by remember { mutableStateOf<List<OpenTarget>?>(null) }
@@ -631,6 +636,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     // 顶部的地址/搜索框：不用退回文件列表也能接着搜、接着开新网址
     val entryKey = remember(startUrl, path) { startUrl ?: path }
     var addr by remember { mutableStateOf(AppState.webLastUrl[entryKey] ?: startUrl ?: "") }
+    val addrFocus = remember { FocusRequester() }
     // 页面实例被复用时（外部再次发来一个网址），startUrl 变了也要真的跳过去，
     // 不能只改参数不加载，否则会出现“提示正在打开网页但页面没变化”。
     var appliedStartUrl by remember { mutableStateOf(startUrl) }
@@ -661,6 +667,22 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     var addrEditing by remember { mutableStateOf(false) }
     var addrErr by remember { mutableStateOf<String?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    // 输入法一收起，地址栏的“编辑会话”就结束；这样第二次返回一定会去上一页，
+    // 不会卡在“第一次收键盘、第二次还只收键盘”的状态。
+    LaunchedEffect(imeVisible) {
+        // 输入法弹出/收起直接同步编辑态：收起后下一次返回不再只收键盘
+        addrEditing = imeVisible
+    }
+
+    /** 错误页点“修改地址”时，真正把光标放到地址栏并拉起输入法，而不是只改一个状态 */
+    fun focusAddressBar() {
+        addrEditing = true
+        addrErr = null
+        try { addrFocus.requestFocus() } catch (_: Throwable) {}
+        try { keyboard?.show() } catch (_: Throwable) {}
+    }
 
     // ---------- 网站安全（真实证书验证，不是照网页自称）----------
     var secInfo by remember { mutableStateOf<SecResult?>(null) }
@@ -978,29 +1000,89 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         toast = msg
     }
 
+    fun isLocalUrl(u: String?): Boolean =
+        u != null && (u.startsWith("file:") || u.startsWith("content:"))
+
+    /** 本地页面要打开文件访问；远程页面必须关掉，避免网页读本机文件 */
+    fun applyFileAccessFor(u: String?, w: WebView? = webRef) {
+        val local = isLocalUrl(u)
+        try {
+            w?.settings?.allowFileAccess = local
+            w?.settings?.allowContentAccess = local
+        } catch (_: Throwable) {}
+    }
+
+    fun loadUrlSafe(u: String, w: WebView? = webRef) {
+        applyFileAccessFor(u, w)
+        try { w?.loadUrl(u) } catch (_: Throwable) {}
+    }
+
+    /** 从 WebView 历史里找“上一条不是当前文档”的地址；只跳过同一文档的 #hash 记录 */
+    fun previousHistoryUrl(w: WebView): String? {
+        val list = w.copyBackForwardList()
+        val idx = list.currentIndex
+        if (idx <= 0) return null
+        val cur = w.url ?: ""
+        for (i in idx - 1 downTo 0) {
+            val u = list.getItemAtIndex(i)?.url ?: continue
+            if (u.isBlank() || u.startsWith("about:")) continue
+            if (u == cur) continue
+            // 同一文档的 hash 跳变不算“上一页”，防止强制返回又落回同一个陷阱
+            if (u.substringBefore('#') == cur.substringBefore('#')) continue
+            return u
+        }
+        return null
+    }
+
+    fun resetBackGuard() {
+        backGuardAt = 0L
+        backGuardUrl = null
+        backGuardIndex = -1
+        backGuardCount = 0
+    }
+
     fun doBack() {
         val w = webRef
-        if (w != null && w.canGoBack()) {
-            val now = SystemClock.uptimeMillis()
-            val before = w.url ?: ""
-            if (now - backGuardAt <= 2_500L && before == backGuardUrl) {
-                backGuardCount++
-            } else {
-                backGuardCount = 1
-                backGuardUrl = before
-            }
-            backGuardAt = now
-            if (backGuardCount >= 3) {
-                toast = "这个网页反复阻止返回，已强制退出"
-                try { w.stopLoading(); w.loadUrl("about:blank") } catch (_: Throwable) {}
-                nav.pop()
+        if (w == null) { nav.pop(); return }
+        val now = SystemClock.uptimeMillis()
+        val list = w.copyBackForwardList()
+        val curIndex = list.currentIndex
+        // 上一次返回后，如果历史游标没有往前退，说明页面又把历史顶回来了
+        val failed = backGuardAt > 0L && now - backGuardAt <= 8_000L &&
+            backGuardIndex >= 0 && curIndex >= backGuardIndex
+        backGuardCount = if (failed) backGuardCount + 1 else 1
+
+        if (!w.canGoBack()) {
+            resetBackGuard()
+            nav.pop()
+            return
+        }
+
+        if (backGuardCount >= 3) {
+            // 第三次不再跟它耗：优先直接跳到上一条真实页面；没有就退回 App 首页
+            val target = previousHistoryUrl(w)
+            if (target != null) {
+                try { w.stopLoading() } catch (_: Throwable) {}
+                loadUrlSafe(target, w)
+                resetBackGuard()
+                toast = "网页反复阻止返回，已强制回到上一页"
                 return
             }
-            if (backGuardCount == 2) toast = "网页在阻止返回，再按一次就强制退出"
-            try { w.goBack() } catch (_: Throwable) {}
-        } else {
+            try { w.stopLoading(); w.loadUrl("about:blank") } catch (_: Throwable) {}
+            resetBackGuard()
+            toast = "网页反复阻止返回，已强制退出"
             nav.pop()
+            return
         }
+        if (backGuardCount == 2) toast = "网页在阻止返回，再按一次就强制回到上一页"
+
+        val target = previousHistoryUrl(w)
+        // 返回目标可能是本地 HTML；必须在 goBack 之前把文件访问打开，否则会报“网页无法打开”
+        applyFileAccessFor(target ?: w.url, w)
+        backGuardAt = now
+        backGuardIndex = curIndex
+        backGuardUrl = target
+        try { w.goBack() } catch (_: Throwable) {}
     }
 
     fun finishWebAsk(
@@ -1114,12 +1196,11 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
         addrEditing = false
         addrErr = null
         addr = url
+        try { keyboard?.hide() } catch (_: Throwable) {}
         AppState.webLastUrl[entryKey] = url
         webRef?.let { w ->
             try {
-                val local = url.startsWith("file:") || url.startsWith("content:")
-                w.settings.allowFileAccess = local
-                w.settings.allowContentAccess = local
+                applyFileAccessFor(url, w)
                 w.loadUrl(url)
             } catch (t: Throwable) {
                 addrErr = "打不开：${t.message ?: "地址有问题"}"
@@ -1139,8 +1220,16 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     }
 
     // 页面里点返回：优先退回上一页，退到头才离开这个页面；
-    // 有些网站用 popstate/reload 把返回吃掉，短时间内连续返回三次就强制退出，不再被它困住
-    BackHandler(enabled = true) { doBack() }
+    // 地址栏正在编辑时，第一下返回只收键盘，不要把页面或 App 一起退掉。
+    // 有些网站用 popstate/reload 把返回吃掉，连续返回三次就强制回上一页或退出，不再被它困住。
+    BackHandler(enabled = true) {
+        if (addrEditing) {
+            try { keyboard?.hide() } catch (_: Throwable) {}
+            addrEditing = false
+            return@BackHandler
+        }
+        doBack()
+    }
 
     LaunchedEffect(toast) {
         val t = toast ?: return@LaunchedEffect
@@ -1219,12 +1308,8 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
             showHistory = false
             addrEditing = false
             addr = u
-            try {
-                val local = u.startsWith("file:") || u.startsWith("content:")
-                webRef?.settings?.allowFileAccess = local
-                webRef?.settings?.allowContentAccess = local
-                webRef?.loadUrl(u)
-            } catch (_: Throwable) {}
+            try { keyboard?.hide() } catch (_: Throwable) {}
+            webRef?.let { loadUrlSafe(u, it) }
         }
     )
 
@@ -1729,7 +1814,10 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     openFromBar()
                                     keyboard?.hide()
                                 }),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .focusRequester(addrFocus)
+                                    .onFocusChanged { if (it.isFocused) addrEditing = true }
                             )
                             Icon(
                                 Icons.Filled.History, "浏览历史",
@@ -1850,6 +1938,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
 
                                 override fun onPageStarted(v: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(v, url, favicon)
+                                    // 本地 HTML / 本地文件要能读；远程页面必须关掉文件访问。
+                                    // 这解决“本地文件 → 搜索 → 返回”时本地页被当成无法打开的问题。
+                                    applyFileAccessFor(url, v)
+                                    // 上一次返回真的到达目标页了：清掉连续返回计数。
+                                    // 正常网页下一次返回重新计数；被弹回的页面不会命中这个地址。
+                                    if (!url.isNullOrBlank() && url == backGuardUrl) resetBackGuard()
                                     // 换页了：上一页还没答复的权限请求必须立刻拒绝，不能带到新页面
                                     cancelPendingWebPerm()
                                     // 换页了，上一页的 alert/confirm/prompt 也必须结束，不能挂住页面
@@ -2009,6 +2103,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
 
                                 override fun onPageFinished(v: WebView?, url: String?) {
                                     super.onPageFinished(v, url)
+                                    applyFileAccessFor(url ?: v?.url, v)
                                     val pgTitle = v?.title
                                     if (!pgTitle.isNullOrBlank()) title = pgTitle
                                     // 文档开始注入没生效（老内核/缓存页）时，页面结束再补一次
@@ -2385,12 +2480,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     OutlinedButton(
                                         onClick = {
                                             webError = null
-                                            try {
-                                                webRef?.loadUrl(e.url)
-                                            } catch (_: Throwable) {
-                                                try { webRef?.visibility = View.INVISIBLE } catch (_: Throwable) {}
-                                                webError = e
-                                            }
+                                            loadUrlSafe(e.url)
                                         },
                                         enabled = e.url.isNotBlank(),
                                         shape = RoundedCornerShape(12.dp),
@@ -2400,12 +2490,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     Button(
                                         onClick = {
                                             webError = null
-                                            try {
-                                                webRef?.loadUrl(e.url)
-                                            } catch (_: Throwable) {
-                                                try { webRef?.visibility = View.INVISIBLE } catch (_: Throwable) {}
-                                                webError = e
-                                            }
+                                            loadUrlSafe(e.url)
                                         },
                                         enabled = e.url.isNotBlank(),
                                         colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
@@ -2429,9 +2514,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     OutlinedButton(
                                         onClick = {
                                             webError = null
-                                            try { webRef?.loadUrl(e.url) } catch (_: Throwable) {
-                                                webError = e
-                                            }
+                                            loadUrlSafe(e.url)
                                         },
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth().height(44.dp)
@@ -2450,11 +2533,11 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                         } catch (_: Throwable) { toast = "复制失败" }
                                     }) { Text("复制地址", fontSize = 12.sp, color = TextDim) }
                                     TextButton(onClick = {
-                                        // 不关闭错误面板：只把顶部地址栏切到编辑态。
+                                        // 不关闭错误面板：把光标真正放进地址栏并拉起输入法，
                                         // 用户改完按“前往”，新页面开始时才清掉错误面板。
-                                        addrEditing = true
+                                        focusAddressBar()
                                     }) { Text("修改地址", fontSize = 12.sp, color = TextDim) }
-                                    TextButton(onClick = { nav.pop() }) {
+                                    TextButton(onClick = { doBack() }) {
                                         Text("返回", fontSize = 12.sp, color = TextDim)
                                     }
                                 }
