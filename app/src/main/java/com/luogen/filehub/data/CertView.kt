@@ -51,6 +51,8 @@ object CertView {
             row("签名算法", c.sigAlgName)
             row("公钥算法", c.publicKey.algorithm + " " + keyBits(c))
             row("版本", "v" + c.version)
+            row("SHA-1", fingerprint(c, "SHA-1"))
+            row("SHA-256", fingerprint(c, "SHA-256"))
             try {
                 val san = c.subjectAlternativeNames
                 if (!san.isNullOrEmpty()) {
@@ -58,8 +60,14 @@ object CertView {
                 }
             } catch (_: Throwable) {
             }
-            val expired = try { c.notAfter.before(java.util.Date()) } catch (_: Throwable) { false }
-            row("状态", if (expired) "已过期" else "有效期内")
+            val now = java.util.Date()
+            val expired = try { c.notAfter.before(now) } catch (_: Throwable) { false }
+            val notYet = try { c.notBefore.after(now) } catch (_: Throwable) { false }
+            row("状态", when {
+                expired -> "已过期"
+                notYet -> "尚未生效"
+                else -> "有效期内"
+            })
             sb.append("</table>")
         }
         sb.append("<div class=\"note\" style=\"color:#6d7a8c;font-size:12px;margin-top:14px;line-height:1.6\">")
@@ -69,6 +77,10 @@ object CertView {
         out.writeText(sb.toString())
         return out.absolutePath
     }
+
+    private fun fingerprint(c: X509Certificate, alg: String): String = try {
+        java.security.MessageDigest.getInstance(alg).digest(c.encoded).joinToString(":") { "%02X".format(it) }
+    } catch (_: Throwable) { "" }
 
     private fun keyBits(c: X509Certificate): String = try {
         val k = c.publicKey

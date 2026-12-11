@@ -650,6 +650,8 @@ sealed class Screen {
     data class ArchiveView(val path: String) : Screen()
     /** 字体文件：用系统字体引擎直接渲染样张 */
     data class FontView(val path: String) : Screen()
+    /** JKS/PKCS12/BKS 等密钥库：可输入仓库密码/别名密码，只读查看证书与指纹 */
+    data class Keystore(val path: String) : Screen()
     data class Model3D(val path: String) : Screen()
     /** 字节码 / 可执行文件：dex、class、elf(.so/.o/.ko)、.a、vdex、oat */
     data class Bytecode(val path: String) : Screen()
@@ -703,6 +705,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.PdfView -> "pdf|" + enc(path)
     is Screen.ArchiveView -> "archive|" + enc(path)
     is Screen.FontView -> "font|" + enc(path)
+    is Screen.Keystore -> "keystore|" + enc(path)
     is Screen.Model3D -> "model3d|" + enc(path)
     is Screen.Bytecode -> "bytecode|" + enc(path)
     is Screen.Rom -> "rom|" + enc(path)
@@ -758,6 +761,7 @@ private fun routeToScreen(route: String): Screen? {
         "weburl" -> path(1)?.let { Screen.WebUrl(it) }
         "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
         "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
+        "keystore" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Keystore(it.absolutePath) }
         "model3d" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Model3D(it.absolutePath) }
         "bytecode" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Bytecode(it.absolutePath) }
         "rom" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Rom(it.absolutePath) }
@@ -953,6 +957,12 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 }
             }
         }.start()
+        return
+    }
+    // 密钥库 .keystore/.jks/.p12/.bks…：先走可输入密码的只读查看器；
+    // 只有它不认识的证书文件才交给 CertView。
+    if (com.luogen.filehub.data.KeystoreView.supports(item.name)) {
+        nav.push(Screen.Keystore(item.path))
         return
     }
     // 证书 .cer/.crt/.pem/.pfx：解出主体、颁发者、有效期、公钥
