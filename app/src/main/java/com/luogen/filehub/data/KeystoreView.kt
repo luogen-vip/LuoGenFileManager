@@ -96,14 +96,20 @@ object KeystoreView {
     }
 
     private fun instance(type: String): KeyStore {
+        // Android 系统自带的旧 BouncyCastle 可能读不了新版 keytool 生成的
+        // PBES2/AES PKCS12（会报 Wrong algorithm: AES or Rijndael required）。
+        // 对 PKCS12/BKS/UBER/BCFKS 优先用 App 自带的 BC 1.78，避免系统旧 Provider 抢答。
+        val p = BC
+        if (p != null && (type == "PKCS12" || type == "BKS" || type == "UBER" || type == "BCFKS")) {
+            try { return KeyStore.getInstance(type, p) } catch (_: Throwable) {}
+        }
         return try {
             KeyStore.getInstance(type)
         } catch (first: Throwable) {
             if (type == "JKS") {
                 try { return KeyStore.getInstance(type, jksProvider) } catch (_: Throwable) {}
             }
-            val p = BC ?: throw first
-            KeyStore.getInstance(type, p)
+            if (p != null) KeyStore.getInstance(type, p) else throw first
         }
     }
 
