@@ -16,7 +16,10 @@ data class IsoEntry(
 class Iso9660(private val file: File) {
 
     private val raf = RandomAccessFile(file, "r")
-    private val sectorSize = 2048
+    // 普通数据盘 2048；PS1/PS2 等 2352 裸扇区镜像也能直接读
+    private val sectorSize: Int = detectSectorSize(file) ?: 2048
+    // 2352/2336 裸扇区前面有同步头；真正的 2048 用户数据要跳过 16/8 字节
+    private val dataOff: Int = when (sectorSize) { 2352 -> 16; 2336 -> 8; else -> 0 }
     private var joliet = false
     private var rootLba = 0L
     private var rootLen = 0L
@@ -30,6 +33,22 @@ class Iso9660(private val file: File) {
     }
 
     companion object {
+        /** 2352/2336 裸扇区光盘：PVD 仍在第 16 个扇区，只是每扇区长度不同 */
+        fun detectSectorSize(file: File): Int? {
+            try {
+                RandomAccessFile(file, "r").use { f ->
+                    val len = f.length()
+                    val head = ByteArray(5)
+                    for (ss in intArrayOf(2352, 2336, 2048)) {
+                        if (len < 17L * ss) continue
+                        f.seek(16L * ss + (if (ss == 2352) 16 else if (ss == 2336) 8 else 0) + 1)
+                        if (f.read(head) == 5 && String(head, 0, 5, Charsets.US_ASCII) == "CD001") return ss
+                    }
+                }
+            } catch (_: Throwable) {}
+            return null
+        }
+
         /** 在文件里找 ISO9660 的卷描述符（第 16 扇区的 "CD001"），找不到返回 null */
         fun detectBase(file: File): Long? {
             try {
@@ -37,11 +56,17 @@ class Iso9660(private val file: File) {
                     val len = f.length()
                     if (len < 17L * 2048) return null
                     // 先看标准位置
-                    val head = ByteArray(6)
-                    f.seek(16L * 2048 + 1)
-                    if (f.read(head) == 5 && String(head, 0, 5, Charsets.US_ASCII) == "CD001") return 0L
-                    // 再扫前 8MB 里每个 2048 扇区边界（.img 带 MBR/引导头的情况）
-                    val limit = minOf(len - 17L * 2048, 8L * 1024 * 1024)
+                    // 必须只读 5 字节：以前申请 6 字节再判断 read()==5，
+                    // 正常文件永远读满 6 字节，导致所有标准 ISO 都被判成“不是有效镜像”。
+                    val head = ByteArray(5)
+                    // 先认普通 2048，再认 2352/2336 裸扇区光盘
+                    for (ss in intArrayOf(2048, 2352, 2336)) {
+                        if (len < 17L * ss) continue
+                        f.seek(16L * ss + (if (ss == 2352) 16 else if (ss == 2336) 8 else 0) + 1)
+                        if (f.read(head) == 5 && String(head, 0, 5, Charsets.US_ASCII) == "CD001") return 0L
+                    }
+                    // 再扫前 32MB 里每个 2048 扇区边界（.img 带 MBR/引导头、混合镜像的情况）
+                    val limit = minOf(len - 17L * 2048, 32L * 1024 * 1024)
                     var off = 2048L
                     while (off <= limit) {
                         f.seek(off + 16L * 2048 + 1)
@@ -65,7 +90,7 @@ class Iso9660(private val file: File) {
         var jolietSet = false
         for (s in 16..48) {
             val buf = ByteArray(sectorSize)
-            raf.seek(base + s.toLong() * sectorSize)
+            raf.seek(base + s.toLong() * sectorSize + dataOff)
             val n = raf.read(buf)
             if (n < 2048) break
             val type = u8(buf[0])
@@ -96,7 +121,7 @@ class Iso9660(private val file: File) {
         // 目录长度来自镜像内部，不能直接拿去分配内存；16MB 足够放下真实目录
         if (len <= 0 || len > 16L * 1024 * 1024) return ByteArray(0)
         val out = ByteArray(len.toInt())
-        raf.seek(base + lba * sectorSize)
+        raf.seek(base + lba * sectorSize + dataOff)
         var read = 0
         while (read < out.size) {
             val n = raf.read(out, read, out.size - read)
@@ -171,7 +196,7 @@ class Iso9660(private val file: File) {
     }
 
     fun extractTo(entry: IsoEntry, target: File) {
-        raf.seek(base + entry.lba * sectorSize)
+        raf.seek(base + entry.lba * sectorSize + dataOff)
         FileOutputStream(target).use { fos ->
             var left = entry.dataLen
             val buf = ByteArray(64 * 1024)

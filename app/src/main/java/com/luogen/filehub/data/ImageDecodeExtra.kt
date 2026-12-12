@@ -31,6 +31,10 @@ object ImageDecodeExtra {
             return null
         }
         return try {
+            // GEM Raster 也用 .img；先把真正的 GEM 头认出来，再走普通位图分支
+            if (f.name.substringAfterLast('.', "").lowercase() == "img") {
+                ImageDiskKind.gemHeader(f)?.let { return decodeGem(f, it) }
+            }
             when {
                 head.size >= 4 && head[0] == 'q'.code.toByte() && head[1] == 'o'.code.toByte() &&
                     head[2] == 'i'.code.toByte() && head[3] == 'f'.code.toByte() -> decodeQoi(f)
@@ -527,6 +531,123 @@ object ImageDecodeExtra {
         }
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
     }
+
+    // ---------------- GEM Raster (Atari ST / GEM Paint .img) ----------------
+    /**
+     * GEM Raster 的 1/4/8 平面 RLE。很多 .img 其实不是照片，而是 Atari/GEM 位图；
+     * 系统 BitmapFactory 完全不认，必须自己按 GEM 的 bit-run 规则解。
+     */
+    private fun decodeGem(f: File, h: ImageDiskKind.GemHead): Bitmap? {
+        val data = readImage(f) ?: return null
+        if (!okSize(h.width, h.height)) return null
+        val rowBytes = (h.width + 7) / 8
+        val px = IntArray(h.width * h.height)
+        var p = h.headerBytes
+        val planeRows = ArrayList<ByteArray>()
+        var y = 0
+        while (y < h.height && p < data.size) {
+            val planes = ArrayList<ByteArray>(h.planes)
+            var repeat = 0
+            for (pl in 0 until h.planes) {
+                if (p >= data.size) break
+                var start = p
+                var rep = 0
+                if (start + 3 < data.size &&
+                    (data[start].toInt() and 0xFF) == 0 && (data[start + 1].toInt() and 0xFF) == 0 &&
+                    (data[start + 2].toInt() and 0xFF) == 0xFF
+                ) {
+                    rep = data[start + 3].toInt() and 0xFF
+                    start += 4
+                }
+                val row = ByteArray(rowBytes)
+                var bit = 0
+                var q = start
+                while (bit < rowBytes * 8 && q < data.size) {
+                    val b = data[q++].toInt() and 0xFF
+                    when {
+                        b == 0x80 -> { // literal run
+                            if (q >= data.size) break
+                            val n = data[q++].toInt() and 0xFF
+                            var k = 0
+                            while (k < n && bit < rowBytes * 8 && q < data.size) {
+                                putGemByte(row, bit, data[q++].toInt() and 0xFF)
+                                bit += 8
+                                k++
+                            }
+                        }
+                        b == 0x00 -> { // pattern
+                            if (q >= data.size) break
+                            val n = data[q++].toInt() and 0xFF
+                            if (n <= 0) break
+                            var k = 0
+                            while (bit < rowBytes * 8) {
+                                if (q + (k % n) >= data.size) break
+                                putGemByte(row, bit, data[q + (k % n)].toInt() and 0xFF)
+                                bit += 8
+                                k++
+                                if (k >= n * h.patternLen) break
+                            }
+                            q += n
+                            // 如果 pattern 没填满一行，继续读后续编码
+                        }
+                        else -> { // black/white bit run
+                            val n = b and 0x7F
+                            val black = (b and 0x80) != 0
+                            var k = 0
+                            while (k < n && bit < rowBytes * 8) {
+                                if (black) row[bit / 8] = (row[bit / 8].toInt() or (0x80 ushr (bit % 8))).toByte()
+                                bit++
+                                k++
+                            }
+                        }
+                    }
+                }
+                p = q
+                if (rep > 0) repeat = maxOf(repeat, rep)
+                planes.add(row)
+            }
+            if (planes.size < h.planes) break
+            val times = repeat + 1
+            repeat(times.coerceAtMost(h.height - y)) {
+                for (x in 0 until h.width) {
+                    val idx = when (h.planes) {
+                        1 -> {
+                            val bit = (planes[0][x / 8].toInt() ushr (7 - (x % 8))) and 1
+                            if (bit == 0) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+                        }
+                        4 -> {
+                            var v = 0
+                            for (pl in 0 until 4) v = (v shl 1) or ((planes[pl][x / 8].toInt() ushr (7 - (x % 8))) and 1)
+                            GEM16[v and 15]
+                        }
+                        else -> {
+                            var g = 0
+                            for (pl in 0 until minOf(8, planes.size)) {
+                                g = (g shl 1) or ((planes[pl][x / 8].toInt() ushr (7 - (x % 8))) and 1)
+                            }
+                            (0xFF shl 24) or (g shl 16) or (g shl 8) or g
+                        }
+                    }
+                    px[(y + it) * h.width + x] = idx
+                }
+            }
+            y += times
+        }
+        if (y <= 0) return null
+        return Bitmap.createBitmap(px, h.width, h.height, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun putGemByte(row: ByteArray, bit: Int, b: Int) {
+        if (bit / 8 >= row.size) return
+        row[bit / 8] = b.toByte()
+    }
+
+    private val GEM16 = intArrayOf(
+        0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFF0000AA.toInt(), 0xFF00AA00.toInt(),
+        0xFFAA0000.toInt(), 0xFF00AAAA.toInt(), 0xFFAA00AA.toInt(), 0xFFAA5500.toInt(),
+        0xFFAAAAAA.toInt(), 0xFFFF5555.toInt(), 0xFF55FF55.toInt(), 0xFFFFFF55.toInt(),
+        0xFF5555FF.toInt(), 0xFFFF55FF.toInt(), 0xFF55FFFF.toInt(), 0xFFFFFFFF.toInt()
+    )
 
     // ---------------- DDS (DXT1 / DXT3 / DXT5) ----------------
     private fun decodeDds(f: File): Bitmap? {
