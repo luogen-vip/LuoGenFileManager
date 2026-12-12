@@ -5,4 +5,7 @@
     <external-files-path name="ext_files" path="." />
     <external-cache-path name="ext_cache" path="." />
     <external-path name="sdcard" path="." />
+    <!-- U 盘/OTG 卷不在主存储下，external-path 覆盖不到；root-path 才能把 /storage/XXXX-XXXX 交给安装器 -->
+    <root-path name="storage" path="storage" />
+    <root-path name="media_rw" path="mnt/media_rw" />
 </paths>
