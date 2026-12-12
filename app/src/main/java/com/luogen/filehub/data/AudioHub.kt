@@ -17,6 +17,7 @@ import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.util.LruCache
 import android.widget.RemoteViews
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +45,24 @@ object AudioHub {
     private var player: ExoPlayer? = null
     private var session: MediaSession? = null
     private var appCtx: Context? = null
+
+    /** 封面内存缓存：返回播放页/迷你条时先拿这张，绝不先闪默认图再等解码。
+     *  key 里带 coverTick，换封面会自然失效；按 Bitmap 字节数计，最多约 12MB。 */
+    private val coverCache = object : LruCache<String, Bitmap>(12 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    private fun coverKey(path: String, max: Int): String =
+        coverIdentity(path) + "|" + max + "|" + coverTick
+
+    /** 只读内存缓存，必须在主线程/组合期间同步调用；不读磁盘、不阻塞返回。 */
+    fun peekCover(path: String, max: Int = 512): Bitmap? = try { coverCache.get(coverKey(path, max)) } catch (_: Throwable) { null }
+
+    private fun cacheCover(key: String, bmp: Bitmap?) {
+        if (bmp == null) return
+        try { coverCache.put(key, bmp) } catch (_: Throwable) {}
+    }
 
     // 播放队列：会用 mutableState 暴露给界面，加入/删除歌曲后列表立刻刷新
     var playlist by mutableStateOf<List<String>>(emptyList())
@@ -206,6 +225,8 @@ object AudioHub {
 
     /** 先取用户自定义封面，再退回歌曲内嵌封面；罗根容器要解开才能读内嵌封面 */
     fun coverBitmap(ctx: Context, path: String, max: Int = 512): Bitmap? {
+        val key = coverKey(path, max)
+        coverCache.get(key)?.let { return it }
         fun readCustom(p: String): Bitmap? {
             val custom = Prefs.coverFor(p) ?: return null
             if (!File(custom).exists()) return null
@@ -219,27 +240,29 @@ object AudioHub {
                 BitmapFactory.decodeFile(custom, BitmapFactory.Options().apply { inSampleSize = sample })
             } catch (o: OutOfMemoryError) { null } catch (_: Throwable) { null }
         }
-        readCustom(path)?.let { return it }
+        readCustom(path)?.let { cacheCover(key, it); return it }
         // 容器解包副本的路径会变（缓存重建）：按稳定身份、容器本体各再找一次
         try {
             val identity = coverIdentity(path)
-            if (identity != path) readCustom(identity)?.let { return it }
+            if (identity != path) readCustom(identity)?.let { cacheCover(key, it); return it }
             val container = Lgx.containerOf(path)
-            if (container != path && container != identity) readCustom(container)?.let { return it }
+            if (container != path && container != identity) readCustom(container)?.let { cacheCover(key, it); return it }
         } catch (_: Throwable) {}
         val lf = File(path)
         var real = path
         val isLgx = try { Lgx.isLgx(lf) } catch (_: Throwable) { false }
         if (isLgx) {
             Lgx.extract(ctx, lf)?.let { real = it.absolutePath }
-            readCustom(real)?.let { return it }
+            readCustom(real)?.let { cacheCover(key, it); return it }
         }
         return try {
             val mmr = MediaMetadataRetriever()
             mmr.setDataSource(real)
             val art = mmr.embeddedPicture
             mmr.release()
-            if (art != null && art.isNotEmpty()) BitmapFactory.decodeByteArray(art, 0, art.size) else null
+            val bmp = if (art != null && art.isNotEmpty()) BitmapFactory.decodeByteArray(art, 0, art.size) else null
+            cacheCover(key, bmp)
+            bmp
         } catch (_: Throwable) { null }
     }
 
@@ -262,11 +285,12 @@ object AudioHub {
                 // 切歌 / seek 的一瞬间 ExoPlayer 会短暂 isPlaying=false，
                 // 但只要 playWhenReady 还是 true、也没播完，就不是“暂停”，
                 // 这里继续按播放中算，卡片不会闪一下“已暂停”。
+                // 用户刚点播放时播放器可能还在 IDLE/BUFFERING，别让按钮先闪回“播放中”状态；
+                // 只要 playWhenReady 还是 true 且没播完，就按播放中算。暂停时 playWhenReady=false，立刻变灰。
                 playing = if (isPlaying) {
                     true
                 } else {
-                    p.playWhenReady && p.playbackState != Player.STATE_ENDED &&
-                        p.playbackState != Player.STATE_IDLE
+                    p.playWhenReady && p.playbackState != Player.STATE_ENDED
                 }
                 saveState()
                 pushState()
@@ -276,23 +300,55 @@ object AudioHub {
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY) {
                     duration = p.duration.coerceAtLeast(0)
+                    // 几字节/几十 KB 的假音频能被容器识别成 READY，但时长是 0:00，会一直干等。
+                    // 这种只在文件极小且时长 0 时跳过，正常短音频大于 64KB 不受影响。
+                    val cur = currentPath()
+                    if (duration <= 0L && cur != null && File(cur).length() < 65536L) {
+                        val canNext = try { p.mediaItemCount > 1 && p.hasNextMediaItem() } catch (_: Throwable) { false }
+                        if (canNext) {
+                            skipToast(cur, "《${titleOf(cur)}》时长 0:00，可能不是有效音频，已跳过")
+                            try {
+                                p.seekToNextMediaItem()
+                                playing = true
+                                revive(p)
+                                p.play()
+                            } catch (_: Throwable) {}
+                        } else {
+                            playing = false
+                            pausedAt = cur
+                            position = 0
+                            duration = 0
+                            toastMain("《${titleOf(cur)}》时长 0:00，文件可能已损坏，播放不了")
+                        }
+                    }
                 }
                 pushState()
                 refreshNotification()
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                // 播到加密壳/坏文件：别停在 0:00，自动跳到下一首能播的，体验不被打断
-                val cur = currentPath()
-                if (cur != null && locked(cur)) {
-                    skipToast(cur, "《${titleOf(cur)}》是加密音频，已跳过")
+                // 加密壳、坏文件、只有几字节的假音频：都别停在 0:00，能跳就跳到下一首
+                val cur = currentPath() ?: return
+                val isLocked = locked(cur)
+                val canNext = try { p.mediaItemCount > 1 && p.hasNextMediaItem() } catch (_: Throwable) { false }
+                if (canNext) {
+                    skipToast(cur, if (isLocked) "《${titleOf(cur)}》是加密音频，已跳过"
+                    else "《${titleOf(cur)}》播放失败，已跳过")
                     try {
-                        if (p.mediaItemCount > 1 && p.hasNextMediaItem()) {
-                            p.seekToNextMediaItem()
-                            revive(p)
-                            p.play()
-                        }
+                        p.seekToNextMediaItem()
+                        playing = true
+                        revive(p)
+                        p.play()
                     } catch (_: Throwable) {}
+                } else {
+                    playing = false
+                    pausedAt = cur
+                    position = 0
+                    duration = 0
+                    pushState()
+                    refreshNotification()
+                    toastMain(if (isLocked) "《${titleOf(cur)}》是加密音频，播不了"
+                    else "《${titleOf(cur)}》播放失败：文件可能损坏或不是真正的音频")
                 }
             }
 
@@ -372,7 +428,9 @@ object AudioHub {
         val real = if (Lgx.isLgx(f)) Lgx.extract(app, f) else f
         when {
             real == null -> null
-            // 明确放不了的（WMA/SPX/ALAC、压缩 CAF/AIFC）不进队列，免得播放器报错把整队列卡住
+            // 几字节/几十 KB 的假音频先按容器/轨道/解码器验一遍；正常大文件不在这里读头，
+            // 避免为了点一首歌反而多等一次 MediaExtractor。真坏的大文件由播放错误自动跳过。
+            real.length() < 65536L && com.luogen.filehub.data.AudioBridge.reason(real) != null -> null
             com.luogen.filehub.data.AudioBridge.hardBlocked(real) -> null
             else -> com.luogen.filehub.data.AudioBridge.prepare(app, real).absolutePath
         }
@@ -400,32 +458,47 @@ object AudioHub {
         pushState()
 
         scope.launch {
-            val first = resolveOne(clicked, app)
+            var first: String? = resolveOne(clicked, app)
+            var effective = display
             if (gen != playGen) return@launch
-            if (first == null || !File(first).isFile) {
-                withContext(kotlinx.coroutines.Dispatchers.Main) {
-                    if (gen != playGen) return@withContext
-                    // 新歌解析失败就停掉旧歌：界面已经切到这首，旧歌继续响会让人以为播错文件
-                    val old = player
-                    try { old?.stop(); old?.clearMediaItems() } catch (_: Throwable) {}
-                    playing = false
-                    position = 0; duration = 0
-                    pushState(); refreshNotification()
-                    toastMain("《${Lgx.displayName(File(clicked))}》放不了：格式不支持或文件已损坏（可分享出去转码）")
+            if (first?.let { File(it).isFile } != true) {
+                // 点的这首放不了（0 字节 / 几字节假音频 / 没有音频轨）：自动找队列里下一首能播的
+                val rest0 = display.drop(1)
+                var altIdx = -1
+                var altPath: String? = null
+                for (k in rest0.indices) {
+                    val r = resolveOne(rest0[k], app)
+                    if (r != null && File(r).isFile) { altIdx = k; altPath = r; break }
                 }
-                return@launch
+                if (altPath != null) {
+                    effective = listOf(rest0[altIdx]) + rest0.filterIndexed { k, _ -> k != altIdx }
+                    first = altPath
+                    toastMain("《${Lgx.displayName(File(clicked))}》放不了，已跳到下一首")
+                } else {
+                    withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        if (gen != playGen) return@withContext
+                        val old = player
+                        try { old?.stop(); old?.clearMediaItems() } catch (_: Throwable) {}
+                        playing = false
+                        position = 0; duration = 0
+                        pushState(); refreshNotification()
+                        toastMain("《${Lgx.displayName(File(clicked))}》放不了：格式不支持或文件已损坏（可分享出去转码）")
+                    }
+                    return@launch
+                }
             }
+            val firstPath = first ?: return@launch
             withContext(kotlinx.coroutines.Dispatchers.Main) {
                 if (gen != playGen) return@withContext
-                startPlayFirst(display, first, ctx)
+                startPlayFirst(effective, firstPath, ctx)
             }
-            if (display.size <= 1) return@launch
+            if (effective.size <= 1) return@launch
 
-            val rest = display.drop(1)
+            val rest = effective.drop(1)
             val resolvedRest = rest.map { resolveOne(it, app) }
             val keepRest = resolvedRest.indices.filter { resolvedRest[it]?.let { r -> File(r).isFile } == true }
-            val newDisplay = listOf(clicked) + keepRest.map { rest[it] }
-            val newPlay = listOf(first) + keepRest.map { resolvedRest[it]!! }
+            val newDisplay = listOf(effective.first()) + keepRest.map { rest[it] }
+            val newPlay = listOf(firstPath) + keepRest.map { resolvedRest[it]!! }
             val broken = rest.size - keepRest.size
             withContext(kotlinx.coroutines.Dispatchers.Main) {
                 if (gen != playGen) return@withContext
@@ -457,6 +530,7 @@ object AudioHub {
         p.prepare()
         p.seekTo(0, 0)
         p.playWhenReady = true
+        playing = true
         pausedAt = null
         saveState()
         pushState()
@@ -481,6 +555,7 @@ object AudioHub {
             p.play()
         } catch (_: Throwable) {}
         position = 0
+        playing = true
         pausedAt = null
         saveState()
         pushState()
@@ -515,8 +590,9 @@ object AudioHub {
             return
         }
         val p = ensure(appCtx ?: return)
-        if (p.isPlaying) {
+        if (playing) {
             pausedAt = currentPath()
+            playing = false
             p.pause()
         } else {
             // 队列被系统清掉/播放器进过 ENDED 时，按当前列表原地重建再播，不能点了没反应
@@ -533,6 +609,7 @@ object AudioHub {
                 p.prepare()
             }
             pausedAt = null
+            playing = true
             p.play()
             startForegroundService()
         }
@@ -551,6 +628,7 @@ object AudioHub {
             revive(p)
             if (p.playbackState == Player.STATE_IDLE) p.prepare()
             p.playWhenReady = true
+            playing = true
             p.play()
             pausedAt = null
         } catch (_: Throwable) {}
@@ -562,6 +640,7 @@ object AudioHub {
 
     fun pauseForVideo() {
         pausedAt = currentPath()
+        playing = false
         player?.pause()
         saveState()
         pushState()
@@ -601,6 +680,7 @@ object AudioHub {
             p.seekTo(target, 0)
         }
         pausedAt = null
+        playing = true
         revive(p)
         p.play()
         saveState()
@@ -639,6 +719,7 @@ object AudioHub {
             p.seekTo(target, 0)
         }
         pausedAt = null
+        playing = true
         revive(p)
         p.play()
         saveState()

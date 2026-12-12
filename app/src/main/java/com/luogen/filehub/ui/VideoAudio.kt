@@ -484,7 +484,11 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
     val scope = rememberCoroutineScope()
     if (paths.isEmpty()) return
 
-    var cover by remember { mutableStateOf<ImageBitmap?>(null) }
+    val initialCover = remember(paths, start) {
+        paths.getOrNull(start.coerceIn(0, paths.size - 1))
+            ?.let { AudioHub.peekCover(it, 400)?.asImageBitmap() }
+    }
+    var cover by remember { mutableStateOf<ImageBitmap?>(initialCover) }
     var swirl by remember { mutableStateOf(Prefs.swirl(paths[start.coerceIn(0, paths.size - 1)])) }
     var toast by remember { mutableStateOf<String?>(null) }
     var seekDrag by remember { mutableStateOf<Float?>(null) }
@@ -565,17 +569,17 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
     }
 
     LaunchedEffect(currentPath, hub.coverTick) {
-        // 切歌/换封面瞬间先清掉上一首的封面，别让旧封面残留几秒
-        cover = null
         swirl = Prefs.swirl(currentPath)
-        cover = withContext(Dispatchers.IO) {
-            val custom = Prefs.coverFor(currentPath)
-            if (custom != null && File(custom).exists()) {
-                Thumbs.load(ctx, custom, false, 400)
-            } else {
-                loadEmbeddedCover(currentPath)
-            }
+        // 同一首歌重新进入/从播放页返回时，内存缓存直接出图；只有真的没缓存才解一次
+        val cached = AudioHub.peekCover(currentPath, 400)?.asImageBitmap()
+        if (cached != null) {
+            cover = cached
+            return@LaunchedEffect
         }
+        val loaded = withContext(Dispatchers.IO) {
+            try { AudioHub.coverBitmap(ctx, currentPath, 400)?.asImageBitmap() } catch (_: Throwable) { null }
+        }
+        if (loaded != null) cover = loaded
     }
 
     // 自己累计角度：暂停停在原处，继续播放接着转，拖动进度条不会回零
