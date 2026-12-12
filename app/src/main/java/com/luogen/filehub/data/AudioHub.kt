@@ -659,12 +659,15 @@ object AudioHub {
         if (count == 1) {
             // 只有一首时“下一曲”就从头再播这首，随机模式也一样
             p.seekTo(0, 0)
+            index = 0
         } else if (shuffleOn) {
             p.seekToNextMediaItem()
+            index = p.currentMediaItemIndex.coerceIn(0, count - 1)
             if (p.currentMediaItemIndex == cur) {
                 var target = (0 until count).random()
                 if (target == cur) target = (target + 1) % count
                 p.seekTo(target, 0)
+                index = target
             }
         } else {
             var target = if (cur + 1 < count) cur + 1 else 0
@@ -678,6 +681,8 @@ object AudioHub {
             }
             if (skippedName != null) toastMain("《$skippedName》是加密音频，已跳过")
             p.seekTo(target, 0)
+            // 先同步换 index：标题/封面不必等播放器 onMediaItemTransition 回调才刷新
+            index = target.coerceIn(0, count - 1)
         }
         pausedAt = null
         playing = true
@@ -699,12 +704,15 @@ object AudioHub {
         val cur = p.currentMediaItemIndex.coerceIn(0, count - 1)
         if (count == 1) {
             p.seekTo(0, 0)
+            index = 0
         } else if (shuffleOn) {
             p.seekToPreviousMediaItem()
+            index = p.currentMediaItemIndex.coerceIn(0, count - 1)
             if (p.currentMediaItemIndex == cur) {
                 var target = (0 until count).random()
                 if (target == cur) target = (target + 1) % count
                 p.seekTo(target, 0)
+                index = target
             }
         } else {
             var target = if (cur - 1 >= 0) cur - 1 else count - 1
@@ -717,6 +725,7 @@ object AudioHub {
             }
             if (skippedName != null) toastMain("《$skippedName》是加密音频，已跳过")
             p.seekTo(target, 0)
+            index = target.coerceIn(0, count - 1)
         }
         pausedAt = null
         playing = true
