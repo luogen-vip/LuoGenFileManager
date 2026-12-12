@@ -1740,11 +1740,8 @@ private fun infoRows(item: FileItem): List<Pair<String, String>> {
     val skipMagic = folder || item.ext in setOf("apk", "xapk", "apks", "aab")
     if (!skipMagic && f.exists() && f.isFile) {
         val magic = TypeDetect.detectByMagic(f)
-        rows.add("文件头识别" to when (magic) {
-            "lgx" -> "LGX1（罗根容器）"
-            null -> "无法识别"
-            else -> magic.uppercase()
-        })
+        rows.add("文件头识别" to TypeDetect.magicLabel(item.name, magic))
+        TypeDetect.containerNote(item.name, magic)?.let { rows.add("说明" to it) }
         TypeDetect.mismatchHint(f)?.let { rows.add("提示" to it) }
     }
     if (item.extra.isNotEmpty()) rows.add("备注" to item.extra)
