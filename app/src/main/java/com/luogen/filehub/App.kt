@@ -22,6 +22,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Prefs.init(this)
+        try { com.luogen.filehub.data.AutoClean.onAppStart(this) } catch (_: Throwable) {}
         try { com.luogen.filehub.data.RemoteStore.init(this) } catch (_: Throwable) {}
         // 上次进程被杀留下的解密预览明文，启动时一律清掉
         try { File(cacheDir, "vault_preview").deleteRecursively() } catch (_: Throwable) {}

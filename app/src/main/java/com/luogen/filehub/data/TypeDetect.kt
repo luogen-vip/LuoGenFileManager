@@ -273,6 +273,15 @@ object TypeDetect {
                 ImageDiskKind.Kind.UNKNOWN -> Cat.IMAGE
             }
         }
+        // .bin 不一定是镜像：isolinux.bin、固件、裸二进制都很常见。
+        // 只有读到 MBR/GPT/FAT/ext/ISO 等真实磁盘结构才继续按镜像/压缩包走；
+        // 否则归到普通文件，交给二进制/文本查看器，不再弹“已识别为磁盘镜像”误导用户。
+        if (byName == Cat.ARCHIVE && extName == "bin") {
+            val looksDisk = try {
+                DiscProbe.probe(f).isDisc || ImageDiskKind.hasDiskStructure(f)
+            } catch (_: Throwable) { false }
+            if (!looksDisk) return Cat.FILE
+        }
         // .vhd 既是虚拟硬盘也是 VHDL 源码：文本（library/entity/-- 注释）就按代码看
         if (byName == Cat.ARCHIVE && f.name.substringAfterLast('.', "").lowercase() == "vhd") {
             try { if (looksText(f)) return Cat.DOC } catch (_: Throwable) {}

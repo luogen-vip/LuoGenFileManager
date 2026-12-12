@@ -85,7 +85,8 @@ object ImageDiskKind {
         return GemHead(headerBytes, planes, w, h, pattern)
     }
 
-    private fun hasDiskStructure(f: File): Boolean {
+    /** 只看结构，不依赖后缀；.bin/.iso/.dd 也能用 */
+    fun hasDiskStructure(f: File): Boolean {
         val len = f.length()
         if (len < 512) return false
         // ISO 结构（含 .img 包着的标准光盘）
