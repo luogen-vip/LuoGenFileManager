@@ -248,8 +248,9 @@ class UninstallService : AccessibilityService() {
         walk(root) { n ->
             val raw = labelOf(n) ?: return@walk
             val l = raw.trim().lowercase()
-            val isCache = (l.contains("缓存") && (l.contains("清除") || l.contains("清空") || l.contains("清理") || l.contains("clear")))
-            val isData = l.contains("数据") || l.contains("storage")
+            val isCache = ((l.contains("缓存") && (l.contains("清除") || l.contains("清空") || l.contains("清理") || l.contains("clear"))) ||
+                (l.contains("cache") && (l.contains("clear") || l.contains("clean") || l.contains("清"))))
+            val isData = l.contains("数据") || l.contains("data") || l.contains("storage")
             if (isCache && !isData) cache = n
             if (CacheClear.phase == 0 && storage == null &&
                 (l == "存储" || l == "存储和缓存" || l == "存储空间" || l == "storage" || l == "storage & cache")) {
