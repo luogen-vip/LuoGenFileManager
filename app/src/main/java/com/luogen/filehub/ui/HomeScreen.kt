@@ -61,6 +61,7 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
     var refreshing by remember { mutableStateOf(AppState.counts == null) }
     var volumes by remember { mutableStateOf<List<VolumeInfo>>(AppState.volumes ?: emptyList()) }
     var volTick by remember { mutableStateOf(0) }
+    var usbPresent by remember { mutableStateOf(com.luogen.filehub.data.UsbMassStorage.hasDevice(ctx)) }
 
     // 插拔 U 盘 / SD 卡时即时刷新
     DisposableEffect(Unit) {
@@ -80,9 +81,25 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
         onDispose { try { ctx.unregisterReceiver(receiver) } catch (_: Throwable) {} }
     }
 
+    // USB 插拔只看 UsbManager；不依赖系统是否挂载，方便先安全移除再进工具页
+    DisposableEffect(Unit) {
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: android.content.Context?, i: android.content.Intent?) {
+                usbPresent = try { com.luogen.filehub.data.UsbMassStorage.hasDevice(ctx) } catch (_: Throwable) { false }
+            }
+        }
+        val f = android.content.IntentFilter().apply {
+            addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        try { ctx.registerReceiver(r, f) } catch (_: Throwable) {}
+        onDispose { try { ctx.unregisterReceiver(r) } catch (_: Throwable) {} }
+    }
+
     // 回收站/收藏/保险箱数量：首页常驻时每 1.2 秒校正一次，任何操作后回来都是最新值
     LaunchedEffect(Unit) {
         while (true) {
+            usbPresent = try { com.luogen.filehub.data.UsbMassStorage.hasDevice(ctx) } catch (_: Throwable) { usbPresent }
             val t = withContext(Dispatchers.IO) { try { TrashStore.list(ctx).size } catch (_: Throwable) { 0 } }
             val v = withContext(Dispatchers.IO) { try { VaultStore.list(ctx).size } catch (_: Throwable) { 0 } }
             val f = withContext(Dispatchers.IO) { try { repo.favorites().size } catch (_: Throwable) { 0 } }
@@ -242,6 +259,11 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
             )
         }
 
+        if (usbPresent) {
+            Spacer(Modifier.height(10.dp))
+            UsbToolCard(onClick = { nav.push(Screen.UsbTool) })
+        }
+
         Spacer(Modifier.height(10.dp))
         Row(
             Modifier.fillMaxWidth()
@@ -357,7 +379,7 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
 
         Spacer(Modifier.height(12.dp))
         Text(
-            "v2.17.16 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
+            "v2.17.17 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
             color = TextDim,
             fontSize = 11.sp
         )
@@ -448,6 +470,30 @@ private fun nominalGb(total: Long): Int? {
     val decimalGb = total / 1_000_000_000.0
     return listOf(8, 16, 32, 64, 128, 256, 512, 1024).firstOrNull {
         kotlin.math.abs(decimalGb - it) / it < 0.05
+    }
+}
+
+@Composable
+private fun UsbToolCard(onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16))
+            .background(SurfaceDark)
+            .border(1.dp, BorderSoft, RoundedCornerShape(16))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(10)).background(Color(0xFF0F766E).copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) { Icon(Icons.Filled.Usb, null, tint = Color(0xFF0F766E), modifier = Modifier.size(22.dp)) }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("U 盘工具", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = TextMain)
+            Text("原始写盘 · FAT32 格式化 · 分区/容量检测", fontSize = 11.sp, color = TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Filled.ChevronRight, null, tint = TextDim, modifier = Modifier.size(16.dp))
     }
 }
 
