@@ -104,7 +104,8 @@ fun CompressDialog(
                         "zip" to "ZIP",
                         "7z" to "7Z",
                         "tar" to "TAR",
-                        "tar.gz" to "TAR.GZ"
+                        "tar.gz" to "TAR.GZ",
+                        "gz" to "GZ"
                     ).forEach { (v, label) ->
                         FilterChip(
                             selected = format == v,
@@ -119,6 +120,7 @@ fun CompressDialog(
                         "zip" -> "ZIP：兼容性最好，Windows、手机自带解压都认，支持设置密码。"
                         "7z" -> "7Z：压缩率最高、体积最小。7Z 格式本身有加密，但能生成 7z 的库不支持写密码，所以这里生成的是不带密码的 7z。"
                         "tar" -> "TAR：只打包不压缩，体积基本不变，适合保留原始大小，不支持密码。"
+                        "gz" -> "GZ：真正的单文件 Gzip 压缩，适合压一个日志/备份文件；不能装多个文件或文件夹。"
                         else -> "TAR.GZ：Linux/服务器上最常见，压缩率中等，不支持密码。"
                     },
                     fontSize = 11.sp, color = TextDim
@@ -219,6 +221,8 @@ fun CompressDialog(
             TextButton(onClick = {
                 when {
                     name.isBlank() -> err = "文件名不能为空"
+                    format == "gz" && items.size != 1 -> err = "GZ 只能压缩单个文件；多个文件请改用 TAR.GZ、ZIP 或 7Z"
+                    format == "gz" && items.firstOrNull()?.isDir == true -> err = "GZ 不能直接压文件夹；请改用 TAR.GZ"
                     encrypt && canEncrypt && pwd.isEmpty() -> err = "开启了加密，请先输入密码"
                     encrypt && canEncrypt && pwd2.isEmpty() -> err = "请再输一次密码确认（两遍必须一样）"
                     encrypt && canEncrypt && pwd != pwd2 -> err = "两次输入的密码不一样，请检查后重新输入"

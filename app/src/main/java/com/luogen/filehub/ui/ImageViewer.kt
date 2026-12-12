@@ -330,8 +330,8 @@ fun ImageViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 "修改时间" to f.lastModified().toFullTime(),
                 "格式" to com.luogen.filehub.model.extOf(f.name).uppercase() +
                     (if (provRows.isEmpty()) "" else "（容器内原始格式）"),
-                "文件类型" to (if (provRows.isEmpty()) TypeDetect.labelOf(f.name)
-                    else "容器内文件 · " + TypeDetect.labelOf(f.name)),
+                "文件类型" to (if (provRows.isEmpty()) TypeDetect.labelOf(f.name, TypeDetect.mimeOf(f.name), f)
+                    else "容器内文件 · " + TypeDetect.labelOf(f.name, TypeDetect.mimeOf(f.name), f)),
                 "动图" to if (com.luogen.filehub.data.ImageAnim.isAnimated(path)) "是（可循环播放）" else "否",
                 "应用版本" to appVersion(ctx)
             ) + exifRows + listOf(if (provRows.isEmpty()) "完整路径" to path else "预览缓存" to path),
@@ -1174,7 +1174,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 "名称" to item.name,
                 "大小" to if (isFolder(item)) "文件夹（不统计总大小）" else item.size.toSizeText(),
                 "路径" to item.path,
-                "类型" to if (isFolder(item)) "文件夹" else TypeDetect.labelOf(item.name, item.mime),
+                "类型" to if (isFolder(item)) "文件夹" else TypeDetect.labelOf(item.name, item.mime, if (item.path.isNotEmpty()) File(item.path) else null),
                 "分类" to if (isFolder(item)) "文件夹" else TypeDetect.catOfFile(java.io.File(item.path), item.mime).title
             ),
             onCopy = { clipboard.setText(AnnotatedString(it)); toast = "已复制" },

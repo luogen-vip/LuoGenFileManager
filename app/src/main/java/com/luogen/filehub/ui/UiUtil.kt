@@ -431,6 +431,15 @@ object Thumbs {
                 null
             }
         }
+        // 系统 BitmapFactory 不认识的老格式（QOI/TGA/PNM/PCX/DDS…）和 GEM .img 再兜一层；
+        // 只在这些后缀上尝试，普通 JPEG/PNG 解码失败不在这里耗内存。
+        if (bmp == null) {
+            val name = f.name
+            val ext = name.substringAfterLast('.', "").lowercase()
+            if (ext == "img" || com.luogen.filehub.data.ImageDecodeExtra.supports(name)) {
+                bmp = try { com.luogen.filehub.data.ImageDecodeExtra.decode(f) } catch (_: Throwable) { null }
+            }
+        }
         return normalize(bmp)
     }
 

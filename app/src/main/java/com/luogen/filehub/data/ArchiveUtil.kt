@@ -134,6 +134,14 @@ object ArchiveUtil {
                 e in CPIO -> listCpio(file)
                 e in ARLIKE -> listAr(file)
                 e in LZMALIKE || e in ZLIKE -> listSingleStream(file, e)
+                e == "img" || e == "bin" || e == "dd" || e == "ima" -> {
+                    val fat = DiskFs.open(file)
+                    if (fat == null) ArchiveResult(false, diskImageHint(file))
+                    else try {
+                        val entries = fat.list()
+                        ArchiveResult(true, entries = entries.map { ArchiveEntry(it.path, it.size, it.isDir) }, count = entries.size)
+                    } finally { fat.close() }
+                }
                 else -> ArchiveResult(false, diskImageHint(file))
             }
         } catch (t: Throwable) {
@@ -393,8 +401,9 @@ object ArchiveUtil {
         val e = extOf(file.name).lowercase()
         return when (e) {
             "img", "bin", "dmg", "vhd", "vhdx", "vmdk", "qcow2", "qed" ->
-                "这个 .$e 不是 ISO 光盘镜像（多半是磁盘/分区镜像，如 FAT32、ext4 或虚拟机磁盘），里面的文件系统暂时读不了。\n" +
-                    "如果是高清播放器/系统光盘做的镜像，或者是 .iso 改名成的 .$e，会按光盘镜像直接打开。"
+                "已识别为磁盘/分区镜像，但里面的卷不是可直接浏览的 FAT12/16/32。\n" +
+                    "如果是高清播放器/系统光盘做的镜像，或者是 .iso 改名成的 .$e，会按光盘镜像直接打开；" +
+                    "FAT 卷的 .img 可以直接列目录并单独解出文件。"
             "wim", "esd", "swm" ->
                 "Windows 系统镜像（WIM/ESD）是微软自己的封装格式，暂不支持直接浏览，可以在电脑上用 7-Zip / DISM 打开"
             else -> "暂不支持直接浏览该格式（${formatName(file)}）"
@@ -418,7 +427,8 @@ object ArchiveUtil {
     }
 
     private fun listIso(file: File): ArchiveResult {
-        val entries = Iso9660(resolveIso(file)).listAll()
+        val iso = Iso9660(resolveIso(file))
+        val entries = try { iso.listAll() } finally { try { iso.close() } catch (_: Throwable) {} }
         return ArchiveResult(
             true,
             entries = entries.map { ArchiveEntry(it.path, it.size, it.isDir) },
@@ -852,6 +862,7 @@ object ArchiveUtil {
             else -> file.length()
         }
         val done = LongArray(1)
+        var brokenIso = 0
         return try {
             val n = when {
                 e in ZIPLIKE -> extractZip(file, destDir, skipBroken, total, done, onProgress, password)
@@ -861,13 +872,19 @@ object ArchiveUtil {
                 e in BZ2LIKE || e in XZLIKE || e in ZSTD || e in LZ4 || e in BROTLI ->
                     extractSimpleCompressed(file, destDir, e, total, done, onProgress)
                 e in RARLIKE -> extractRar(file, destDir, total, done, onProgress, password)
-                e in ISOLIKE -> extractIso(file, destDir, total, done, onProgress)
+                e in ISOLIKE -> extractIso(file, destDir, total, done, onProgress, skipBroken) { brokenIso++ }
+                e == "img" || e == "bin" || e == "dd" || e == "ima" ->
+                    extractFat(file, destDir, total, done, onProgress, skipBroken) { brokenIso++ }
                 e in CPIO -> extractCpio(file, destDir, total, done, onProgress)
                 e in ARLIKE -> extractAr(file, destDir, total, done, onProgress)
                 e in LZMALIKE || e in ZLIKE -> extractSingleStream(file, destDir, e, total, done, onProgress)
                 else -> throw IllegalArgumentException("暂不支持解压该格式（${formatName(file)}）")
             }
-            ArchiveResult(true, "解压完成，共 $n 个文件", count = n)
+            ArchiveResult(
+                true,
+                if (brokenIso > 0) "解压完成，共 $n 个文件；跳过 $brokenIso 个损坏/无法读取的条目" else "解压完成，共 $n 个文件",
+                count = n
+            )
         } catch (t: Throwable) {
             val p = pwdError(t, !password.isNullOrEmpty())
             if (p != null) throw p
@@ -932,6 +949,28 @@ object ArchiveUtil {
                 ArchiveResult(true, "已解压 $entryName", count = 1)
             } else if (e in TARLIKE || isTarWrapped(file)) {
                 return extractTarOne(file, entryName, destDir)
+            } else if (e == "img" || e == "bin" || e == "dd" || e == "ima") {
+                val fat = DiskFs.open(file) ?: return ArchiveResult(false, diskImageHint(file))
+                try {
+                    if (!fat.extract(entryName, target)) return ArchiveResult(false, "磁盘镜像里没有这个文件")
+                    return ArchiveResult(true, "已解出 $entryName", count = 1)
+                } finally { fat.close() }
+            } else if (e in ISOLIKE) {
+                // ISO 单个条目：按目录记录里的 LBA 精确读出，不再让用户先解整张盘
+                val iso = Iso9660(resolveIso(file))
+                try {
+                    val ent = iso.listAll().firstOrNull { it.path == entryName }
+                        ?: return ArchiveResult(false, "光盘镜像里没有这个文件")
+                    if (ent.isDir) {
+                        target.mkdirs()
+                        return ArchiveResult(true, "已创建目录", count = 0)
+                    }
+                    target.parentFile?.mkdirs()
+                    iso.extractTo(ent, target)
+                    return ArchiveResult(true, "已解出 $entryName", count = 1)
+                } finally {
+                    try { iso.close() } catch (_: Throwable) {}
+                }
             } else if (e in RARLIKE && Unrar.available()) {
                 val n = extractRarOne(file, entryName, destDir, password)
                 if (n < 0) return ArchiveResult(false, "压缩包里没有这个文件")
@@ -1438,26 +1477,66 @@ object ArchiveUtil {
         throw firstErr ?: ArchiveUnsupported("这个 RAR 包打不开")
     }
 
+    private fun extractFat(
+        file: File, dest: File, total: Long, done: LongArray,
+        onProgress: (Long, Long, String) -> Unit,
+        skipBroken: Boolean = true,
+        onBroken: () -> Unit = {}
+    ): Int {
+        val fat = DiskFs.open(file) ?: throw IllegalArgumentException(diskImageHint(file))
+        var count = 0
+        try {
+            for (ent in fat.list()) {
+                if (ent.isDir) {
+                    try { safeTarget(dest, ent.path).mkdirs() } catch (t: Throwable) { if (!skipBroken) throw t; onBroken() }
+                    continue
+                }
+                try {
+                    val target = safeTarget(dest, ent.path)
+                    target.parentFile?.mkdirs()
+                    if (!fat.extract(ent, target)) throw java.io.IOException("读不出 ${ent.path}")
+                    done[0] += ent.size
+                    onProgress(done[0], total, ent.path)
+                    count++
+                } catch (t: Throwable) {
+                    if (!skipBroken) throw t
+                    onBroken()
+                }
+            }
+        } finally { try { fat.close() } catch (_: Throwable) {} }
+        return count
+    }
+
     private fun extractIso(
         file: File, dest: File, total: Long, done: LongArray,
-        onProgress: (Long, Long, String) -> Unit
+        onProgress: (Long, Long, String) -> Unit,
+        skipBroken: Boolean = true,
+        onBroken: () -> Unit = {}
     ): Int {
         val iso = Iso9660(resolveIso(file))
-        val entries = iso.listAll()
         var count = 0
-        entries.forEach { ent ->
-            if (!ent.isDir) {
-                val target = safeTarget(dest, ent.path)
-                target.parentFile?.mkdirs()
-                iso.extractTo(ent, target)
-                done[0] += ent.size
-                onProgress(done[0], total, ent.path)
-                count++
-            } else {
-                safeTarget(dest, ent.path).mkdirs()
+        try {
+            val entries = iso.listAll()
+            entries.forEach { ent ->
+                if (!ent.isDir) {
+                    try {
+                        val target = safeTarget(dest, ent.path)
+                        target.parentFile?.mkdirs()
+                        iso.extractTo(ent, target)
+                        done[0] += ent.size
+                        onProgress(done[0], total, ent.path)
+                        count++
+                    } catch (t: Throwable) {
+                        if (!skipBroken) throw t
+                        onBroken()
+                    }
+                } else {
+                    safeTarget(dest, ent.path).mkdirs()
+                }
             }
+        } finally {
+            try { iso.close() } catch (_: Throwable) {}
         }
-        iso.close()
         return count
     }
 
@@ -1500,6 +1579,26 @@ object ArchiveUtil {
                         TarArchiveOutputStream(gz).use { tos ->
                             tos.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
                             good.forEach { f -> addToTar(tos, f, f.name, total, done, onProgress) }
+                        }
+                    }
+                }
+                "gz" -> {
+                    // GZ 是单文件压缩，不是打包格式：只允许一个普通文件，目录不塞进来
+                    val one = good.singleOrNull()
+                        ?: return ArchiveResult(false, "GZ 只能压缩单个文件；多个文件请用 TAR.GZ、ZIP 或 7Z")
+                    if (!one.isFile) return ArchiveResult(false, "GZ 只能压缩单个文件，不能直接压文件夹；请用 TAR.GZ")
+                    FileOutputStream(out).use { fos ->
+                        GzipCompressorOutputStream(fos).use { gz ->
+                            one.inputStream().use { ins ->
+                                val buf = ByteArray(64 * 1024)
+                                while (true) {
+                                    val n = ins.read(buf)
+                                    if (n <= 0) break
+                                    gz.write(buf, 0, n)
+                                    done[0] += n
+                                    onProgress(done[0], total, one.name)
+                                }
+                            }
                         }
                     }
                 }

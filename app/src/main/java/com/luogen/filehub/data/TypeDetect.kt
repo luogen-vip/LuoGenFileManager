@@ -264,7 +264,14 @@ object TypeDetect {
         // .img 两种身份：光盘/磁盘镜像 vs 图片。不再只看体积，真去读卷描述符/扇区，
         // 是光盘（PS1/PS2/PSP/GC/数据盘）就当镜像，认不出才是图片
         if (byName == Cat.IMAGE && f.name.substringAfterLast('.', "").lowercase() == "img") {
-            if (DiscProbe.probe(f).isDisc) return Cat.ARCHIVE
+            return when (ImageDiskKind.kindOf(f)) {
+                // 真图片（照片改名成 .img、BMP/GIF/JPEG/PNG 内容）继续按图片走
+                ImageDiskKind.Kind.PHOTO, ImageDiskKind.Kind.GEM -> Cat.IMAGE
+                // 有 MBR/GPT/FAT/ext/ISO 等结构，或大体积未知裸镜像：按镜像浏览，绝不丢给 BitmapFactory
+                ImageDiskKind.Kind.DISK -> Cat.ARCHIVE
+                // 很小的未知 .img 仍先按图片试一次，避免把少见的小图片误判成镜像
+                ImageDiskKind.Kind.UNKNOWN -> Cat.IMAGE
+            }
         }
         // .vhd 既是虚拟硬盘也是 VHDL 源码：文本（library/entity/-- 注释）就按代码看
         if (byName == Cat.ARCHIVE && f.name.substringAfterLast('.', "").lowercase() == "vhd") {
@@ -1443,8 +1450,12 @@ object TypeDetect {
                 }
             }
             if (e == "img") {
-                return if (file.length() < 20L * 1024 * 1024) "图片 · IMG"
-                else "磁盘镜像 · IMG（非光盘，按文件浏览）"
+                return when (ImageDiskKind.kindOf(file)) {
+                    ImageDiskKind.Kind.GEM -> "GEM 位图 · IMG"
+                    ImageDiskKind.Kind.PHOTO -> "图片 · IMG"
+                    ImageDiskKind.Kind.DISK -> "磁盘镜像 · IMG（按镜像浏览）"
+                    ImageDiskKind.Kind.UNKNOWN -> "图片 · IMG"
+                }
             }
         }
         // 多语言资源（values-zh/…、zh-Hans.lproj/…、xxx_zh.po）：直接标出是哪种语言，方便一眼认出
