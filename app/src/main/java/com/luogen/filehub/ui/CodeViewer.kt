@@ -132,6 +132,17 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
                     maxLines = 1
                 )
             }
+            if (f.length() <= 2L * 1024 * 1024) {
+                Text(
+                    "编辑",
+                    color = Color(0xFF7FB2FF),
+                    fontSize = 12.sp,
+                    modifier = Modifier
+                        .padding(end = 4.dp)
+                        .clickable { nav.push(Screen.TextView(path)) }
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
             IconButton(onClick = {
                 // 直接复制纯文本，不靠长按选择：几万行的文件长按「全选」会把主线程卡死
                 val clip = rawText

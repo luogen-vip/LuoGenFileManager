@@ -930,6 +930,8 @@ object ArchiveUtil {
                     try { zf.close() } catch (_: Throwable) {}
                 }
                 ArchiveResult(true, "已解压 $entryName", count = 1)
+            } else if (e in TARLIKE || isTarWrapped(file)) {
+                return extractTarOne(file, entryName, destDir)
             } else if (e in RARLIKE && Unrar.available()) {
                 val n = extractRarOne(file, entryName, destDir, password)
                 if (n < 0) return ArchiveResult(false, "压缩包里没有这个文件")
@@ -1231,6 +1233,70 @@ object ArchiveUtil {
             try { zf.close() } catch (_: Throwable) {}
         }
         return count
+    }
+
+    /** 单条目流式解出 TAR / TAR.GZ / TAR.BZ2 / TAR.XZ 等，不整包读进内存，也不写整包 */
+    private fun isTarWrapped(file: File): Boolean {
+        val n = file.name.lowercase()
+        return n.endsWith(".tar") || n.endsWith(".tgz") ||
+            n.endsWith(".tar.gz") || n.endsWith(".tar.bz2") || n.endsWith(".tar.xz") ||
+            n.endsWith(".tar.lzma") || n.endsWith(".tar.zst") || n.endsWith(".tar.lz4") ||
+            n.endsWith(".tar.br") || n.endsWith(".tbz") || n.endsWith(".tbz2") ||
+            n.endsWith(".txz") || n.endsWith(".tzst") || n.endsWith(".tlz4") || n.endsWith(".tbr")
+    }
+
+    private fun sameTarName(a: String, b: String): Boolean {
+        val x = a.replace('\\', '/').trimStart('/')
+        val y = b.replace('\\', '/').trimStart('/')
+        return x == y
+    }
+
+    private fun extractTarOne(file: File, entryName: String, destDir: File): ArchiveResult {
+        val name = file.name.lowercase()
+        val stream = if (name.endsWith(".tar")) {
+            BufferedInputStream(FileInputStream(file))
+        } else {
+            openCompressed(file, effExt(file)) ?: return ArchiveResult(false, "这个压缩方式暂时不支持单独解出文件")
+        }
+        TarArchiveInputStream(stream).use { tis ->
+            var t: TarArchiveEntry? = tis.nextEntry
+            while (t != null) {
+                if (sameTarName(t.name, entryName)) {
+                    if (t.isDirectory) {
+                        val dir = safeTarget(destDir, entryName)
+                        dir.mkdirs()
+                        return ArchiveResult(true, "已创建目录", count = 0)
+                    }
+                    if (t.isSymbolicLink || t.isLink || t.isSparse) {
+                        return ArchiveResult(false, "这个条目是链接/稀疏文件，不能直接预览")
+                    }
+                    val budget = extractBudget(destDir)
+                    val declared = t.size.coerceAtLeast(0L)
+                    if (declared > budget) throw ArchiveTooLarge("这个条目解压后超过可用空间/安全上限")
+                    val target = safeTarget(destDir, entryName)
+                    target.parentFile?.mkdirs()
+                    try {
+                        FileOutputStream(target).use { fos ->
+                            val buf = ByteArray(64 * 1024)
+                            var total = 0L
+                            while (true) {
+                                val r = tis.read(buf)
+                                if (r <= 0) break
+                                total += r
+                                if (total > budget) throw ArchiveTooLarge("这个条目解压后超过可用空间/安全上限")
+                                fos.write(buf, 0, r)
+                            }
+                        }
+                    } catch (x: Throwable) {
+                        try { target.delete() } catch (_: Throwable) {}
+                        throw x
+                    }
+                    return ArchiveResult(true, "已解出 $entryName", count = 1)
+                }
+                t = tis.nextEntry
+            }
+        }
+        return ArchiveResult(false, "压缩包里没有这个文件")
     }
 
     private fun extractTar(

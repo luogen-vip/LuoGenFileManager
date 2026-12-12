@@ -1810,6 +1810,13 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     nav.push(Screen.TextView(path))
                                 }
                             })
+                            // HTML 不是普通只读文本：给一个直接编辑入口，保存仍走 TextView 的编码/BOM 保护
+                            if (!isUrl && file.length() <= 2L * 1024 * 1024) {
+                                DropdownMenuItem(text = { Text("编辑网页源码") }, onClick = {
+                                    showMore = false
+                                    nav.push(Screen.TextView(path))
+                                })
+                            }
                             if (!isUrl) DropdownMenuItem(text = { Text("分享这个文件") }, onClick = {
                                 showMore = false
                                 FileOps.share(ctx, listOf(FileItem(path = path, name = file.name, mime = "text/html")))
