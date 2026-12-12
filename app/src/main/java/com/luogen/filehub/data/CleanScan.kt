@@ -89,6 +89,24 @@ object CleanScan {
                 "安全", "本应用自己的临时缓存，可随时重建"
             ))
         }
+        // 其它应用的 cache/code_cache：拿到「所有文件访问」后才能读。
+        // 只清缓存，账号/聊天/数据库不动；清完应用会自己重建。
+        try { out.addAll(appCaches(ctx)) } catch (_: Throwable) {}
+        // 系统缩略图缓存：删了会自动重建，不碰原图
+        try {
+            listOf(
+                File(root, "DCIM/.thumbnails"),
+                File(root, "Pictures/.thumbnails"),
+                File(root, "Download/.thumbnails"),
+                File(root, ".thumbnails")
+            ).filter { it.isDirectory }.forEach { d ->
+                val len = try { FileOps.sizeOf(d) } catch (_: Throwable) { 0L }
+                if (len > 0L) out.add(CleanItem(
+                    FileItem(path = d.absolutePath, name = "系统缩略图缓存", size = len, isDir = true, modified = d.lastModified()),
+                    "安全", "缩略图缓存（自动重建，不碰原图）"
+                ))
+            }
+        } catch (_: Throwable) {}
         // 空目录：只放公共目录里、确实没有任何子项的目录；不作为默认勾选，避免删掉用户准备放东西的空相册
         val empty = ArrayList<FileItem>()
         var dirs = 0
@@ -105,6 +123,35 @@ object CleanScan {
         roots().forEach { walkEmpty(it, 0) }
         empty.forEach { out.add(CleanItem(it, "谨慎", "空文件夹，里面没有任何文件")) }
         return out.distinctBy { it.item.path }.sortedByDescending { it.item.size }
+    }
+
+    /** 已安装应用的外部缓存（Android/data 下 cache、code_cache），只收真正有内容的目录 */
+    private fun appCaches(ctx: Context): List<CleanItem> {
+        if (!AppStorage.allFilesAccess()) return emptyList()
+        val out = ArrayList<CleanItem>()
+        val pm = ctx.packageManager
+        val apps = try { pm.getInstalledApplications(0) } catch (_: Throwable) { return out }
+        val base = File(Environment.getExternalStorageDirectory(), "Android/data")
+        if (!base.isDirectory) return out
+        for (ai in apps) {
+            if (ai.packageName == ctx.packageName) continue
+            if ((ai.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0) continue
+            val data = File(base, ai.packageName)
+            if (!data.isDirectory) continue
+            val label = try { pm.getApplicationLabel(ai).toString() } catch (_: Throwable) { ai.packageName }
+            for (name in listOf("cache", "code_cache")) {
+                val dir = File(data, name)
+                if (!dir.isDirectory) continue
+                val len = try { FileOps.sizeOf(dir) } catch (_: Throwable) { 0L }
+                if (len <= 0L) continue
+                out.add(CleanItem(
+                    FileItem(path = dir.absolutePath, name = "$label · ${if (name == "code_cache") "代码缓存" else "缓存"}",
+                        size = len, isDir = true, modified = dir.lastModified()),
+                    "安全", "应用缓存（清完自动重建，不退出登录）"
+                ))
+            }
+        }
+        return out.sortedByDescending { it.item.size }.take(120)
     }
 
     /** 大文件：只做展示，默认不勾选；阈值 100MB，避免把普通照片/视频全塞进来。 */

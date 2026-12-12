@@ -93,6 +93,7 @@ private fun ScreenBody(ctx: Context, nav: NavStack, repo: FileRepo, s: Screen) {
         is Screen.SelfTest -> SelfTestScreen(nav)
         is Screen.GlobalSearch -> GlobalSearchScreen(ctx, nav, repo, s.query)
         is Screen.CleanCat -> CleanCatScreen(ctx, nav, repo, s.cat)
+        is Screen.AppClean -> AppCleanScreen(ctx, nav, s.packageName)
         is Screen.Vault -> VaultScreen(ctx, nav, repo)
         is Screen.Ftp -> FtpScreen(ctx, nav)
         is Screen.Remote -> RemoteScreen(ctx, nav, s.prefill)
