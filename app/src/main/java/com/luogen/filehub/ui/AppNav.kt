@@ -96,6 +96,7 @@ private fun ScreenBody(ctx: Context, nav: NavStack, repo: FileRepo, s: Screen) {
         is Screen.AppClean -> AppCleanScreen(ctx, nav, s.packageName)
         is Screen.Vault -> VaultScreen(ctx, nav, repo)
         is Screen.Ftp -> FtpScreen(ctx, nav)
+        is Screen.UsbTool -> UsbToolScreen(ctx, nav)
         is Screen.Remote -> RemoteScreen(ctx, nav, s.prefill)
         is Screen.VaultViewer -> ArchiveViewerScreen(ctx, nav, s.cachedPath)
     }

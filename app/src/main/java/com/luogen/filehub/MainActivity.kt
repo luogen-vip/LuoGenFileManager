@@ -672,6 +672,7 @@ sealed class Screen {
     data class AppClean(val packageName: String) : Screen()
     object Vault : Screen()
     object Ftp : Screen()
+    object UsbTool : Screen()
     data class Remote(val prefill: String? = null) : Screen()
     data class VaultViewer(val cachedPath: String, val name: String) : Screen()
 }
@@ -720,6 +721,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.AppClean -> "appclean|" + enc(packageName)
     is Screen.Vault -> "vault"
     is Screen.Ftp -> "ftp"
+    is Screen.UsbTool -> "usbtool"
     is Screen.Remote -> "remote|" + enc(prefill ?: "")
     is Screen.VaultViewer -> "vv|" + enc(cachedPath) + "|" + enc(name)
 }
@@ -771,6 +773,7 @@ private fun routeToScreen(route: String): Screen? {
         "retro" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Retro(it.absolutePath) }
         "score" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Score(it.absolutePath) }
         "selftest" -> Screen.SelfTest
+        "usbtool" -> Screen.UsbTool
         "code" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.CodeView(it.absolutePath) }
         "svg" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.SvgView(it.absolutePath) }
         "pdf" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.PdfView(it.absolutePath) }
