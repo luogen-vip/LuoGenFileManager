@@ -72,12 +72,12 @@ fun MiniPlayerBar(nav: NavStack) {
         // 封面在 IO 线程解码：以前在主线程解大图/解包 lgx，切歌时整个界面会卡住
         // 初始值直接从内存缓存拿：从播放页返回时，封面第一帧就是这张，不再先闪默认音符
         var cover by remember(path, AudioHub.coverTick) {
-            mutableStateOf(AudioHub.peekCover(path, 200))
+            mutableStateOf(AudioHub.peekCover(path, 400))
         }
         LaunchedEffect(path, AudioHub.coverTick) {
-            AudioHub.peekCover(path, 200)?.let { cover = it; return@LaunchedEffect }
+            AudioHub.peekCover(path, 400)?.let { cover = it; return@LaunchedEffect }
             val loaded = withContext(Dispatchers.IO) {
-                try { AudioHub.coverBitmap(ctx, path, 200) } catch (_: Throwable) { null }
+                try { AudioHub.coverBitmap(ctx, path, 400) } catch (_: Throwable) { null }
             }
             if (loaded != null) cover = loaded
         }
