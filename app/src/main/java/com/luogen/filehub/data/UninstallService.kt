@@ -6,6 +6,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -154,6 +155,7 @@ class UninstallService : AccessibilityService() {
     }
     private var failureNotified = false
     private var loop: Runnable? = null
+    private var cacheLoop: Runnable? = null
 
     override fun onServiceConnected() {
         alive = true
@@ -169,10 +171,19 @@ class UninstallService : AccessibilityService() {
         if (instance === this) instance = null
         pending?.let { main.removeCallbacks(it) }
         pending = null
+        cacheLoop?.let { main.removeCallbacks(it) }
+        cacheLoop = null
         super.onDestroy()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // 用户明确点了「自动清缓存」才进入这个分支；只点清除缓存，不点清除数据
+        if (CacheClear.active) {
+            if (event != null && event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return
+            ensureCacheLoop()
+            main.postDelayed({ tryCacheClear() }, 100)
+            return
+        }
         // 安装期间只跑安装逻辑，两个流程不打架
         if (InstallCenter.clickable) {
             if (event != null && event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return
@@ -204,6 +215,60 @@ class UninstallService : AccessibilityService() {
         // 弹窗动画/内容还没铺好时点是点空的，等它稳定
         main.postDelayed(act, 100)
         ensureLoop()
+    }
+
+    /** 系统页面不一定持续发事件：自己每 250ms 看一眼，别等事件 */
+    fun kickCache() { ensureCacheLoop() }
+
+    private fun ensureCacheLoop() {
+        if (cacheLoop != null) return
+        val h = main
+        val r = object : Runnable {
+            override fun run() {
+                if (!CacheClear.active) { cacheLoop = null; return }
+                try { tryCacheClear() } catch (_: Throwable) {}
+                h.postDelayed(this, 250)
+            }
+        }
+        cacheLoop = r
+        h.postDelayed(r, 200)
+    }
+
+    /** 自动清缓存：进入系统应用详情，点「存储/存储和缓存」，再点「清除缓存」 */
+    private fun tryCacheClear() {
+        if (!CacheClear.active) return
+        if (SystemClock.elapsedRealtime() - CacheClear.startedAt > 9000L) {
+            CacheClear.cancel()
+            return
+        }
+        val root = rootInActiveWindow ?: return
+        if ((root.packageName?.toString() ?: "").startsWith(packageName)) return
+        var cache: AccessibilityNodeInfo? = null
+        var storage: AccessibilityNodeInfo? = null
+        walk(root) { n ->
+            val raw = labelOf(n) ?: return@walk
+            val l = raw.trim().lowercase()
+            val isCache = (l.contains("缓存") && (l.contains("清除") || l.contains("清空") || l.contains("清理") || l.contains("clear")))
+            val isData = l.contains("数据") || l.contains("storage")
+            if (isCache && !isData) cache = n
+            if (CacheClear.phase == 0 && storage == null &&
+                (l == "存储" || l == "存储和缓存" || l == "存储空间" || l == "storage" || l == "storage & cache")) {
+                storage = n
+            }
+        }
+        if (cache != null) {
+            clickNode(cache!!)
+            CacheClear.finish(true)
+            InstallCenter.log("已自动点「清除缓存」：${CacheClear.packageName}")
+            main.postDelayed({
+                try { performGlobalAction(GLOBAL_ACTION_BACK) } catch (_: Throwable) {}
+            }, 520L)
+            return
+        }
+        if (CacheClear.phase == 0 && storage != null) {
+            clickNode(storage!!)
+            CacheClear.nextPhase()
+        }
     }
 
     /** 光靠事件不可靠（有的页面不再发事件），这里 300ms 兜底看一眼，看到就点 */

@@ -489,9 +489,17 @@ class FileRepo(private val ctx: Context) {
     /** 是否拿到「使用情况访问」权限；没有就只能显示安装包大小，不能冒充能读全部应用数据 */
     fun hasUsageAccess(): Boolean {
         if (Build.VERSION.SDK_INT < 26) return false
-        return try {
+        // 先看 AppOps；部分 ROM 在系统设置里打开后 AppOps 状态不会立刻同步，
+        // 再用 StorageStats 真正查一次自己的包，能查到就说明权限已经生效。
+        val opOk = try {
             val ops = ctx.getSystemService(AppOpsManager::class.java)
             ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName) == AppOpsManager.MODE_ALLOWED
+        } catch (_: Throwable) { false }
+        if (opOk) return true
+        return try {
+            val ssm = ctx.getSystemService(StorageStatsManager::class.java) ?: return false
+            ssm.queryStatsForPackage(StorageManager.UUID_DEFAULT, ctx.packageName, Process.myUserHandle())
+            true
         } catch (_: Throwable) { false }
     }
 

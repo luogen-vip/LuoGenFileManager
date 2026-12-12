@@ -669,6 +669,7 @@ sealed class Screen {
     data class SvgView(val path: String) : Screen()
     data class GlobalSearch(val query: String) : Screen()
     data class CleanCat(val cat: com.luogen.filehub.model.Cat) : Screen()
+    data class AppClean(val packageName: String) : Screen()
     object Vault : Screen()
     object Ftp : Screen()
     data class Remote(val prefill: String? = null) : Screen()
@@ -716,6 +717,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.SvgView -> "svg|" + enc(path)
     is Screen.GlobalSearch -> "search|" + enc(query)
     is Screen.CleanCat -> "clean|" + cat.name
+    is Screen.AppClean -> "appclean|" + enc(packageName)
     is Screen.Vault -> "vault"
     is Screen.Ftp -> "ftp"
     is Screen.Remote -> "remote|" + enc(prefill ?: "")
@@ -756,6 +758,7 @@ private fun routeToScreen(route: String): Screen? {
             val hub = com.luogen.filehub.data.AudioHub
             if (hub.playlist.isEmpty()) null else Screen.AudioView(hub.playlist, hub.index.coerceIn(0, hub.playlist.size - 1), autoPlay = false)
         }
+        "appclean" -> path(1)?.let { Screen.AppClean(it) }
         "text" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.TextView(it.absolutePath) }
         "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.WebView(it.absolutePath) }
         "weburl" -> path(1)?.let { Screen.WebUrl(it) }

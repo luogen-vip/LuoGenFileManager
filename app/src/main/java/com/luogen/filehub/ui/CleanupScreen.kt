@@ -26,6 +26,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.luogen.filehub.data.*
 import com.luogen.filehub.model.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -38,7 +39,8 @@ private data class CleanReport(
     val large: List<FileItem> = emptyList(),
     val apps: List<AppUsage> = emptyList(),
     val specials: List<AppUsage> = emptyList(),
-    val hasUsageAccess: Boolean = false
+    val hasUsageAccess: Boolean = false,
+    val hasAllFiles: Boolean = true
 ) {
     val safeJunk: List<CleanItem> get() = junk.filter { it.level == "安全" }
     val safeSize: Long get() = safeJunk.sumOf { it.item.size }
@@ -46,6 +48,14 @@ private data class CleanReport(
     val largeSize: Long get() = large.sumOf { it.size }
     val appTotal: Long get() = apps.sumOf { it.total }
 }
+
+private data class ScanFlag(
+    val cat: Boolean = true,
+    val junk: Boolean = true,
+    val dup: Boolean = true,
+    val large: Boolean = true,
+    val apps: Boolean = true
+)
 
 private val SPECIAL_APPS = listOf(
     "com.tencent.mm" to "微信",
@@ -73,15 +83,38 @@ private val SPECIAL_APPS = listOf(
     "com.UCMobile" to "UC浏览器"
 )
 
+private fun specialOf(apps: List<AppUsage>): List<AppUsage> {
+    val installed = apps.filter { !it.system }
+    return SPECIAL_APPS.mapNotNull { (pkg, alias) ->
+        installed.firstOrNull { it.packageName == pkg } ?: installed.firstOrNull { it.label.contains(alias, true) }
+    }.distinctBy { it.packageName }
+}
+
+/** 清理页离开去应用详情/系统页再回来时，先用这份内存快照秒开，不重新转圈。 */
+private object CleanupCache {
+    var report: CleanReport? = null
+    var flags: ScanFlag? = null
+    var query: String = ""
+    var at: Long = 0L
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
     val scope = rememberCoroutineScope()
-    var report by remember { mutableStateOf<CleanReport?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    var report by remember {
+        val cached = CleanupCache.report?.takeIf { System.currentTimeMillis() - CleanupCache.at < 10 * 60 * 1000L }
+        mutableStateOf(cached ?: CleanReport(storage = AppState.storage ?: StorageInfo(), hasAllFiles = AppStorage.allFilesAccess()))
+    }
+    var scan by remember {
+        val cached = CleanupCache.flags?.takeIf { System.currentTimeMillis() - CleanupCache.at < 10 * 60 * 1000L }
+        mutableStateOf(cached ?: ScanFlag())
+    }
     var refresh by remember { mutableStateOf(0) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedLarge by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var appQuery by remember { mutableStateOf(CleanupCache.query) }
+    LaunchedEffect(appQuery) { CleanupCache.query = appQuery }
     var prog by remember { mutableStateOf<Prog?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var confirmClean by remember { mutableStateOf(false) }
@@ -94,52 +127,132 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
         snapshotFlow { listState.firstVisibleItemIndex }.collect { AppState.keepScroll("cleanup", it) }
     }
 
-    LaunchedEffect(refresh, AppState.cleanDirty) {
-        loading = report == null
-        withContext(Dispatchers.IO) {
-            val st = try { repo.storage() } catch (_: Throwable) { StorageInfo() }
-            val sizes = HashMap<Cat, Long>()
-            try {
-                sizes[Cat.IMAGE] = repo.images().sumOf { it.size }
-                sizes[Cat.VIDEO] = repo.videos().sumOf { it.size }
-                sizes[Cat.AUDIO] = repo.audios().sumOf { it.size }
-                sizes[Cat.DOC] = repo.docs().sumOf { it.size }
-                sizes[Cat.ARCHIVE] = repo.archives().sumOf { it.size }
-                sizes[Cat.APP] = repo.apkFiles().sumOf { it.size }
-                sizes[Cat.TRASH] = TrashStore.totalSize(ctx)
-            } catch (_: Throwable) {}
-            val junk = try { CleanScan.junk(ctx) } catch (_: Throwable) { emptyList() }
-            val dups = try { CleanScan.duplicates() } catch (_: Throwable) { emptyList() }
-            val large = try { CleanScan.largeFiles() } catch (_: Throwable) { emptyList() }
-            val hasUsage = try { repo.hasUsageAccess() } catch (_: Throwable) { false }
-            val usages = try { repo.appUsages() } catch (_: Throwable) { emptyList() }
-            val installed = usages.filter { !it.system }
-            val special = SPECIAL_APPS.mapNotNull { (pkg, alias) ->
-                installed.firstOrNull { it.packageName == pkg } ?: installed.firstOrNull { it.label.contains(alias, true) }
-            }.distinctBy { it.packageName }
-            withContext(Dispatchers.Main) {
-                report = CleanReport(st, sizes, junk, dups, large, installed, special, hasUsage)
-                AppState.storeStorage(st)
-                AppState.cleanSizes = sizes
-                AppState.cleanDirty = false
-                selected = selected.filter { k -> junk.any { it.item.key == k } }.toSet()
-                selectedLarge = selectedLarge.filter { k -> large.any { it.key == k } }.toSet()
-            }
-        }
-        loading = false
+    // 页面先显示缓存/上次数据，再逐段扫描补数字；绝不整页转圈等全部扫完。
+    LaunchedEffect(report, scan) {
+        // 每段扫完就更新快照；从应用详情返回时连半截进度一起恢复，绝不重新整页转圈。
+        CleanupCache.report = report
+        CleanupCache.flags = scan
+        CleanupCache.at = System.currentTimeMillis()
     }
 
-    // 从系统「应用存储」页回来时，占用必须立刻刷新，而不是停在旧数字
+    LaunchedEffect(refresh, AppState.cleanDirty) {
+        // 从应用详情/系统页返回：3 分钟内有快照就先显示，绝不整页重扫
+        val snap = CleanupCache.report
+        val snapFlags = CleanupCache.flags
+        if (refresh == 0 && !AppState.cleanDirty && snap != null &&
+            System.currentTimeMillis() - CleanupCache.at < 10 * 60 * 1000L) {
+            val hasUsage = try { repo.hasUsageAccess() } catch (_: Throwable) { snap.hasUsageAccess }
+            val hasAll = AppStorage.allFilesAccess()
+            report = snap.copy(hasUsageAccess = hasUsage, hasAllFiles = hasAll)
+            if (hasUsage && !snap.hasUsageAccess) {
+                val usages = withContext(Dispatchers.IO) { try { repo.appUsages().filter { !it.system } } catch (_: Throwable) { emptyList() } }
+                report = report.copy(apps = usages, specials = specialOf(usages), hasUsageAccess = true)
+            }
+            if (snapFlags != null && !snapFlags.cat && !snapFlags.junk && !snapFlags.dup && !snapFlags.large && !snapFlags.apps) {
+                scan = snapFlags
+                return@LaunchedEffect
+            }
+            if (snapFlags != null) scan = snapFlags
+        } else {
+            scan = ScanFlag()
+        }
+        val needCat = scan.cat
+        val needJunk = scan.junk
+        val needApps = scan.apps
+        val needDup = scan.dup
+        val needLarge = scan.large
+        val st = withContext(Dispatchers.IO) {
+            try { repo.storage() } catch (_: Throwable) { report.storage }
+        }
+        report = report.copy(storage = st, hasAllFiles = AppStorage.allFilesAccess())
+        AppState.storeStorage(st)
+        if (!needCat && report.catSizes.isNotEmpty()) AppState.cleanSizes = report.catSizes
+
+        if (needCat) {
+            val sizes = withContext(Dispatchers.IO) {
+                val m = HashMap<Cat, Long>()
+                try {
+                    m[Cat.IMAGE] = repo.images().sumOf { it.size }
+                    m[Cat.VIDEO] = repo.videos().sumOf { it.size }
+                    m[Cat.AUDIO] = repo.audios().sumOf { it.size }
+                    m[Cat.DOC] = repo.docs().sumOf { it.size }
+                    m[Cat.ARCHIVE] = repo.archives().sumOf { it.size }
+                    m[Cat.APP] = repo.apkFiles().sumOf { it.size }
+                    m[Cat.TRASH] = TrashStore.totalSize(ctx)
+                } catch (_: Throwable) {}
+                m
+            }
+            report = report.copy(catSizes = sizes)
+            AppState.cleanSizes = sizes
+            scan = scan.copy(cat = false)
+        }
+
+        if (needJunk) {
+            val junk = withContext(Dispatchers.IO) { try { CleanScan.junk(ctx) } catch (_: Throwable) { emptyList() } }
+            report = report.copy(junk = junk)
+            selected = selected.filter { k -> junk.any { it.item.key == k } }.toSet()
+            scan = scan.copy(junk = false)
+        }
+
+        if (needApps) {
+            val hasUsage = withContext(Dispatchers.IO) { try { repo.hasUsageAccess() } catch (_: Throwable) { false } }
+            report = report.copy(hasUsageAccess = hasUsage)
+            val usages = withContext(Dispatchers.IO) {
+                try { repo.appUsages().filter { !it.system } } catch (_: Throwable) { emptyList() }
+            }
+            report = report.copy(apps = usages, specials = specialOf(usages), hasUsageAccess = hasUsage)
+            scan = scan.copy(apps = false)
+        }
+
+        if (needDup) {
+            val dups = withContext(Dispatchers.IO) { try { CleanScan.duplicates() } catch (_: Throwable) { emptyList() } }
+            report = report.copy(duplicates = dups)
+            scan = scan.copy(dup = false)
+        }
+
+        if (needLarge) {
+            val large = withContext(Dispatchers.IO) { try { CleanScan.largeFiles() } catch (_: Throwable) { emptyList() } }
+            report = report.copy(large = large)
+            selectedLarge = selectedLarge.filter { k -> large.any { it.key == k } }.toSet()
+            scan = scan.copy(large = false)
+        }
+        AppState.cleanDirty = false
+    }
+
+    // 从系统授权页回来只重新检测权限/应用占用，不把整个页面清空重扫。
     val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_RESUME && report != null) refresh++
+            if (e == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    delay(450)
+                    val current = report
+                    val hasUsage = repo.hasUsageAccess()
+                    val hasAll = AppStorage.allFilesAccess()
+                    if (current.hasUsageAccess != hasUsage || current.hasAllFiles != hasAll) {
+                        report = current.copy(hasUsageAccess = hasUsage, hasAllFiles = hasAll)
+                    }
+                    if (hasUsage && !current.hasUsageAccess || hasAll && !current.hasAllFiles) {
+                        val usages = withContext(Dispatchers.IO) {
+                            try { repo.appUsages().filter { !it.system } } catch (_: Throwable) { emptyList() }
+                        }
+                        val now = report
+                        report = now.copy(apps = usages, specials = specialOf(usages), hasUsageAccess = hasUsage, hasAllFiles = hasAll)
+                    }
+                }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
-    val reportNow = report
+    val filteredSpecials = report.specials.filter {
+        appQuery.isBlank() || it.label.contains(appQuery, true) || it.packageName.contains(appQuery, true)
+    }
+    val filteredApps = report.apps.filter {
+        appQuery.isBlank() || it.label.contains(appQuery, true) || it.packageName.contains(appQuery, true)
+    }
+
     Scaffold(
         containerColor = BgDeep,
         topBar = {
@@ -148,8 +261,8 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                     Column {
                         Text("清理中心", fontSize = 18.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            if (reportNow == null) "正在扫描存储…"
-                            else "已用 ${reportNow.storage.used.toSizeText()} / 共 ${reportNow.storage.total.toSizeText()}",
+                            if (report.storage.total <= 0) "正在读取存储…"
+                            else "已用 ${report.storage.used.toSizeText()} / 共 ${report.storage.total.toSizeText()}",
                             fontSize = 11.sp, color = TextDim
                         )
                     }
@@ -163,8 +276,8 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
         },
         bottomBar = {
             if (selected.isNotEmpty() || selectedLarge.isNotEmpty()) {
-                val chosenJunk = reportNow?.junk?.filter { selected.contains(it.item.key) }.orEmpty()
-                val chosenLarge = reportNow?.large?.filter { selectedLarge.contains(it.key) }.orEmpty()
+                val chosenJunk = report.junk.filter { selected.contains(it.item.key) }
+                val chosenLarge = report.large.filter { selectedLarge.contains(it.key) }
                 val bytes = chosenJunk.sumOf { it.item.size } + chosenLarge.sumOf { it.size }
                 Surface(color = SurfaceDark) {
                     Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -179,130 +292,198 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
             }
         }
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            if (loading || reportNow == null) {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = BrandBlue) }
-            } else {
-                LazyColumn(Modifier.fillMaxSize(), state = listState) {
-                    item { StorageOverview(reportNow) }
-                    item {
-                        OneTapCard(reportNow, onClean = {
-                            if (reportNow.safeJunk.isEmpty()) toast = "没有可一键清理的安全垃圾"
-                            else confirmClean = true
-                        })
-                    }
+        LazyColumn(Modifier.fillMaxSize().padding(padding), state = listState) {
+            item { StorageOverview(report) }
 
-                    item { SectionTitle("应用占用与专清") }
-                    if (!reportNow.hasUsageAccess) {
-                        item {
-                            PermissionCard {
-                                try {
-                                    ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                } catch (_: Throwable) { toast = "系统没有提供使用情况访问设置页" }
+            item {
+                OneTapCard(report, scan.junk, onClean = {
+                    if (report.safeJunk.isEmpty()) toast = "没有可一键清理的安全垃圾"
+                    else confirmClean = true
+                })
+            }
+
+            item { SectionTitle("应用占用与专清") }
+            item {
+                OutlinedTextField(
+                    value = appQuery, onValueChange = { appQuery = it },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    singleLine = true,
+                    label = { Text("搜索应用", fontSize = 11.sp) },
+                    placeholder = { Text("应用名称或包名", fontSize = 11.sp) },
+                    leadingIcon = { Icon(Icons.Filled.Search, null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (appQuery.isNotEmpty()) IconButton(onClick = { appQuery = "" }) {
+                            Icon(Icons.Filled.Close, null, modifier = Modifier.size(16.dp))
+                        }
+                    },
+                    textStyle = LocalTextStyle.current.copy(fontSize = 13.sp)
+                )
+            }
+            if (!report.hasAllFiles) {
+                item {
+                    PermissionCard(
+                        "需要「所有文件访问」才能读取应用缓存",
+                        "没有这个权限，只能看到安装包大小；开启后才能显示 Android/data 里的缓存并按应用清理。",
+                        "去开启所有文件访问",
+                        open = {
+                            try {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, android.net.Uri.parse("package:" + ctx.packageName))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            } catch (_: Throwable) {
+                                try { ctx.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Throwable) {}
                             }
                         }
-                    }
-                    if (reportNow.specials.isNotEmpty()) {
-                        item { SubTitle("常用应用专清（点进去由系统存储管理清理，返回自动刷新）") }
-                        items(count = reportNow.specials.size) { idx -> AppUsageRow(reportNow.specials[idx], "去清理") { FileOps.openAppInfo(ctx, reportNow.specials[idx].packageName) } }
-                    }
-                    item { SubTitle("全部应用占用（${reportNow.apps.size} 个，按占用排序）") }
-                    items(count = reportNow.apps.size) { idx ->
-                        val a = reportNow.apps[idx]
-                        AppUsageRow(a, "存储") { FileOps.openAppInfo(ctx, a.packageName) }
-                    }
-
-                    item { SectionTitle("推荐清理") }
-                    item { JumpCard(Icons.Filled.DeleteSweep, "垃圾文件", "${reportNow.junk.size} 项 · 安全可清 ${reportNow.safeSize.toSizeText()}", "立即清理") {
-                        if (reportNow.safeJunk.isEmpty()) toast = "没有可一键清理的安全垃圾，可在下方逐项勾选"
-                        else confirmClean = true
-                    } }
-                    item { JumpCard(Icons.Filled.ContentCopy, "重复文件", "${reportNow.duplicates.size} 组 · 可省 ${reportNow.dupSize.toSizeText()}", "去查看") { toast = "重复文件分组在下方，可直接“只留最新”" } }
-                    item { JumpCard(Icons.Filled.FolderOpen, "大文件", "${reportNow.large.size} 个 · ${reportNow.largeSize.toSizeText()}", "去查看") { toast = "大文件列表在下方，可勾选后清理" } }
-
-                    item { SectionTitle("专项清理") }
-                    item {
-                        val order = listOf(Cat.IMAGE, Cat.VIDEO, Cat.AUDIO, Cat.DOC, Cat.ARCHIVE, Cat.APP)
-                        Column(Modifier.padding(horizontal = 16.dp)) {
-                            order.chunked(3).forEach { row ->
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    row.forEach { c ->
-                                        val size = reportNow.catSizes[c] ?: 0L
-                                        Surface(
-                                            modifier = Modifier.weight(1f).clickable {
-                                                if (c == Cat.APP) nav.push(Screen.CatList(Cat.APP))
-                                                else nav.push(Screen.CleanCat(c))
-                                            },
-                                            shape = RoundedCornerShape(16.dp), color = SurfaceDark
-                                        ) {
-                                            Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Icon(catIcon(c), null, tint = catColor(c), modifier = Modifier.size(24.dp))
-                                                Spacer(Modifier.height(6.dp))
-                                                Text(c.title, fontSize = 12.sp)
-                                                Text(size.toSizeText(), fontSize = 10.sp, color = TextDim, maxLines = 1)
-                                            }
-                                        }
-                                    }
-                                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                                }
-                                Spacer(Modifier.height(10.dp))
-                            }
-                        }
-                    }
-
-                    item { SectionTitle("垃圾与临时文件") }
-                    if (reportNow.junk.isEmpty()) item { EmptyHint("没有发现临时/日志/空文件") }
-                    items(count = reportNow.junk.size) { idx ->
-                        val j = reportNow.junk[idx]
-                        JunkRow(j, selected.contains(j.item.key)) {
-                            selected = if (selected.contains(j.item.key)) selected - j.item.key else selected + j.item.key
-                        }
-                    }
-
-                    item { SectionTitle("重复文件（内容完全相同）") }
-                    if (reportNow.duplicates.isEmpty()) item { EmptyHint("没有发现 1MB 以上的完全重复文件") }
-                    items(count = reportNow.duplicates.size) { idx ->
-                        val g = reportNow.duplicates[idx]
-                        DuplicateCard(g, onKeepNewest = { confirmDup = g })
-                    }
-
-                    item { SectionTitle("大文件（超过 100MB，默认不勾选）") }
-                    if (reportNow.large.isEmpty()) item { EmptyHint("没有发现 100MB 以上的单个文件") }
-                    items(count = reportNow.large.size) { idx ->
-                        val f = reportNow.large[idx]
-                        LargeRow(f, selectedLarge.contains(f.key), {
-                            selectedLarge = if (selectedLarge.contains(f.key)) selectedLarge - f.key else selectedLarge + f.key
-                        }, { confirmLarge = f })
-                    }
-
-                    item { SectionTitle("自动清理") }
-                    item { AutoCleanCard(autoOn, autoHours, onToggle = { on ->
-                        autoOn = on
-                        AutoClean.set(ctx, on, autoHours)
-                        toast = if (on) "已开启：每 ${autoHours} 小时检查一次（系统可能顺延）" else "已关闭自动清理"
-                    }, onHours = { h ->
-                        autoHours = h
-                        if (autoOn) AutoClean.set(ctx, true, h)
-                        toast = "自动清理间隔已设为 ${h} 小时"
-                    }) }
-
-                    item { Spacer(Modifier.height(80.dp)) }
+                    )
                 }
             }
+            if (!report.hasUsageAccess) {
+                item {
+                    PermissionCard(
+                        "应用数据统计需要「使用情况访问」",
+                        "不开也能清理垃圾和缓存；开启后会显示每个应用的数据/缓存大小。刚在系统里打开的话，返回后会自动检测。",
+                        "去系统设置开启",
+                        open = {
+                            try {
+                                ctx.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            } catch (_: Throwable) { toast = "系统没有提供使用情况访问设置页" }
+                        },
+                        recheck = {
+                            scope.launch {
+                                val now = repo.hasUsageAccess()
+                                report = report.copy(hasUsageAccess = now)
+                                if (now) {
+                                    val usages = withContext(Dispatchers.IO) { repo.appUsages().filter { !it.system } }
+                                    report = report.copy(apps = usages, specials = specialOf(usages), hasUsageAccess = true)
+                                    toast = "已检测到使用情况访问，应用数据已刷新"
+                                } else toast = "还没有检测到授权，请在系统页面确认开关已打开"
+                            }
+                        }
+                    )
+                }
+            }
+            if (scan.apps) item { ScanBar("正在读取已安装应用…") }
+            if (filteredSpecials.isNotEmpty()) {
+                item { SubTitle("常用应用专清（点应用看缓存和文件，返回不会重扫）") }
+                items(count = filteredSpecials.size) { i ->
+                    AppUsageRow(filteredSpecials[i], "去清理") { nav.push(Screen.AppClean(filteredSpecials[i].packageName)) }
+                }
+            }
+            item { SubTitle("全部应用（${filteredApps.size} 个，按占用排序）") }
+            if (!scan.apps && filteredApps.isEmpty()) item { EmptyHint(if (appQuery.isBlank()) "没有读取到已安装应用" else "没有匹配「$appQuery」的应用") }
+            items(count = filteredApps.size) { i ->
+                AppUsageRow(filteredApps[i], "清理") { nav.push(Screen.AppClean(filteredApps[i].packageName)) }
+            }
+
+            item { SectionTitle("推荐清理") }
+            item {
+                JumpCard(Icons.Filled.DeleteSweep, "垃圾文件", "${report.junk.size} 项 · 安全可清 ${report.safeSize.toSizeText()}", if (scan.junk) "扫描中" else "立即清理") {
+                    if (scan.junk) toast = "还在扫描，稍等一下"
+                    else if (report.safeJunk.isEmpty()) toast = "没有可一键清理的安全垃圾，可在下方逐项勾选"
+                    else confirmClean = true
+                }
+            }
+            item {
+                JumpCard(Icons.Filled.ContentCopy, "重复文件", "${report.duplicates.size} 组 · 可省 ${report.dupSize.toSizeText()}", if (scan.dup) "扫描中" else "去查看") {
+                    toast = if (scan.dup) "还在扫描重复文件，稍等一下" else "重复文件分组在下方，可直接“只留最新”"
+                }
+            }
+            item {
+                JumpCard(Icons.Filled.FolderOpen, "大文件", "${report.large.size} 个 · ${report.largeSize.toSizeText()}", if (scan.large) "扫描中" else "去查看") {
+                    toast = if (scan.large) "还在扫描大文件，稍等一下" else "大文件列表在下方，可勾选后清理"
+                }
+            }
+
+            item { SectionTitle("专项清理") }
+            item {
+                val order = listOf(Cat.IMAGE, Cat.VIDEO, Cat.AUDIO, Cat.DOC, Cat.ARCHIVE, Cat.APP)
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    order.chunked(3).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEach { c ->
+                                val size = report.catSizes[c] ?: 0L
+                                Surface(
+                                    modifier = Modifier.weight(1f).clickable {
+                                        if (c == Cat.APP) nav.push(Screen.CatList(Cat.APP))
+                                        else nav.push(Screen.CleanCat(c))
+                                    },
+                                    shape = RoundedCornerShape(16.dp), color = SurfaceDark
+                                ) {
+                                    Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(catIcon(c), null, tint = catColor(c), modifier = Modifier.size(24.dp))
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(c.title, fontSize = 12.sp)
+                                        Text(if (scan.cat) "统计中" else size.toSizeText(), fontSize = 10.sp, color = TextDim, maxLines = 1)
+                                    }
+                                }
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+            }
+
+            item { SectionTitle("垃圾与临时文件") }
+            if (scan.junk) item { ScanBar("正在扫描垃圾、空文件和应用缓存…") }
+            else if (report.junk.isEmpty()) item { EmptyHint("没有发现临时/日志/空文件") }
+            if (!scan.junk) {
+                items(count = report.junk.size) { i ->
+                    val j = report.junk[i]
+                    JunkRow(j, selected.contains(j.item.key)) {
+                        selected = if (selected.contains(j.item.key)) selected - j.item.key else selected + j.item.key
+                    }
+                }
+            }
+
+            item { SectionTitle("重复文件（内容完全相同）") }
+            if (scan.dup) item { ScanBar("正在按大小/头哈希/SHA-256 比对…") }
+            else if (report.duplicates.isEmpty()) item { EmptyHint("没有发现 1MB 以上的完全重复文件") }
+            if (!scan.dup) {
+                items(count = report.duplicates.size) { i ->
+                    DuplicateCard(report.duplicates[i]) { confirmDup = report.duplicates[i] }
+                }
+            }
+
+            item { SectionTitle("大文件（超过 100MB，默认不勾选）") }
+            if (scan.large) item { ScanBar("正在查找 100MB 以上的文件…") }
+            else if (report.large.isEmpty()) item { EmptyHint("没有发现 100MB 以上的单个文件") }
+            if (!scan.large) {
+                items(count = report.large.size) { i ->
+                    val f = report.large[i]
+                    LargeRow(f, selectedLarge.contains(f.key), {
+                        selectedLarge = if (selectedLarge.contains(f.key)) selectedLarge - f.key else selectedLarge + f.key
+                    }, { confirmLarge = f })
+                }
+            }
+
+            item { SectionTitle("自动清理") }
+            item {
+                AutoCleanCard(autoOn, autoHours, onToggle = { on ->
+                    autoOn = on
+                    AutoClean.set(ctx, on, autoHours)
+                    toast = if (on) "已开启：每 ${autoHours} 小时检查一次（系统可能顺延）" else "已关闭自动清理"
+                }, onHours = { h ->
+                    autoHours = h
+                    if (autoOn) AutoClean.set(ctx, true, h)
+                    toast = "自动清理间隔已设为 ${h} 小时"
+                })
+            }
+
+            item { Spacer(Modifier.height(80.dp)) }
         }
     }
 
     if (confirmClean) {
         val oneTap = selected.isEmpty() && selectedLarge.isEmpty()
-        val chosenJunk = reportNow?.let { r ->
-            r.junk.filter { selected.contains(it.item.key) || (oneTap && it.level == "安全") }
-        }.orEmpty()
-        val chosenLarge = reportNow?.let { r -> r.large.filter { selectedLarge.contains(it.key) } }.orEmpty()
+        val chosenJunk = report.junk.filter { selected.contains(it.item.key) || (oneTap && it.level == "安全") }
+        val chosenLarge = report.large.filter { selectedLarge.contains(it.key) }
         val chosen = chosenJunk + chosenLarge.map { CleanItem(it, "谨慎", "大文件，清理前请确认") }
         val bytes = chosen.sumOf { it.item.size }
         ConfirmDialog(
             title = if (oneTap) "一键清理安全垃圾" else "清理选中项",
-            text = "将清理 ${chosen.size} 项，约 ${bytes.toSizeText()}。只处理临时/日志/空文件和你勾选的内容；照片、聊天记录、文档不会动。",
+            text = "将清理 ${chosen.size} 项，约 ${bytes.toSizeText()}。只处理临时/日志/空文件、应用缓存和你勾选的内容；照片、聊天记录、账号数据不会动。",
             confirmText = "清理", danger = true,
             onDismiss = { confirmClean = false },
             onConfirm = {
@@ -315,11 +496,16 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                         chosen.forEachIndexed { i, c ->
                             prog = Prog("正在清理", i.toFloat() / chosen.size.coerceAtLeast(1), c.item.name)
                             val f = File(c.item.path)
-                            if (c.item.isDir) {
+                            if (c.reason.startsWith("应用缓存") || c.reason.startsWith("缩略图缓存")) {
+                                val before = try { FileOps.sizeOf(f) } catch (_: Throwable) { 0L }
+                                var all = true
+                                try { f.listFiles()?.forEach { if (!FileOps.deleteRecursive(it)) all = false } } catch (_: Throwable) { all = false }
+                                if (all) { ok++; freed += before }
+                            } else if (c.item.isDir) {
                                 val before = try { FileOps.sizeOf(f) } catch (_: Throwable) { 0L }
                                 val fine = if (f.absolutePath == ctx.cacheDir.absolutePath) {
                                     var all = true
-                                    f.listFiles()?.forEach { if (!FileOps.deleteRecursive(it)) all = false }
+                                    try { f.listFiles()?.forEach { if (!FileOps.deleteRecursive(it)) all = false } } catch (_: Throwable) { all = false }
                                     all
                                 } else if (f.listFiles()?.isEmpty() != false) FileOps.deleteRecursive(f) else false
                                 if (fine) { ok++; freed += before }
@@ -331,7 +517,7 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                     prog = null
                     selected = emptySet()
                     refresh++
-                    toast = "已处理 $ok 项，释放/移出 ${freed.toSizeText()}；存储数字已重新读取"
+                    toast = "已处理 $ok 项，释放 ${freed.toSizeText()}；存储数字已重新读取"
                 }
             }
         )
@@ -346,9 +532,7 @@ fun CleanupScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
                 confirmDup = null
                 scope.launch {
                     prog = Prog("正在清理重复文件", 0f, g.files.firstOrNull()?.name ?: "")
-                    withContext(Dispatchers.IO) {
-                        FileOps.deleteToTrash(ctx, g.files.drop(1).map { it.copy(name = it.name) })
-                    }
+                    withContext(Dispatchers.IO) { FileOps.deleteToTrash(ctx, g.files.drop(1)) }
                     prog = null
                     refresh++
                     toast = "已把 ${g.files.size - 1} 份重复文件移入回收站"
@@ -387,11 +571,11 @@ private fun StorageOverview(r: CleanReport) {
     Surface(Modifier.padding(16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = SurfaceDark) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${(ratio * 100).toInt()}%", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = if (ratio > .9f) DangerRed else BrandBlue)
+                Text(if (r.storage.total > 0) "${(ratio * 100).toInt()}%" else "…", fontSize = 36.sp, fontWeight = FontWeight.Bold, color = if (ratio > .9f) DangerRed else BrandBlue)
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("已用 ${r.storage.used.toSizeText()}", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text("剩余 ${r.storage.free.toSizeText()} · 共 ${r.storage.total.toSizeText()}", fontSize = 11.sp, color = TextDim)
+                    Text(if (r.storage.total > 0) "已用 ${r.storage.used.toSizeText()}" else "正在读取存储", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(if (r.storage.total > 0) "剩余 ${r.storage.free.toSizeText()} · 共 ${r.storage.total.toSizeText()}" else "稍后自动刷新", fontSize = 11.sp, color = TextDim)
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -404,27 +588,39 @@ private fun StorageOverview(r: CleanReport) {
 }
 
 @Composable
-private fun OneTapCard(r: CleanReport, onClean: () -> Unit) {
+private fun OneTapCard(r: CleanReport, scanning: Boolean, onClean: () -> Unit) {
     Surface(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = SurfaceDark) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.CleaningServices, null, tint = BrandBlue, modifier = Modifier.size(30.dp))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(if (r.safeSize > 0) "可一键清理 ${r.safeSize.toSizeText()}" else "暂无可一键清理的安全垃圾", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text("临时文件、日志、空文件；不碰照片/聊天/文档", fontSize = 10.sp, color = TextDim)
+                Text(
+                    when {
+                        scanning -> "正在扫描可清理项…"
+                        r.safeSize > 0 -> "可一键清理 ${r.safeSize.toSizeText()}"
+                        else -> "暂无可一键清理的安全垃圾"
+                    },
+                    fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+                )
+                Text("临时文件、日志、空文件、应用缓存；不碰照片/聊天/账号", fontSize = 10.sp, color = TextDim)
             }
-            Button(onClick = onClean, shape = RoundedCornerShape(12.dp)) { Text("清理") }
+            Button(onClick = onClean, enabled = !scanning, shape = RoundedCornerShape(12.dp)) { Text("清理") }
         }
     }
 }
 
 @Composable
-private fun PermissionCard(onOpen: () -> Unit) {
+private fun PermissionCard(title: String, text: String, action: String, open: () -> Unit, recheck: (() -> Unit)? = null) {
     Surface(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth(), shape = RoundedCornerShape(14.dp), color = WarnAmber.copy(alpha = .10f)) {
         Column(Modifier.padding(12.dp)) {
-            Text("应用数据统计需要“使用情况访问”权限", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text("不开也能用垃圾清理，但只能看到安装包大小，不能显示每个应用的数据/缓存。", fontSize = 10.sp, color = TextDim)
-            TextButton(onClick = onOpen, contentPadding = PaddingValues(0.dp)) { Text("去系统设置开启") }
+            Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(text, fontSize = 10.sp, color = TextDim)
+            Row {
+                TextButton(onClick = open, contentPadding = PaddingValues(0.dp)) { Text(action, fontSize = 12.sp) }
+                if (recheck != null) {
+                    TextButton(onClick = recheck, contentPadding = PaddingValues(start = 10.dp)) { Text("重新检测", fontSize = 12.sp) }
+                }
+            }
         }
     }
 }
@@ -531,6 +727,15 @@ private fun AutoCleanCard(on: Boolean, hours: Int, onToggle: (Boolean) -> Unit, 
                 Text("系统可能为省电顺延执行时间；打开 App 时也会自动补一次。", fontSize = 9.sp, color = TextDim)
             }
         }
+    }
+}
+
+@Composable
+private fun ScanBar(text: String) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = BrandBlue)
+        Spacer(Modifier.width(9.dp))
+        Text(text, fontSize = 11.sp, color = TextDim)
     }
 }
 
