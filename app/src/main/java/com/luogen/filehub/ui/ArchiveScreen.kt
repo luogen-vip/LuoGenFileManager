@@ -303,14 +303,10 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                     dir.mkdirs()
                     val r = ArchiveUtil.extractOne(file, entry.name, dir, password)
                     if (!r.ok) throw IllegalStateException(r.message)
-                    val safe = entry.name.substringAfterLast('/')
-                    // entry.name 里可能有 ../：只按最后一段找落盘结果，别拿原始路径去拼
-                    val made = File(dir, entry.name.substringAfterLast('/'))
-                    when {
-                        made.isFile -> made
-                        File(dir, safe).isFile -> File(dir, safe)
-                        else -> dir.listFiles()?.firstOrNull { it.isFile }
-                    }
+                    // 多层路径必须按安全相对路径找；只按最后一段会在缓存根目录扑空
+                    val resolved = com.luogen.filehub.data.SafePath.resolve(dir, entry.name)
+                    resolved?.takeIf { it.isFile }
+                        ?: dir.walkTopDown().firstOrNull { it.isFile }
                 } catch (t: Throwable) {
                     pwdIssue = t
                     null
@@ -379,9 +375,12 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                 try { ArchiveUtil.extractOne(file, entry.name, cache, password) } catch (_: Throwable) { null }
             }
             prog = null
-            // safeTarget 可能把同名项改成 name(1)，按目录里实际落盘的文件找
-            val target = File(cache, com.luogen.filehub.data.NameSanitizer.file(entry.name.substringAfterLast('/'), "entry"))
-                .let { if (it.isFile) it else cache.listFiles()?.firstOrNull { f -> f.isFile } }
+            // 条目名可能是 a/b/App.kt 这种多层路径，safeTarget 会把目录结构原样落在 cache 下；
+            // 不能只按最后一段文件名去 cache 根目录找，否则多层条目会“解压成功但预览找不到”。
+            // 先用 SafePath 还原安全相对路径；safeTarget 若因同名改成 name(1)，再递归兜底找。
+            val direct = com.luogen.filehub.data.SafePath.resolve(cache, entry.name)
+            val target = direct?.takeIf { it.isFile }
+                ?: cache.walkTopDown().firstOrNull { it.isFile }
             if (target != null && target.exists() && target.isFile) {
                 pendingEntry = null
                 openItem(
@@ -395,7 +394,11 @@ fun ArchiveViewerScreen(ctx: Context, nav: NavStack, path: String) {
                     emptyList()
                 )
             } else {
-                toast = r?.message ?: "这个条目解不出来：可能加密了，或者本身已损坏"
+                toast = when {
+                    r == null -> "这个条目解不出来：可能加密了，或者本身已损坏"
+                    !r.ok -> "预览失败：${r.message}"
+                    else -> "已经解出内容，但没找到可预览的文件，请改用“解压到 Download”"
+                }
             }
         }
     }
