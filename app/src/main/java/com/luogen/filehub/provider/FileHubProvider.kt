@@ -60,7 +60,10 @@ class FileHubProvider : DocumentsProvider() {
     /** 只允许访问外部存储里的真实文件，防止路径穿越到应用私有目录 */
     private fun allowed(f: File): Boolean {
         val p = try { f.canonicalPath } catch (_: Throwable) { f.absolutePath }
-        return p.startsWith("/storage/") || p == Environment.getExternalStorageDirectory().canonicalPath
+        // U 盘/OTG 的卷经常是 /storage/XXXX-XXXX 的软链，canonicalPath 会落到 /mnt/media_rw；
+        // 这两个前缀都要放行，否则系统安装器拿到 uri 后 openDocument 会失败
+        return p.startsWith("/storage/") || p.startsWith("/mnt/media_rw/") ||
+            p == Environment.getExternalStorageDirectory().canonicalPath
     }
 
     private fun fileOf(documentId: String): File {

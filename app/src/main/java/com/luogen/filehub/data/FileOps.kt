@@ -11,6 +11,24 @@ import java.io.File
 
 object FileOps {
 
+    /**
+     * 给系统安装器/别的应用的 content:// 地址：
+     * 先用 FileProvider（应用私有目录、主存储 Download 等）；
+     * U 盘/OTG/SD 卡这类 FileProvider 覆盖不到的卷，退回我们自己的 DocumentsProvider。
+     * 两者都是 content://，系统安装器都能读，不再要求用户先复制到 Download。
+     */
+    private fun contentUriFor(ctx: Context, f: File): Uri? {
+        return try {
+            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+        } catch (_: Throwable) {
+            try {
+                com.luogen.filehub.provider.FileHubProvider.uriFor(ctx, f)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
     /** 最近一次复制/移动的失败原因（全成功时为 null），给界面提示用 */
     var lastOpError: String? = null
         private set
@@ -454,7 +472,7 @@ object FileOps {
             val f = File(item.path)
             if (f.exists() && !f.isDirectory) {
                 try {
-                    uris.add(FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f))
+                    contentUriFor(ctx, f)?.let { uris.add(it) }
                 } catch (_: Throwable) {}
             }
         }
@@ -477,11 +495,7 @@ object FileOps {
     fun openWith(ctx: Context, path: String, mime: String = "") {
         val f = File(path)
         if (!f.exists()) return
-        val uri = try {
-            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
-        } catch (_: Throwable) {
-            return
-        }
+        val uri = contentUriFor(ctx, f) ?: return
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime.ifEmpty { TypeDetect.mimeOf(f.name) })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -497,11 +511,7 @@ object FileOps {
     fun openWithOther(ctx: Context, path: String, mime: String = ""): Boolean {
         val f = File(path)
         if (!f.exists()) return false
-        val uri = try {
-            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
-        } catch (_: Throwable) {
-            return false
-        }
+        val uri = contentUriFor(ctx, f) ?: return false
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime.ifEmpty { TypeDetect.mimeOf(f.name) })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -541,11 +551,8 @@ object FileOps {
             } catch (_: Throwable) {}
             return "已跳转授权，请允许安装未知应用后再点一次"
         }
-        val uri = try {
-            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
-        } catch (_: Throwable) {
-            return "这个位置的文件没法交给系统安装器（不在可共享范围内）。把它复制到 Download 后再装。"
-        }
+        val uri = contentUriFor(ctx, f)
+            ?: return "这个位置的文件没法交给系统安装器。把它复制到 Download 后再装。"
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -567,11 +574,7 @@ object FileOps {
         val f = File(path)
         if (!f.exists()) return false
         if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) return false
-        val uri = try {
-            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
-        } catch (_: Throwable) {
-            return false
-        }
+        val uri = contentUriFor(ctx, f) ?: return false
         val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
             data = uri
             putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
@@ -598,11 +601,7 @@ object FileOps {
             } catch (_: Throwable) {}
             return false
         }
-        val uri = try {
-            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
-        } catch (_: Throwable) {
-            return false
-        }
+        val uri = contentUriFor(ctx, f) ?: return false
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
