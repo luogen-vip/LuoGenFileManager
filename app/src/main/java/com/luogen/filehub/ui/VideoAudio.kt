@@ -506,15 +506,22 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
             com.luogen.filehub.data.Lgx.containerOf(a) == com.luogen.filehub.data.Lgx.containerOf(b)
         } catch (_: Throwable) { a == b }
     }
-    val sameAsClicked = sameTrack(hub.currentPath(), target0)
-    // 关键：刚点进来、播放器里还是上一首时，页面必须先显示「你点的那首」，
-    // 不能再拿旧队列的 index 去渲染，否则一进来就是上一首的播放页（用户看到的就是“跳回原来那首”）
-    val queuePaths = if (!autoPlay || sameAsClicked) hub.playlist.ifEmpty { paths } else paths
-    val index = if (!autoPlay || sameAsClicked) hub.index.coerceIn(0, queuePaths.lastIndex.coerceAtLeast(0)) else startIdx
+    // 刚点进来时，播放器里可能还是上一首：先用你点的那首顶上；
+    // 一旦本页把队列交给播放器，就必须一直跟随播放器的 index。
+    // 不能每次重组都拿「播放器当前是不是还等于最初点的那首」当开关：下一曲后它必然不相等，
+    // 会被误判成“还没开始播放”，页面就卡在最初那首，导致歌名和封面不跟着下一曲走。
+    var followHubQueue by remember(paths, start) {
+        mutableStateOf(!autoPlay || sameTrack(hub.currentPath(), target0))
+    }
+    val queuePaths = if (followHubQueue) hub.playlist.ifEmpty { paths } else paths
+    val index = if (followHubQueue) hub.index.coerceIn(0, queuePaths.lastIndex.coerceAtLeast(0)) else startIdx
     val currentPath = queuePaths.getOrNull(index) ?: target0
     // 首次进入：如果已经在播同一首就接着看，否则从当前这首开始播
     LaunchedEffect(Unit) {
-        if (!autoPlay) return@LaunchedEffect
+        if (!autoPlay) {
+            followHubQueue = true
+            return@LaunchedEffect
+        }
         val i = start.coerceIn(0, paths.size - 1)
         val target = paths[i]
         val cur = hub.currentPath()
@@ -525,6 +532,9 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
             // 不能让用户再点一次播放键；已经在播就什么都不用做
             if (!hub.playing) hub.ensurePlaying(ctx)
         }
+        // play() 已经把 playlist/index 同步换到点的那首；从这里开始一律跟随播放器，
+        // 下一曲/上一曲/列表点歌时，标题和封面才会一起变。
+        followHubQueue = true
     }
     LaunchedEffect(Unit) {
         while (true) {
@@ -570,12 +580,11 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
 
     LaunchedEffect(currentPath, hub.coverTick) {
         swirl = Prefs.swirl(currentPath)
-        // 同一首歌重新进入/从播放页返回时，内存缓存直接出图；只有真的没缓存才解一次
+        // 同一首歌重新进入/返回时内存缓存直接出图；切到下一曲时先清掉上一曲的封面，
+        // 不能把上一首的图继续挂在下一首上。没缓存时才解一次，解完立刻换。
         val cached = AudioHub.peekCover(currentPath, 400)?.asImageBitmap()
-        if (cached != null) {
-            cover = cached
-            return@LaunchedEffect
-        }
+        cover = cached
+        if (cached != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
             try { AudioHub.coverBitmap(ctx, currentPath, 400)?.asImageBitmap() } catch (_: Throwable) { null }
         }
