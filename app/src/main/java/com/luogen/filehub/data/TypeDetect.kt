@@ -1413,6 +1413,47 @@ object TypeDetect {
         return all.size
     }
 
+    /**
+     * 文件头识别行的中文名。
+     *
+     * 这里必须结合文件名，不能只拿魔术字：ESD、WIM、SWM 共用同一套微软 WIM 容器头
+     * （开头都是 "MSWIM"），只看文件头永远只能得出 WIM。真正的 ESD 系统镜像本身就是
+     * WIM 容器，所以详情里应显示「ESD（微软 WIM 容器）」，而不是干巴巴一个 WIM，
+     * 否则用户会以为软件把 .esd 认错了。
+     */
+    fun magicLabel(name: String, magic: String?): String {
+        if (magic == null) return "无法识别"
+        val lower = name.trim().lowercase()
+        val ext = extOf(lower)
+        val isEsd = ext == "esd" || lower.contains(".esd.")
+        val isSwm = ext == "swm" || lower.contains(".swm.")
+        val isWim = ext == "wim" || lower.contains(".wim.")
+        if (magic.equals("wim", ignoreCase = true)) {
+            return when {
+                isEsd -> "ESD（微软 WIM 容器）"
+                isSwm -> "SWM（WIM 分卷容器）"
+                isWim -> "WIM（微软映像容器）"
+                else -> "WIM 容器（文件头 MSWIM，扩展名不是 .wim/.esd/.swm）"
+            }
+        }
+        if (magic.equals("lgx", ignoreCase = true)) return "LGX1（罗根容器）"
+        return magic.uppercase()
+    }
+
+    /** ESD 与 WIM 共用容器头，详情里补一句解释，避免用户误以为识别错了 */
+    fun containerNote(name: String, magic: String?): String? {
+        if (magic == null || !magic.equals("wim", ignoreCase = true)) return null
+        val lower = name.trim().lowercase()
+        return when {
+            lower.endsWith(".esd") || lower.contains(".esd.") ->
+                "ESD 与 WIM 共用微软 WIM 容器头（MSWIM），单看文件头无法区分；这里按扩展名 .esd 判定为 ESD，文件本身是正常的 Windows 系统镜像。"
+            lower.endsWith(".swm") || lower.contains(".swm.") ->
+                "SWM 是 WIM 的分卷容器，文件头与 WIM 相同；这里按扩展名 .swm 判定为 SWM 分卷。"
+            lower.endsWith(".wim") || lower.contains(".wim.") -> null
+            else -> "文件头是微软 WIM 容器，但扩展名不是 .wim/.esd/.swm；可能是改名文件，按 WIM 容器处理。"
+        }
+    }
+
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
         val lname = name.trim().lowercase()
@@ -1563,6 +1604,8 @@ object TypeDetect {
         if (m == e) return true
         return when (m) {
             "zip" -> e in ZIP_FAMILY
+            // ESD/SWM 就是 WIM 容器，不能提示“扩展名与实际内容不符”
+            "wim" -> e in setOf("wim", "esd", "swm", "001")
             "jpg" -> e in setOf("jpg", "jpeg", "jfif", "jpe")
             "tiff" -> e in setOf("tif", "tiff")
             "heic" -> e in setOf("heic", "heif")
