@@ -9,6 +9,9 @@ import android.os.Environment
 import android.os.StatFs
 import android.os.storage.StorageManager
 import android.app.usage.StorageStatsManager
+import android.app.AppOpsManager
+import android.os.Process
+import com.luogen.filehub.model.AppUsage
 import android.provider.MediaStore
 import com.luogen.filehub.model.Cat
 import com.luogen.filehub.model.FileItem
@@ -110,11 +113,97 @@ class FileRepo(private val ctx: Context) {
         }
     }
 
-    fun images(): List<FileItem> = mergeLgx(withExtless(query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI), Cat.IMAGE), Cat.IMAGE)
+    /**
+     * 系统「图片」媒体库只收编常见照片后缀。下载来的 .img/GEM、TGA/PCX 这些
+     * 明明能当图片看，却不会出现在 MediaStore.Images 里，于是出现
+     * 「搜索能搜到、图片分类里没有」。
+     *
+     * 这里再查 MediaStore.Files 里的这些非典型图片后缀，并用 catOfFile 按真实文件头
+     * 判一次：.img 磁盘镜像不会被混进图片分类，PNG 改名成 .img 又能正常回来。
+     */
+    private fun extraImages(): List<FileItem> {
+        val exts = listOf(
+            "img", "gem", "pnm", "ppm", "pgm", "pbm", "pam", "tga", "targa", "pcx",
+            "qoi", "dds", "xbm", "wbmp", "ff", "farbfeld", "hdr", "exr", "jxl", "jp2"
+        )
+        val sel = exts.joinToString(" OR ") { "LOWER(${MediaStore.MediaColumns.DISPLAY_NAME}) LIKE ?" }
+        val args = exts.map { "%.$it" }.toTypedArray()
+        val rows = query(
+            MediaStore.Files.getContentUri("external"),
+            selection = sel,
+            selectionArgs = args,
+            sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        )
+        return rows.filter { row ->
+            try {
+                !row.isDir && row.path.isNotEmpty() && File(row.path).isFile &&
+                    TypeDetect.catOfFile(File(row.path), row.mime) == Cat.IMAGE
+            } catch (_: Throwable) { false }
+        }
+    }
+
+    /** 同样补 MediaStore 分类页漏收的非典型后缀；按真实内容再判一次类别 */
+    private fun extraByExts(exts: List<String>, cat: Cat): List<FileItem> {
+        if (exts.isEmpty()) return emptyList()
+        val sel = exts.joinToString(" OR ") { "LOWER(${MediaStore.MediaColumns.DISPLAY_NAME}) LIKE ?" }
+        val rows = query(
+            MediaStore.Files.getContentUri("external"),
+            selection = sel,
+            selectionArgs = exts.map { "%.$it" }.toTypedArray(),
+            sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+        )
+        return rows.filter { row ->
+            try {
+                !row.isDir && row.path.isNotEmpty() && File(row.path).isFile &&
+                    TypeDetect.catOfFile(File(row.path), row.mime) == cat
+            } catch (_: Throwable) { false }
+        }
+    }
+
+    /** 把最近 7 天真实存在于常用目录、但媒体库还没收编的文件并进分类 */
+    private fun mergeRecent(base: List<FileItem>, cat: Cat): List<FileItem> {
+        val extra = try { existingOnly(LocalScan.recentByCat(cat)) } catch (_: Throwable) { emptyList() }
+        return mergeExtra(base, extra)
+    }
+
+    private fun mergeExtra(base: List<FileItem>, extra: List<FileItem>): List<FileItem> {
+        if (extra.isEmpty()) return base
+        val seen = HashSet<String>(base.size + extra.size)
+        val merged = ArrayList<FileItem>(base.size + extra.size)
+        base.forEach { if (seen.add(it.path)) merged.add(it) }
+        extra.forEach { if (seen.add(it.path)) merged.add(it) }
+        return merged
+    }
+
+    fun images(): List<FileItem> {
+        val base = query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+        val extra = existingOnly(extraImages())
+        if (extra.isEmpty()) return mergeLgx(mergeRecent(withExtless(existingOnly(base), Cat.IMAGE), Cat.IMAGE), Cat.IMAGE)
+        val seen = HashSet<String>(base.size + extra.size)
+        val merged = ArrayList<FileItem>(base.size + extra.size)
+        base.forEach { if (seen.add(it.path)) merged.add(it) }
+        extra.forEach { if (seen.add(it.path)) merged.add(it) }
+        return mergeLgx(mergeRecent(withExtless(existingOnly(merged), Cat.IMAGE), Cat.IMAGE), Cat.IMAGE)
+    }
     // 音频/视频条目数量有限，逐条核对磁盘真实存在：媒体库删完常留“幽灵记录”，
     // 点开就报“文件不存在”，删也删不掉，还会过一会儿自己冒出来
-    fun videos(): List<FileItem> = existingOnly(mergeLgx(withExtless(query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI), Cat.VIDEO), Cat.VIDEO))
-    fun audios(): List<FileItem> = existingOnly(mergeLgx(withExtless(query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI), Cat.AUDIO), Cat.AUDIO))
+    fun videos(): List<FileItem> {
+        val base = query(MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+        val extra = existingOnly(extraByExts(
+            listOf("mkv", "m2ts", "mts", "ts", "flv", "rmvb", "rm", "asf", "wmv", "f4v", "ogv", "3gp", "webm"),
+            Cat.VIDEO
+        ))
+        return existingOnly(mergeLgx(mergeRecent(withExtless(existingOnly(mergeExtra(base, extra)), Cat.VIDEO), Cat.VIDEO), Cat.VIDEO))
+    }
+
+    fun audios(): List<FileItem> {
+        val base = query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI)
+        val extra = existingOnly(extraByExts(
+            listOf("flac", "ape", "wma", "opus", "amr", "m4b", "aiff", "aif", "dsf", "dff", "ogg", "oga"),
+            Cat.AUDIO
+        ))
+        return existingOnly(mergeLgx(mergeRecent(withExtless(existingOnly(mergeExtra(base, extra)), Cat.AUDIO), Cat.AUDIO), Cat.AUDIO))
+    }
 
     /**
      * 罗根容器（.lgxi/.lgxv/.lgxa/…）的 MIME 是我们自己注册的 vnd 类型，
@@ -229,7 +318,7 @@ class FileRepo(private val ctx: Context) {
         )
         val alive = existingOnly(merged)
         // 媒体库偶尔把 DATE_MODIFIED 记成 0，按时间排序时会沉底、被误认为最旧：用磁盘真实时间补上
-        return alive.map { it2 ->
+        return mergeRecent(alive, Cat.DOC).map { it2 ->
             if (it2.modified > 0) it2 else {
                 val t = try { File(it2.path).lastModified() } catch (_: Throwable) { 0L }
                 if (t > 0) it2.copy(modified = t) else it2
@@ -253,7 +342,7 @@ class FileRepo(private val ctx: Context) {
                     modified = if (cur.modified <= 0L) d.modified else cur.modified
                 )
         }
-        return mergeLgx(withExtless(existingOnly(byPath.values.toList()), Cat.ARCHIVE), Cat.ARCHIVE)
+        return mergeLgx(mergeRecent(withExtless(existingOnly(byPath.values.toList()), Cat.ARCHIVE), Cat.ARCHIVE), Cat.ARCHIVE)
     }
 
     /** 只查 .apk，避免每次刷新都把一万多条媒体记录全扫一遍；同时剔除已被删掉的文件 */
@@ -266,11 +355,11 @@ class FileRepo(private val ctx: Context) {
         )
         // 极少数机型/ROM 不支持 LOWER 选择时，退回完整媒体列表，绝不把安装包页变成空白
         val rows = if (fast.isEmpty()) allMediaFiles().filter(apkFilter) else fast
-        return withExtless(
+        return mergeRecent(withExtless(
             existingOnly(rows)
                 .map { it.copy(modified = File(it.path).lastModified().takeIf { m -> m > 0 } ?: it.modified) },
             Cat.APP
-        ).sortedByDescending { it.modified }
+        ), Cat.APP).sortedByDescending { it.modified }
     }
 
     /** 数据库/附属日志这类系统文件不该混进「下载」列表（就是 .db 老是跳到最上面的原因） */
@@ -395,6 +484,55 @@ class FileRepo(private val ctx: Context) {
         } catch (_: Exception) {
         }
         return list.sortedBy { it.label.lowercase() }
+    }
+
+    /** 是否拿到「使用情况访问」权限；没有就只能显示安装包大小，不能冒充能读全部应用数据 */
+    fun hasUsageAccess(): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return false
+        return try {
+            val ops = ctx.getSystemService(AppOpsManager::class.java)
+            ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), ctx.packageName) == AppOpsManager.MODE_ALLOWED
+        } catch (_: Throwable) { false }
+    }
+
+    /**
+     * 每个已安装应用的真实占用：APK + 数据 + 缓存。
+     * 需要用户在系统「使用情况访问」里授权；未授权时退回安装包大小，绝不编造数据大小。
+     */
+    fun appUsages(): List<AppUsage> {
+        val ssm = if (Build.VERSION.SDK_INT >= 26) ctx.getSystemService(StorageStatsManager::class.java) else null
+        val canStats = hasUsageAccess() && ssm != null
+        val out = ArrayList<AppUsage>()
+        try {
+            val apps = pm.getInstalledApplications(PackageManager.GET_META_DATA)
+            for (ai in apps) {
+                val label = try { pm.getApplicationLabel(ai).toString() } catch (_: Throwable) { ai.packageName }
+                val apk = apkSizeOf(ai.publicSourceDir ?: ai.sourceDir ?: "")
+                var data = 0L
+                var cache = 0L
+                var appBytes = apk
+                if (canStats) {
+                    try {
+                        val stats = ssm!!.queryStatsForPackage(
+                            StorageManager.UUID_DEFAULT, ai.packageName, Process.myUserHandle()
+                        )
+                        appBytes = stats.appBytes
+                        data = stats.dataBytes
+                        cache = stats.cacheBytes
+                    } catch (_: Throwable) {}
+                }
+                out.add(AppUsage(
+                    packageName = ai.packageName,
+                    label = label,
+                    total = appBytes + data + cache,
+                    dataBytes = data,
+                    cacheBytes = cache,
+                    apkBytes = appBytes,
+                    system = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                ))
+            }
+        } catch (_: Throwable) {}
+        return out.sortedByDescending { it.total }
     }
 
     private fun apkSizeOf(path: String): Long {

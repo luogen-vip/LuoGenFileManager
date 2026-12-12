@@ -35,11 +35,17 @@ object LocalScan {
     private var bareLoaded = false
     private var bareBuilding = false
 
+    private var recAt = 0L
+    private var recCache: Map<Cat, List<FileItem>> = emptyMap()
+    private var recLoaded = false
+    private var recBuilding = false
+
     fun invalidate() {
         synchronized(lock) {
             docAt = 0L
             arcAt = 0L
             bareAt = 0L
+            recAt = 0L
         }
     }
 
@@ -128,6 +134,93 @@ object LocalScan {
         }
         walk(root, 0)
         return map.mapValues { (_, v) -> v.sortedByDescending { it.modified } }
+    }
+
+    // ---------------- 最近文件兜底（所有分类共用） ----------------
+
+    /**
+     * 刚下载/刚改名/刚新建的文件，MediaStore 对应分类经常还没收编：
+     * 搜索能搜到，但图片/视频/音频/文档/压缩包分类里没有。
+     * 这里只翻最近 7 天、常用目录两层，按真实文件头分类，再并进对应分类。
+     * 有缓存和后台重建，正常滑动不会每次都全盘走一遍。
+     */
+    fun recentByCat(cat: Cat): List<FileItem> {
+        val now = System.currentTimeMillis()
+        val ready: Boolean
+        val empty: Boolean
+        synchronized(lock) {
+            if (!recLoaded) {
+                recLoaded = true
+                recCache = emptyMap()
+                recAt = 0L
+            }
+            ready = recAt > 0 && now - recAt < TTL
+            empty = recCache.isEmpty()
+            if (!ready && !recBuilding && !empty) {
+                recBuilding = true
+                startRecentRebuild()
+            }
+        }
+        if (recAt == 0L) {
+            // 刚下载/刚改名后 invalidate 过：必须同步重建，不能先拿旧缓存
+            val fresh = buildRecentByCat()
+            synchronized(lock) { recCache = fresh; recAt = System.currentTimeMillis() }
+            return fresh[cat] ?: emptyList()
+        }
+        if (ready) return synchronized(lock) { recCache[cat] ?: emptyList() }
+        if (empty) {
+            val fresh = buildRecentByCat()
+            synchronized(lock) { recCache = fresh; recAt = System.currentTimeMillis() }
+            return fresh[cat] ?: emptyList()
+        }
+        return synchronized(lock) { recCache[cat] ?: emptyList() }
+    }
+
+    private fun startRecentRebuild() {
+        Thread {
+            try {
+                val fresh = buildRecentByCat()
+                synchronized(lock) { recCache = fresh; recAt = System.currentTimeMillis() }
+            } catch (_: Throwable) {
+            } finally {
+                synchronized(lock) { recBuilding = false }
+            }
+        }.start()
+    }
+
+    private fun buildRecentByCat(): Map<Cat, List<FileItem>> {
+        val root = Environment.getExternalStorageDirectory()
+        val since = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+        val out = HashMap<Cat, MutableList<FileItem>>()
+        val skip = setOf("Android", "LOST.DIR", "System Volume Information", ".trash", ".thumbnails", ".cache", "obb")
+        var dirs = 0
+        var files = 0
+        fun walk(d: File, depth: Int) {
+            if (dirs > 900 || files > 1200) return
+            val list = try { d.listFiles() } catch (_: Throwable) { null } ?: return
+            dirs++
+            for (f in list) {
+                if (dirs > 900 || files > 1200) return
+                if (f.isDirectory) {
+                    if (depth < 3 && !f.name.startsWith(".") && f.name !in skip) walk(f, depth + 1)
+                    continue
+                }
+                if (f.name.startsWith(".") || f.length() <= 0L) continue
+                val mt = try { f.lastModified() } catch (_: Throwable) { 0L }
+                if (mt < since) continue
+                files++
+                val c = try { TypeDetect.catOfFile(f) } catch (_: Throwable) { Cat.FILE }
+                if (c == Cat.FILE || c == Cat.CLEAN || c == Cat.VAULT) continue
+                out.getOrPut(c) { ArrayList() }.add(
+                    FileItem(path = f.absolutePath, name = f.name, size = f.length(), modified = mt,
+                        mime = try { TypeDetect.mimeOf(f.name) } catch (_: Throwable) { "" })
+                )
+            }
+        }
+        listOf("Download", "Downloads", "Pictures", "DCIM", "Documents", "Desktop", "Movies", "Music", "Movies")
+            .map { File(root, it) }.filter { it.exists() }
+            .forEach { walk(it, 1) }
+        return out.mapValues { (_, v) -> v.sortedByDescending { it.modified } }
     }
 
     // ---------------- 压缩包目录（磁盘兜底，补媒体库索引慢半拍的那几条） ----------------

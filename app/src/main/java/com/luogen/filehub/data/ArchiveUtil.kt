@@ -119,6 +119,10 @@ object ArchiveUtil {
 
     // ---------------- 列表 ----------------
 
+    /** .img/.bin/.dd 也可能是光盘镜像（改后缀）；真正有 ISO 卷描述符时按 ISO 处理 */
+    private fun isIsoLike(file: File, e: String): Boolean =
+        e in ISOLIKE || (e in setOf("img", "bin", "dd", "ima") && try { DiscProbe.probe(file).isDisc } catch (_: Throwable) { false })
+
     fun list(rawFile: File, password: String? = null): ArchiveResult {
         val file = CrxUnwrap.unwrap(rawFile)
         splitGroupOf(file)?.let { return listSplit(file, it) }
@@ -130,14 +134,23 @@ object ArchiveUtil {
                 e in TARLIKE -> listTar(file)
                 e in GZLIKE || e in BZ2LIKE || e in XZLIKE || e in ZSTD || e in LZ4 || e in BROTLI -> listCompressed(file)
                 e in RARLIKE -> listRar(file, password)
-                e in ISOLIKE -> listIso(file)
+                isIsoLike(file, e) -> listIso(file)
                 e in CPIO -> listCpio(file)
                 e in ARLIKE -> listAr(file)
                 e in LZMALIKE || e in ZLIKE -> listSingleStream(file, e)
                 e == "img" || e == "bin" || e == "dd" || e == "ima" -> {
                     val fat = DiskFs.open(file)
-                    if (fat == null) ArchiveResult(false, diskImageHint(file))
-                    else try {
+                    if (fat == null) {
+                        // .bin 不一定是磁盘镜像（isolinux.bin、固件、裸二进制都可能是 .bin）。
+                        // 只有真的带 MBR/GPT/FAT/ext/ISO 结构时才说“已识别为磁盘镜像”，
+                        // 否则给普通二进制提示，不能把所有 .bin 都误报成镜像。
+                        val looksDisk = e == "img" || DiscProbe.probe(file).isDisc || ImageDiskKind.hasDiskStructure(file)
+                        ArchiveResult(
+                            false,
+                            if (looksDisk) diskImageHint(file)
+                            else "这个 .$e 不是可浏览的磁盘镜像，也不是压缩包；它是单个二进制文件（可以用“其他应用打开”查看内容）"
+                        )
+                    } else try {
                         val entries = fat.list()
                         ArchiveResult(true, entries = entries.map { ArchiveEntry(it.path, it.size, it.isDir) }, count = entries.size)
                     } finally { fat.close() }
@@ -877,7 +890,7 @@ object ArchiveUtil {
                 e in BZ2LIKE || e in XZLIKE || e in ZSTD || e in LZ4 || e in BROTLI ->
                     extractSimpleCompressed(file, destDir, e, total, done, onProgress)
                 e in RARLIKE -> extractRar(file, destDir, total, done, onProgress, password)
-                e in ISOLIKE -> extractIso(file, destDir, total, done, onProgress, skipBroken) { brokenIso++ }
+                isIsoLike(file, e) -> extractIso(file, destDir, total, done, onProgress, skipBroken) { brokenIso++ }
                 e == "img" || e == "bin" || e == "dd" || e == "ima" ->
                     extractFat(file, destDir, total, done, onProgress, skipBroken) { brokenIso++ }
                 e in CPIO -> extractCpio(file, destDir, total, done, onProgress)
@@ -954,6 +967,17 @@ object ArchiveUtil {
                 ArchiveResult(true, "已解压 $entryName", count = 1)
             } else if (e in TARLIKE || isTarWrapped(file)) {
                 return extractTarOne(file, entryName, destDir)
+            } else if (isIsoLike(file, e) && e !in ISOLIKE) {
+                // .img/.bin 改名成光盘镜像：先按 ISO 精确单条解出
+                val iso = Iso9660(resolveIso(file))
+                try {
+                    val ent = iso.listAll().firstOrNull { it.path == entryName }
+                        ?: return ArchiveResult(false, "光盘镜像里没有这个文件")
+                    if (ent.isDir) { target.mkdirs(); return ArchiveResult(true, "已创建目录", count = 0) }
+                    target.parentFile?.mkdirs()
+                    iso.extractTo(ent, target)
+                    return ArchiveResult(true, "已解出 $entryName", count = 1)
+                } finally { try { iso.close() } catch (_: Throwable) {} }
             } else if (e == "img" || e == "bin" || e == "dd" || e == "ima") {
                 val fat = DiskFs.open(file) ?: return ArchiveResult(false, diskImageHint(file))
                 try {

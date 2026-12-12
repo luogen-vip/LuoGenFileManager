@@ -39,6 +39,16 @@ data class FileItem(
     val key: String get() = if (id.isNotEmpty()) id else path
 }
 
+data class AppUsage(
+    val packageName: String = "",
+    val label: String = "",
+    val total: Long = 0L,
+    val dataBytes: Long = 0L,
+    val cacheBytes: Long = 0L,
+    val apkBytes: Long = 0L,
+    val system: Boolean = false
+)
+
 data class StorageInfo(val total: Long = 0L, val free: Long = 0L) {
     val used: Long get() = (total - free).coerceAtLeast(0L)
 }
