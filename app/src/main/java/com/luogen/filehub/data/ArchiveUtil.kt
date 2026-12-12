@@ -404,8 +404,13 @@ object ArchiveUtil {
                 "已识别为磁盘/分区镜像，但里面的卷不是可直接浏览的 FAT12/16/32。\n" +
                     "如果是高清播放器/系统光盘做的镜像，或者是 .iso 改名成的 .$e，会按光盘镜像直接打开；" +
                     "FAT 卷的 .img 可以直接列目录并单独解出文件。"
-            "wim", "esd", "swm" ->
-                "Windows 系统镜像（WIM/ESD）是微软自己的封装格式，暂不支持直接浏览，可以在电脑上用 7-Zip / DISM 打开"
+            "wim", "esd", "swm" -> {
+                val i = WimProbe.probe(file)
+                if (i != null) "已识别 Windows 系统镜像（WIM/ESD），包含 ${i.images} 个映像" +
+                    (if (i.parts > 1) "、${i.parts} 个分卷" else "") +
+                    "；WIM 内部文件是微软压缩封装，当前不直接列文件，可在电脑用 7-Zip / DISM 打开。"
+                else "Windows 系统镜像（WIM/ESD）是微软自己的封装格式，暂不支持直接浏览，可以在电脑上用 7-Zip / DISM 打开"
+            }
             else -> "暂不支持直接浏览该格式（${formatName(file)}）"
         }
     }

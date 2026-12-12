@@ -541,6 +541,17 @@ object ImageDecodeExtra {
         val data = readImage(f) ?: return null
         if (!okSize(h.width, h.height)) return null
         val rowBytes = (h.width + 7) / 8
+        // 4 平面的 GEM 头后面就是 16 色调色板（每色 0x0RGB，4 位/通道）
+        val pal = if (h.planes == 4 && h.headerBytes >= 16 + 32) {
+            IntArray(16) { i ->
+                val o = 16 + i * 2
+                val v = ((data[o].toInt() and 0xFF) shl 8) or (data[o + 1].toInt() and 0xFF)
+                val r = ((v shr 8) and 0x0F) * 17
+                val g = ((v shr 4) and 0x0F) * 17
+                val b = (v and 0x0F) * 17
+                (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        } else GEM16
         val px = IntArray(h.width * h.height)
         var p = h.headerBytes
         val planeRows = ArrayList<ByteArray>()
@@ -618,7 +629,7 @@ object ImageDecodeExtra {
                         4 -> {
                             var v = 0
                             for (pl in 0 until 4) v = (v shl 1) or ((planes[pl][x / 8].toInt() ushr (7 - (x % 8))) and 1)
-                            GEM16[v and 15]
+                            pal[v and 15]
                         }
                         else -> {
                             var g = 0
