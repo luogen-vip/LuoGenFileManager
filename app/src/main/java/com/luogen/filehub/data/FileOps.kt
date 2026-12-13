@@ -355,7 +355,8 @@ object FileOps {
                 afterRename(f.absolutePath, target.absolutePath)
                 return null
             }
-            val n = uniqueTarget(f.parentFile, targetName)
+            val parent = f.parentFile ?: return "恢复失败（找不到父目录）"
+            val n = uniqueTarget(parent, targetName)
             if (!f.renameTo(n)) return "恢复失败（可能被占用或没有权限）"
             remapPath(f.absolutePath, n.absolutePath)
             afterRename(f.absolutePath, n.absolutePath)

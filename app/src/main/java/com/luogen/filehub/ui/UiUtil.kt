@@ -446,7 +446,7 @@ object Thumbs {
     /** 16 位/广色域位图转成普通 ARGB_8888，避免画成黑屏 */
     private fun normalize(src: Bitmap?): Bitmap? {
         if (src == null) return null
-        val bad = src.config == Bitmap.Config.RGBA_F16
+        val bad = android.os.Build.VERSION.SDK_INT >= 26 && src.config == Bitmap.Config.RGBA_F16
         if (!bad) return src
         return try {
             val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)

@@ -941,20 +941,6 @@ private fun PlayQueueDialog(
     )
 }
 
-private suspend fun loadEmbeddedCover(path: String): ImageBitmap? = withContext(Dispatchers.IO) {
-    try {
-        val mmr = MediaMetadataRetriever()
-        mmr.setDataSource(path)
-        val art = mmr.embeddedPicture
-        mmr.release()
-        if (art != null && art.isNotEmpty()) {
-            BitmapFactory.decodeByteArray(art, 0, art.size)?.asImageBitmap()
-        } else null
-    } catch (_: Throwable) {
-        null
-    }
-}
-
 fun fmtTime(ms: Long): String {
     if (ms <= 0) return "00:00"
     val total = ms / 1000

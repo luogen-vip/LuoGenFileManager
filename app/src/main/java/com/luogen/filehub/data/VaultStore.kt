@@ -273,29 +273,6 @@ object VaultManager {
         }
     }
 
-    /** 修改某个凭证的口令（不改主密钥） */
-    fun changePayload(credId: String, newPayload: String, vaultKey: SecretKey): Boolean {
-        return try {
-            val salt = Crypto.random(16)
-            val derive = Crypto.deriveKey(newPayload, salt, Crypto.iter())
-            val enc = Crypto.encrypt(derive, vaultKey.encoded)
-            val iv = enc.copyOfRange(0, 12)
-            val wrapped = enc.copyOfRange(12, enc.size)
-            save(
-                creds().map {
-                    if (it.id == credId) it.copy(
-                        salt = Crypto.b64(salt), iter = Crypto.iter(), kdf = Crypto.defaultKdf(),
-                        iv = Crypto.b64(iv), wrapped = Crypto.b64(wrapped)
-                    )
-                    else it
-                }
-            )
-            true
-        } catch (_: Throwable) {
-            false
-        }
-    }
-
     data class Recovery(val key: SecretKey, val repaired: Boolean, val newType: String)
 
     /**

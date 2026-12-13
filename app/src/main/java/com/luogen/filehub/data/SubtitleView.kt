@@ -83,7 +83,6 @@ object SubtitleView {
         var startIdx = 1
         var endIdx = 2
         var inEvents = false
-        val clockRe = Regex("(\\d+):(\\d{1,2}):(\\d{1,2})[.:](\\d{1,2})")
         for (line in lines) {
             val l = line.trim()
             if (l.startsWith("[Events]", true)) { inEvents = true; continue }

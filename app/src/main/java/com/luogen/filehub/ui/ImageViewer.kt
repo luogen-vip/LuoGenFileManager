@@ -1219,7 +1219,13 @@ private fun restoreImageGroup(ctx: android.content.Context, only: String, scope:
 
 private fun appVersion(ctx: android.content.Context): String = try {
     val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
-    "v" + (pi.versionName ?: "?") + " (" + pi.longVersionCode + ")"
+    val code = if (android.os.Build.VERSION.SDK_INT >= 28) {
+        pi.longVersionCode
+    } else {
+        @Suppress("DEPRECATION")
+        pi.versionCode.toLong()
+    }
+    "v" + (pi.versionName ?: "?") + " (" + code + ")"
 } catch (_: Throwable) {
     "未知"
 }

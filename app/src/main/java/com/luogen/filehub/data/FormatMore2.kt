@@ -114,9 +114,9 @@ object FormatMore2 {
                 raf.seek(26)
                 val colorLen = be32b(raf); raf.skipBytes(colorLen)
                 val resLen = be32b(raf); raf.skipBytes(resLen)
-                val layerLen = be32b(raf)
+                be32b(raf)
                 // 结构是：图层与蒙版信息长度(4) → 图层信息长度(4) → 图层数(2)
-                val layerInfoLen = be32b(raf)
+                be32b(raf)
                 val layerCount = be16b(raf)
                 layers = Math.abs(layerCount.toShort().toInt())
             } catch (_: Throwable) { }
@@ -170,7 +170,6 @@ object FormatMore2 {
             rows.add("文件大小" to sizeText(f.length()))
 
             val meta = LinkedHashMap<String, String>()
-            val skipOnly = ArrayList<String>()
             fun readVal(type: Int, depth: Int): String {
                 return when (type) {
                     0 -> (r.u8()).toString()

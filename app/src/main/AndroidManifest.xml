@@ -72,7 +72,6 @@
         <activity
             android:name=".ui.PickActivity"
             android:exported="true"
-            android:label="@string/app_name"
             android:theme="@style/Theme.LuoGenFileManager"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|locale|layoutDirection|touchscreen|colorMode">
             <intent-filter>
@@ -412,14 +411,6 @@
             android:noHistory="true"
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-
-        <receiver
-            android:name=".data.FtpQuickReceiver"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="com.luogen.filehub.FTP_TOGGLE" />
-            </intent-filter>
-        </receiver>
 
         <receiver
             android:name=".data.FtpStopReceiver"

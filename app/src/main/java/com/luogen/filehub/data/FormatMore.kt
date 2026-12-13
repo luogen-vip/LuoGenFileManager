@@ -478,7 +478,6 @@ object FormatMore {
         }
         if ((flags and 0x2) != 0 && pos + 0x1C <= b.size) {
             val liSize = le(b, pos, 4)
-            val liHeader = le(b, pos + 4, 4)
             val liFlags = le(b, pos + 8, 4)
             val volOff = le(b, pos + 12, 4)
             val baseOff = le(b, pos + 16, 4)
@@ -551,7 +550,6 @@ object FormatMore {
             val store = le(hdr, 12, 4)
             val idx = ByteArray(n * 16)
             raf.readFully(idx)
-            val storeStart = raf.filePointer
             val data = ByteArray(store)
             raf.readFully(data)
 

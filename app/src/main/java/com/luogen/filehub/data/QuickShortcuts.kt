@@ -1,9 +1,7 @@
 package com.luogen.filehub.data
 
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.widget.Toast
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
@@ -25,6 +23,7 @@ object QuickShortcuts {
             val long = if (running) "关闭 FTP 服务（电脑端会断开）" else "开启 FTP，电脑可直接访问手机文件"
             val i = Intent(ctx, FtpQuickActivity::class.java)
                 .setAction("android.intent.action.VIEW")
+                .putExtra("token", Prefs.ftpShortcutToken(ctx))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             val sc = ShortcutInfoCompat.Builder(ctx, ID_FTP)
                 .setShortLabel(label)
@@ -35,34 +34,5 @@ object QuickShortcuts {
             ShortcutManagerCompat.pushDynamicShortcut(ctx, sc)
         } catch (_: Throwable) {
         }
-    }
-}
-
-class FtpQuickReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context?, intent: Intent?) {
-        val ctx = context?.applicationContext ?: return
-        if (intent?.action != ACTION_TOGGLE) return
-        try {
-            Prefs.init(ctx)
-            if (FtpManager.running) {
-                FtpManager.stop(ctx)
-                Toast.makeText(ctx, "FTP 已关闭", Toast.LENGTH_SHORT).show()
-            } else {
-                val cfg = Prefs.ftpSettings(ctx)
-                val err = FtpManager.start(ctx, cfg)
-                Toast.makeText(
-                    ctx,
-                    err ?: "FTP 正在启动，地址见通知栏",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        } catch (t: Throwable) {
-            try { Toast.makeText(ctx, "操作失败：${t.message}", Toast.LENGTH_SHORT).show() } catch (_: Throwable) {}
-        }
-        QuickShortcuts.refresh(ctx)
-    }
-
-    companion object {
-        const val ACTION_TOGGLE = "com.luogen.filehub.FTP_TOGGLE"
     }
 }

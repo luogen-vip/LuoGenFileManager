@@ -16,6 +16,13 @@ class FtpQuickActivity : Activity() {
         super.onCreate(savedInstanceState)
         try {
             Prefs.init(this)
+            // 这个 Activity 为了桌面快捷方式必须 exported；用一次性口令挡住其他 App 随意开关 FTP。
+            val token = intent?.getStringExtra("token")
+            if (token == null || token != Prefs.ftpShortcutToken(this)) {
+                Toast.makeText(this, "请从桌面「罗根文件管家」快捷方式操作", Toast.LENGTH_SHORT).show()
+                finish()
+                return
+            }
             if (FtpManager.running) {
                 FtpManager.stop(this)
                 Toast.makeText(this, "FTP 已关闭", Toast.LENGTH_SHORT).show()

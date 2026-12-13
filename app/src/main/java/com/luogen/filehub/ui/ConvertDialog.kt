@@ -71,7 +71,9 @@ fun ConvertDialog(
                 add(Target("罗根视频 · .lgxv", "无损封装：原字节装进 LGX1 容器，不改画质", "lgxv", "LGX"))
                 if (!isLgx && f.name.substringAfterLast('.', "").lowercase() != "mp4")
                     add(Target("MP4 · .mp4", "真转换（换封装）：只把视频/音频轨道搬进 MP4，不重编码，画质不变", "mp4", "REMUX"))
-                add(Target("3GP · .3gp", "真转换（换封装）：为老设备/小体积换容器，画质不变", "3gp", "REMUX3"))
+                // MediaMuxer 的 3GP 输出从 Android 8.0（API 26）才有，旧系统直接不显示这个目标
+                if (android.os.Build.VERSION.SDK_INT >= 26)
+                    add(Target("3GP · .3gp", "真转换（换封装）：为老设备/小体积换容器，画质不变", "3gp", "REMUX3"))
                 add(Target("WebM · .webm", "真转换（换封装）：仅 VP8/VP9 编码可装，其它编码会提示", "webm", "REMUXW"))
                 if (!isLgx) {
                     add(Target("提取音频 · M4A", "真转码：把视频里的音轨解出来，重新用 AAC 编码成 M4A，可调码率/采样率/声道", "m4a", "V2A_M4A"))

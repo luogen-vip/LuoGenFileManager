@@ -138,14 +138,9 @@ $imgDefaults
                 )
             }
         }
-        try {
-            java.nio.file.Files.move(
-                tmp.toPath(), outFile.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE
-            )
-        } catch (_: Throwable) {
-            // 不支持原子移动时才复制；成功后再删临时文件，绝不先删用户原文件
+        // 不依赖 java.nio.file（API 26 才有）：先尝试 rename，失败再复制。
+        // 只有复制成功才删除临时文件，绝不先删用户原文件。
+        if (!tmp.renameTo(outFile)) {
             tmp.copyTo(outFile, overwrite = true)
             tmp.delete()
         }

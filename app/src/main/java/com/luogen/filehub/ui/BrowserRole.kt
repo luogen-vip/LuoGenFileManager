@@ -42,12 +42,10 @@ object BrowserRole {
                 }
             } catch (_: Throwable) {}
         }
-        if (Build.VERSION.SDK_INT >= 24) {
-            try {
-                val i = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
-                if (ctx.packageManager.resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY) != null) return i
-            } catch (_: Throwable) {}
-        }
+        try {
+            val i = Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)
+            if (ctx.packageManager.resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY) != null) return i
+        } catch (_: Throwable) {}
         return try { Intent(Settings.ACTION_SETTINGS) } catch (_: Throwable) { null }
     }
 }

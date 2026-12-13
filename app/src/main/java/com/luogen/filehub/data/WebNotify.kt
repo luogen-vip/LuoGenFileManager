@@ -129,8 +129,7 @@ object WebNotify {
                     putExtra("open_web", url)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 }
-                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-                    (if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 try {
                     b.setContentIntent(PendingIntent.getActivity(ctx, id, it, flags))
                 } catch (_: Throwable) {}

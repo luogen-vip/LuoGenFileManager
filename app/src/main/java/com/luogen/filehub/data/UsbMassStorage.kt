@@ -208,15 +208,6 @@ class UsbTransport(
         command(cdb, dataOut = data)
     }
 
-    fun writeSector(lba: Long, data: ByteArray, size: Int = 512) {
-        if (size <= 0 || size > data.size) throw IOException("扇区数据长度异常")
-        val buf = if (size == blockSize) data.copyOf(size) else {
-            if (size != 512 || blockSize != 512) throw IOException("逻辑扇区大小和 U 盘不一致")
-            data.copyOf(size)
-        }
-        write(lba, buf)
-    }
-
     fun sync() {
         try { command(byteArrayOf(0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0)) } catch (_: Throwable) {}
     }

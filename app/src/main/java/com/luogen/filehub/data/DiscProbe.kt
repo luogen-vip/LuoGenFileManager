@@ -33,7 +33,6 @@ object DiscProbe {
         val rootNames: List<String> = emptyList()
     ) {
         val isDisc: Boolean get() = kind != Kind.NONE
-        val isGame: Boolean get() = isDisc && coreId != null
     }
 
     private val cache = HashMap<String, Result>()
