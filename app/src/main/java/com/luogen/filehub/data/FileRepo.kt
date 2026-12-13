@@ -519,7 +519,7 @@ class FileRepo(private val ctx: Context) {
                 var data = 0L
                 var cache = 0L
                 var appBytes = apk
-                if (canStats) {
+                if (canStats && Build.VERSION.SDK_INT >= 26) {
                     try {
                         val stats = ssm!!.queryStatsForPackage(
                             StorageManager.UUID_DEFAULT, ai.packageName, Process.myUserHandle()

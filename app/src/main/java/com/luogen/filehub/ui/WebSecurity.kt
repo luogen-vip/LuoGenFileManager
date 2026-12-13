@@ -1,7 +1,6 @@
 package com.luogen.filehub.ui
 
 import android.net.Uri
-import android.os.Build
 import java.net.IDN
 import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
@@ -179,9 +178,7 @@ object WebSecurity {
             socket.soTimeout = 7000
             val params = socket.sslParameters
             if (verifyHost) params.endpointIdentificationAlgorithm = "HTTPS"
-            if (Build.VERSION.SDK_INT >= 24) {
-                try { params.serverNames = listOf(SNIHostName(host)) } catch (_: Throwable) {}
-            }
+            try { params.serverNames = listOf(SNIHostName(host)) } catch (_: Throwable) {}
             socket.sslParameters = params
             socket.startHandshake()
             val s = socket.session

@@ -61,7 +61,6 @@ import kotlinx.coroutines.withContext
 
 private val WarnOrange = Color(0xFFEA580C)
 private val WarnBg = Color(0xFFFFF7ED)
-private val GoodBg = Color(0xFFECFDF5)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

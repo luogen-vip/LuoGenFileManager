@@ -70,10 +70,6 @@ object LinkView {
         if (flags and 0x02 != 0 && p + 12 <= b.size) {
             val liSize = leInt(b, p)
             val liFlags = leInt(b, p + 8)
-            val localBase = if (liFlags and 0x01 != 0) {
-                val off = leInt(b, p + 16)
-                readZ(b, p + off, ansi = true)
-            } else ""
             val suffix = if (liFlags and 0x01 != 0) {
                 val off = leInt(b, p + 24)
                 readZ(b, p + off, ansi = true)

@@ -428,6 +428,7 @@ private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): P
     )
 }
 
+@SuppressLint("JavascriptInterface")
 @Composable
 fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     val isUrl = startUrl != null

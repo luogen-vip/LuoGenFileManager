@@ -48,9 +48,7 @@ object ImageDiskKind {
         return if (f.length() >= 4L * 1024 * 1024) Kind.DISK else Kind.UNKNOWN
     }
 
-    fun isPhoto(f: File): Boolean = kindOf(f) == Kind.PHOTO
     fun looksGem(f: File): Boolean = gemHeader(f) != null
-    fun isDisk(f: File): Boolean = kindOf(f) == Kind.DISK
 
     /** GEM Raster（Atari/GEM Paint）的 8/9 字节头；只认大小合理、数据起点在文件内的 */
     data class GemHead(val headerBytes: Int, val planes: Int, val width: Int, val height: Int, val patternLen: Int)

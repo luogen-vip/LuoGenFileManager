@@ -554,7 +554,6 @@ object ImageDecodeExtra {
         } else GEM16
         val px = IntArray(h.width * h.height)
         var p = h.headerBytes
-        val planeRows = ArrayList<ByteArray>()
         var y = 0
         while (y < h.height && p < data.size) {
             val planes = ArrayList<ByteArray>(h.planes)

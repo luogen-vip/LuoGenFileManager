@@ -90,10 +90,23 @@ class UsbFormatTest {
         val f32 = make("gpt-fat32", 131072L)
         UsbFormats.formatFat32(f32, "LUOGEN", true, 0, { _, _ -> })
         f32.close()
-        val out = ProcessBuilder("/usr/sbin/sfdisk", "-d", "/tmp/luogen-gpt-fat32.img")
-            .redirectErrorStream(true).start().inputStream.bufferedReader().readText()
-        println(out)
-        assertTrue(out, out.contains("label: gpt") && out.contains("2048"))
+        // 不依赖系统里的 sfdisk（很多运行环境没有它），直接按 GPT 规范校验头和分区项
+        val raw = File("/tmp/luogen-gpt-fat32.img").readBytes()
+        val hdr = raw.copyOfRange(512, 512 + 92)
+        assertTrue(String(hdr, 0, 8, Charsets.ISO_8859_1) == "EFI PART")
+        val bb = java.nio.ByteBuffer.wrap(hdr).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertTrue("GPT 头大小", bb.getInt(12) == 92)
+        assertTrue("首个可用 LBA", bb.getLong(40) == 34L)
+        // 头部 CRC：计算时把 CRC 字段本身清零
+        val crcBytes = hdr.copyOf()
+        java.nio.ByteBuffer.wrap(crcBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(16, 0)
+        val crc = java.util.zip.CRC32()
+        crc.update(crcBytes, 0, 92)
+        assertTrue("GPT 头 CRC", crc.value.toInt() == bb.getInt(16))
+        val entry = raw.copyOfRange(1024, 1024 + 128)
+        val eb = java.nio.ByteBuffer.wrap(entry).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertTrue("分区起始 LBA", eb.getLong(32) == 2048L)
+        assertTrue("分区不是空类型", entry.copyOfRange(0, 16).any { it.toInt() != 0 })
     }
 
     @Test fun ntfsTemplateWritesBootSector() {

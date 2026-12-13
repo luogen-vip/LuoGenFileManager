@@ -4,7 +4,6 @@ import android.opengl.Matrix
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
-import java.util.Base64
 import java.util.zip.ZipFile
 import kotlin.math.sqrt
 
@@ -594,7 +593,7 @@ object Mesh3D {
                 val uri = b?.optString("uri", "") ?: ""
                 val data: ByteArray? = when {
                     uri.startsWith("data:") -> try {
-                        Base64.getDecoder().decode(uri.substringAfter("base64,", ""))
+                        android.util.Base64.decode(uri.substringAfter("base64,", ""), android.util.Base64.DEFAULT)
                     } catch (_: Throwable) { null }
                     uri.isNotEmpty() -> {
                         val rel = android.net.Uri.decode(uri)
@@ -667,25 +666,29 @@ object Mesh3D {
                     val sc = sparse.optInt("count", 0)
                     val si = sparse.optJSONObject("indices")
                     val sv = sparse.optJSONObject("values")
-                    val ibv = views.optJSONObject(si.optInt("bufferView", -1))
-                    val ibuf = binData.getOrNull(ibv?.optInt("buffer", 0) ?: -1)
-                    val ics = when (si.optInt("componentType", 5125)) { 5121 -> 1; 5123 -> 2; else -> 4 }
-                    val vbv = views.optJSONObject(sv.optInt("bufferView", -1))
-                    val vbuf = binData.getOrNull(vbv?.optInt("buffer", 0) ?: -1)
-                    if (ibuf != null && vbuf != null) {
-                        var ib = (ibv.optInt("byteOffset", 0)) + si.optInt("byteOffset", 0)
-                        var vb = (vbv.optInt("byteOffset", 0)) + sv.optInt("byteOffset", 0)
-                        for (k in 0 until sc) {
-                            val target = when (ics) {
-                                1 -> ibuf[ib].toInt() and 0xFF
-                                2 -> (ibuf[ib].toInt() and 0xFF) or ((ibuf[ib + 1].toInt() and 0xFF) shl 8)
-                                else -> leInt(ibuf, ib)
-                            }
-                            ib += ics
-                            for (c in 0 until comps) {
-                                val v = leFloat(vbuf, vb)
-                                vb += 4
-                                if (target * comps + c < out.size) out[target * comps + c] = v
+                    // sparse 是可选扩展：缺 indices/values 时直接跳过，不能让预览崩掉
+                    if (sc > 0 && si != null && sv != null) {
+                        val ibv = views.optJSONObject(si.optInt("bufferView", -1))
+                        val ibuf = ibv?.let { binData.getOrNull(it.optInt("buffer", 0)) }
+                        val ics = when (si.optInt("componentType", 5125)) { 5121 -> 1; 5123 -> 2; else -> 4 }
+                        val vbv = views.optJSONObject(sv.optInt("bufferView", -1))
+                        val vbuf = vbv?.let { binData.getOrNull(it.optInt("buffer", 0)) }
+                        if (ibv != null && vbv != null && ibuf != null && vbuf != null &&
+                            ibuf.size >= ics && vbuf.size >= 4) {
+                            var ib = ibv.optInt("byteOffset", 0) + si.optInt("byteOffset", 0)
+                            var vb = vbv.optInt("byteOffset", 0) + sv.optInt("byteOffset", 0)
+                            for (k in 0 until sc) {
+                                val target = when (ics) {
+                                    1 -> ibuf[ib].toInt() and 0xFF
+                                    2 -> (ibuf[ib].toInt() and 0xFF) or ((ibuf[ib + 1].toInt() and 0xFF) shl 8)
+                                    else -> leInt(ibuf, ib)
+                                }
+                                ib += ics
+                                for (c in 0 until comps) {
+                                    val v = leFloat(vbuf, vb)
+                                    vb += 4
+                                    if (target * comps + c < out.size) out[target * comps + c] = v
+                                }
                             }
                         }
                     }

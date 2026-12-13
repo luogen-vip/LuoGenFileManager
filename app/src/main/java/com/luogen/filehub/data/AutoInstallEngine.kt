@@ -303,35 +303,6 @@ object AutoInstallEngine {
         return true
     }
 
-    /** 扫所有窗口的节点；返回 (活动窗口包名, 节点) */
-    private fun scan(svc: AccessibilityService): Pair<String, ArrayList<N>> {
-        val out = ArrayList<N>()
-        var activePkg = ""
-        try {
-            val ws = svc.windows
-            if (ws != null) {
-                for (w in ws) {
-                    if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue
-                    val r = try { w.root } catch (_: Throwable) { null } ?: continue
-                    val p = r.packageName?.toString() ?: continue
-                    if (p == svc.packageName) continue
-                    if (activePkg.isEmpty() && (w.isFocused || w.isActive)) activePkg = p
-                    collect(r, out, 0)
-                }
-            }
-        } catch (_: Throwable) {
-        }
-        if (out.isEmpty()) {
-            val r = svc.rootInActiveWindow ?: return Pair("", out)
-            val p = r.packageName?.toString() ?: return Pair("", out)
-            if (p != svc.packageName) {
-                activePkg = p
-                collect(r, out, 0)
-            }
-        }
-        return Pair(activePkg, out)
-    }
-
     /**
      * 安装器之外那些窗口的文字（安全中心浮层、风险页、设置页）。
      * 主逻辑只看活动窗口，浮层里的字它读不到，就会「该点不点」。

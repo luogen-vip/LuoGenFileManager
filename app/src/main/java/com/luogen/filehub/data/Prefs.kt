@@ -13,6 +13,16 @@ object Prefs {
 
     const val KEY_VAULT_CREDS = "vault_creds"
 
+    /** 桌面 FTP 快捷方式的临时口令：只存在本应用私有偏好里，别的应用猜不到 */
+    fun ftpShortcutToken(c: Context): String {
+        init(c)
+        val old = sp.getString("ftp_shortcut_token", null)
+        if (!old.isNullOrBlank()) return old
+        val t = java.util.UUID.randomUUID().toString().replace("-", "")
+        sp.edit().putString("ftp_shortcut_token", t).apply()
+        return t
+    }
+
     // ---------- FTP ----------
     fun ftpSettings(c: Context): FtpSettings {
         val defRoot = android.os.Environment.getExternalStorageDirectory().absolutePath

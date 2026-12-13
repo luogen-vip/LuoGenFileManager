@@ -1,5 +1,6 @@
 package com.luogen.filehub.data
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -230,6 +231,7 @@ object FtpManager {
         } catch (_: Throwable) {}
     }
 
+    @SuppressLint("WakelockTimeout")
     private fun acquireLocks(ctx: Context) {
         try {
             val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager

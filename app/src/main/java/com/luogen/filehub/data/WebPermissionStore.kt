@@ -82,13 +82,4 @@ object WebPermissionStore {
     fun seen(ctx: Context, origin: String): Set<String> =
         try { prefs(ctx).getStringSet(SEEN_PREFIX + origin, emptySet())?.toSet() ?: emptySet() }
         catch (_: Throwable) { emptySet() }
-
-    fun clearOrigin(ctx: Context, origin: String) {
-        try {
-            val e = prefs(ctx).edit()
-            for (p in listOf(CAMERA, MIC, LOCATION, NOTIFY)) e.remove(key(origin, p))
-            e.remove(SEEN_PREFIX + origin)
-            e.apply()
-        } catch (_: Throwable) {}
-    }
 }

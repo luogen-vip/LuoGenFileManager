@@ -1,7 +1,6 @@
 package com.luogen.filehub.data
 
 import java.io.File
-import java.util.Base64
 
 /**
  * 邮件文件预览：.eml（RFC822 / MIME）解析出主题、收发件人、时间、正文、附件清单。
@@ -132,7 +131,7 @@ object MailView {
         val t = s.trim()
         val bytes = when {
             cte.contains("base64", true) -> try {
-                Base64.getMimeDecoder().decode(t.replace(Regex("\\s"), ""))
+                android.util.Base64.decode(t.replace(Regex("\\s"), ""), android.util.Base64.DEFAULT)
             } catch (_: Throwable) { t.toByteArray() }
             cte.contains("quoted-printable", true) -> decodeQp(t)
             else -> t.toByteArray()
@@ -169,7 +168,7 @@ object MailView {
                 val cs = m.groupValues[1].substringBefore('*')
                 val mode = m.groupValues[2].uppercase()
                 val data = m.groupValues[3]
-                val bytes = if (mode == "B") Base64.getMimeDecoder().decode(data) else decodeQp(data.replace('_', ' '))
+                val bytes = if (mode == "B") android.util.Base64.decode(data, android.util.Base64.DEFAULT) else decodeQp(data.replace('_', ' '))
                 String(bytes, charsetOf(cs))
             } catch (_: Throwable) {
                 m.value

@@ -20,12 +20,6 @@ object TypeDetectUltra4 {
         "peak", "psm", "pt3", "reapeaks", "rmt", "song",
         "wv2", "xmeml", "xrns",
     )
-    val U4_MISC = setOf(
-        "chf", "ciso", "dtorrent", "esl", "gdb2", "kf",
-        "litematic", "magnet2", "mbtiles2", "mca", "mcaddon", "mcpack",
-        "mctemplate", "mcworld", "mdb2", "nbt", "nif", "schem",
-        "schematic", "sgb", "shx2", "sid2",
-    )
     val U4_DOC = setOf(
         "aqt", "cpf", "doc2", "gul", "pmd2", "ptx2",
         "rt2", "rtf2", "show", "wb2", "wq1",

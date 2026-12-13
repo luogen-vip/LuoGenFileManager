@@ -359,8 +359,12 @@ object MediaConv {
      */
     fun remuxWebm(src: File, dest: File): String? = remuxAny(src, dest, MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM)
 
-    fun remux(src: File, dest: File, threeGp: Boolean): String? =
-        remuxAny(src, dest, if (threeGp) MediaMuxer.OutputFormat.MUXER_OUTPUT_3GPP else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    fun remux(src: File, dest: File, threeGp: Boolean): String? {
+        // MediaMuxer 直到 API 26 才支持 3GP 输出；低版本直接给明确提示，别抛异常
+        if (threeGp && android.os.Build.VERSION.SDK_INT < 26)
+            return "当前系统版本（Android ${android.os.Build.VERSION.SDK_INT}）不支持 3GP 封装，请改用 MP4"
+        return remuxAny(src, dest, if (threeGp) MediaMuxer.OutputFormat.MUXER_OUTPUT_3GPP else MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+    }
 
     private fun remuxAny(src: File, dest: File, format: Int): String? {
         val ex = MediaExtractor()
@@ -496,15 +500,6 @@ object MediaConv {
     private fun normalizeTarName(n: String): String {
         if (n.contains('/') && n.length > 100) return n.substringBefore('/', "") + "/" + n.substringAfter('/')
         return n
-    }
-
-    private fun tarWrite(os: FileOutputStream, name: String, data: ByteArray?, mtimeSec: Long) {
-        tarWriteHeader(os, name, data?.size?.toLong() ?: 0L, data == null, mtimeSec)
-        if (data != null) {
-            os.write(data)
-            val pad = (512 - (data.size % 512)) % 512
-            if (pad > 0) os.write(ByteArray(pad))
-        }
     }
 
     private fun tarWriteHeader(os: FileOutputStream, name: String, size: Long, isDir: Boolean, mtimeSec: Long) {
