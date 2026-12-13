@@ -50,6 +50,7 @@ import com.luogen.filehub.data.UsbImageMeta
 import com.luogen.filehub.data.UsbImageProbe
 import com.luogen.filehub.data.UsbMassStorage
 import com.luogen.filehub.data.UsbStorageGuard
+import com.luogen.filehub.data.UsbSysBlock
 import com.luogen.filehub.data.UsbTaskHub
 import com.luogen.filehub.data.UsbTaskState
 import com.luogen.filehub.model.toSizeText
@@ -171,15 +172,16 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
         }
     }
 
-    // 只有没被系统挂载时才去抢占接口读容量/分区表；挂载中读会把系统缓存搅乱
+    // 只从 sysfs 读容量，不 claimInterface、不 detach usb-storage 驱动。
+    // 否则安全移除后，本应用一探测就会让内核重新绑定驱动，vold 又把两个卷挂回来。
     LaunchedEffect(selectedId, permissionTick, infoTick, mounted, isRunning) {
         val dev = selectedDevice
-        if (dev == null || !hasPermission || mounted.isNotEmpty() || isRunning) {
+        if (dev == null || mounted.isNotEmpty() || isRunning) {
             info = null
             return@LaunchedEffect
         }
         loadingInfo = true
-        val r = withContext(Dispatchers.IO) { UsbMassStorage.probe(ctx, dev) }
+        val r = withContext(Dispatchers.IO) { UsbSysBlock.info(dev) }
         info = r
         loadingInfo = false
     }
@@ -435,7 +437,7 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
                     when {
                         cap != null -> "当前容量 ${cap.bytes.toSizeText()}，将创建 ${formatTable.title} + ${formatFs.title} 单分区"
                         mounted.isNotEmpty() -> "已识别 U 盘，但系统还挂载着 ${mounted.size} 个卷；安全移除后才能读取原始容量并格式化"
-                        else -> "授权并安全移除 U 盘后读取容量，才能格式化"
+                        else -> "容量会在开始格式化时由 USB 直接读取；现在可以直接确认"
                     },
                     fontSize = 11.sp, color = TextDim
                 )
@@ -446,10 +448,6 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
                             !hasPermission -> say("先点设备卡里的“授权访问”")
                             mounted.isNotEmpty() -> formatNotice = mounted.joinToString("；") {
                                 it.name + if (it.fs.isNotBlank()) "（${it.fs}）" else ""
-                            }
-                            cap == null -> {
-                                infoTick++
-                                say(if (info?.error?.isNotBlank() == true) "读取容量失败：${info!!.error}" else "正在读取 U 盘容量，请稍等…")
                             }
                             else -> confirmingFormat = true
                         }
