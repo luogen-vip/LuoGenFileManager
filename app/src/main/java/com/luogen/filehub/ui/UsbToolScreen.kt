@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Info
@@ -41,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.luogen.filehub.data.UsbCapacity
+import com.luogen.filehub.data.UsbFs
+import com.luogen.filehub.data.UsbPartTable
 import com.luogen.filehub.data.UsbDeviceInfo
 import com.luogen.filehub.data.UsbFat32
 import com.luogen.filehub.data.UsbImageMeta
@@ -79,6 +82,11 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
     var confirmingFormat by remember { mutableStateOf(false) }
     var formatLabel by remember { mutableStateOf("LUOGEN") }
     var clusterSec by remember { mutableStateOf(0) }
+    var formatFs by remember { mutableStateOf(UsbFs.FAT32) }
+    var formatTable by remember { mutableStateOf(UsbPartTable.MBR) }
+    var formatNotice by remember { mutableStateOf<String?>(null) }
+    var fsMenu by remember { mutableStateOf(false) }
+    var tableMenu by remember { mutableStateOf(false) }
     val task by UsbTaskHub.state.collectAsState()
     val scope = rememberCoroutineScope()
 
@@ -88,6 +96,24 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
 
     fun say(msg: String) {
         android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    fun recheck(showToast: Boolean = true) {
+        devices = UsbMassStorage.devices(ctx)
+        val sel = devices.firstOrNull { it.deviceId == selectedId } ?: devices.firstOrNull()
+        if (selectedId == null || devices.none { it.deviceId == selectedId }) {
+            selectedId = sel?.deviceId
+        }
+        mounted = UsbStorageGuard.mountedForDevice(ctx, sel)
+        info = null
+        infoTick++
+        if (showToast) {
+            when {
+                sel == null -> say("没有检测到 U 盘；请检查 OTG 线和系统授权")
+                mounted.isNotEmpty() -> say("已重新检测：系统仍挂载着 ${mounted.size} 个卷，请先在系统设置里安全移除")
+                else -> say("已重新检测，正在读取原始容量…")
+            }
+        }
     }
 
     // 监听 U 盘插拔 / 系统卸载状态；只刷新列表，不自动写盘
@@ -180,7 +206,7 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
                 title = {
                     Column {
                         Text("U 盘工具", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain)
-                        Text(if (isRunning) "任务进行中 · 可在通知栏查看" else "原始写盘 · FAT32 格式化 · 设备检测", fontSize = 11.sp, color = TextDim)
+                        Text(if (isRunning) "任务进行中 · 可在通知栏查看" else "原始写盘 · 多格式格式化 · 设备检测", fontSize = 11.sp, color = TextDim)
                     }
                 },
                 navigationIcon = {
@@ -201,7 +227,7 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
                     Column(Modifier.weight(1f)) {
                         Text("无 root · USB Host 直连", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextMain)
                         Text(
-                            "原始写盘支持 ISO / IMG / BIN；格式化支持 FAT32。写盘和格式化都会清空目标 U 盘，操作前必须先在系统里安全移除 U 盘。",
+                            "原始写盘支持 ISO / IMG / BIN；格式化支持 FAT32 / FAT16 / exFAT / NTFS / ext2 / ext3 / ext4，分区表可选 MBR / GPT。写盘和格式化都会清空目标 U 盘，操作前必须先在系统里安全移除 U 盘；挂载中不会强行写入。",
                             fontSize = 11.sp, color = TextDim, lineHeight = 16.sp
                         )
                     }
@@ -219,7 +245,7 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
                     Spacer(Modifier.height(6.dp))
                     Text("请用 OTG 转接头插好 U 盘，并在系统弹窗里允许访问。若系统没有识别，可换一根支持数据传输的 OTG 线。", color = TextDim, fontSize = 11.sp, lineHeight = 16.sp)
                     Spacer(Modifier.height(10.dp))
-                    OutlinedButton(onClick = { devices = UsbMassStorage.devices(ctx) }) { Text("重新检测") }
+                    OutlinedButton(onClick = { recheck() }) { Text("重新检测") }
                 }
             }
 
@@ -279,11 +305,7 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
                                     }
                                 }) { Text("去安全移除") }
                                 Spacer(Modifier.width(8.dp))
-                                OutlinedButton(onClick = {
-                                    mounted = UsbStorageGuard.mountedForDevice(ctx, selectedDevice)
-                                    devices = UsbMassStorage.devices(ctx)
-                                    infoTick++
-                                }) { Text("重新检测") }
+                                OutlinedButton(onClick = { recheck() }) { Text("重新检测") }
                             }
                         }
                     }
@@ -370,25 +392,76 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
             Spacer(Modifier.height(12.dp))
             CardBox {
                 Text("格式化 U 盘", fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextMain)
-                Text("本版本真实支持 FAT32（MBR 分区表，卷标和簇大小可选）。exFAT / NTFS / ext2/3/4 需要 root、系统 mkfs 或电脑，本版本不放假按钮。", fontSize = 11.sp, color = TextDim, lineHeight = 16.sp)
-                Spacer(Modifier.height(8.dp))
+                Text("全部在手机端无 root 直接写文件系统结构，不调用系统 mkfs，不依赖电脑。卷标可自定义；分区表可选 MBR 或 GPT。", fontSize = 11.sp, color = TextDim, lineHeight = 16.sp)
+                Spacer(Modifier.height(10.dp))
                 val cap = info?.capacity
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("文件系统", fontSize = 12.sp, color = TextDim, modifier = Modifier.width(70.dp))
+                    Box {
+                        OutlinedButton(onClick = { fsMenu = true }, enabled = !isRunning) {
+                            Text(formatFs.title, fontSize = 13.sp)
+                            Icon(Icons.Filled.ArrowDropDown, null, modifier = Modifier.size(16.dp))
+                        }
+                        DropdownMenu(expanded = fsMenu, onDismissRequest = { fsMenu = false }) {
+                            UsbFs.entries.forEach { f ->
+                                DropdownMenuItem(
+                                    text = { Text(f.title, fontSize = 13.sp) },
+                                    onClick = { formatFs = f; fsMenu = false }
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("分区表", fontSize = 12.sp, color = TextDim, modifier = Modifier.width(70.dp))
+                    Box {
+                        OutlinedButton(onClick = { tableMenu = true }, enabled = !isRunning) {
+                            Text(formatTable.title, fontSize = 13.sp)
+                            Icon(Icons.Filled.ArrowDropDown, null, modifier = Modifier.size(16.dp))
+                        }
+                        DropdownMenu(expanded = tableMenu, onDismissRequest = { tableMenu = false }) {
+                            UsbPartTable.entries.forEach { t ->
+                                DropdownMenuItem(
+                                    text = { Text(t.title, fontSize = 13.sp) },
+                                    onClick = { formatTable = t; tableMenu = false }
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    if (cap != null) "当前容量 ${cap.bytes.toSizeText()}，将创建 MBR + FAT32 单分区"
-                    else "安全移除并授权后读取容量，才能格式化",
+                    when {
+                        cap != null -> "当前容量 ${cap.bytes.toSizeText()}，将创建 ${formatTable.title} + ${formatFs.title} 单分区"
+                        mounted.isNotEmpty() -> "已识别 U 盘，但系统还挂载着 ${mounted.size} 个卷；安全移除后才能读取原始容量并格式化"
+                        else -> "授权并安全移除 U 盘后读取容量，才能格式化"
+                    },
                     fontSize = 11.sp, color = TextDim
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 Button(
-                    onClick = { confirmingFormat = true },
-                    enabled = hasPermission && mounted.isEmpty() && cap != null && !isRunning,
+                    onClick = {
+                        when {
+                            !hasPermission -> say("先点设备卡里的“授权访问”")
+                            mounted.isNotEmpty() -> formatNotice = mounted.joinToString("；") {
+                                it.name + if (it.fs.isNotBlank()) "（${it.fs}）" else ""
+                            }
+                            cap == null -> {
+                                infoTick++
+                                say(if (info?.error?.isNotBlank() == true) "读取容量失败：${info!!.error}" else "正在读取 U 盘容量，请稍等…")
+                            }
+                            else -> confirmingFormat = true
+                        }
+                    },
+                    enabled = hasPermission && selectedDevice != null && !isRunning,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.buttonColors(containerColor = WarnOrange)
-                ) { Text("格式化 FAT32") }
+                ) { Text("格式化 U 盘 · ${formatFs.title}") }
                 Spacer(Modifier.height(8.dp))
                 Text("支持情况", fontSize = 11.sp, color = TextDim, fontWeight = FontWeight.SemiBold)
-                Text("FAT32：可用 · 兼容 Windows / macOS / Linux / 大部分电视和车机", fontSize = 11.sp, color = TextMain)
-                Text("exFAT / NTFS / ext2 / ext3 / ext4：本版本不提供（需要 root 或电脑工具）", fontSize = 11.sp, color = TextDim)
+                Text("FAT32 / FAT16 / exFAT / NTFS / ext2 / ext3 / ext4：真实创建，MBR 或 GPT 单分区", fontSize = 11.sp, color = TextMain)
+                Text("说明：FAT32 单文件上限 4 GB；FAT16 分区上限 4 GB；exFAT/NTFS 适合大文件；ext2/ext3/ext4 主要给 Linux / 电视盒子识别，Android 手机通常不会自动挂载。", fontSize = 11.sp, color = TextDim, lineHeight = 16.sp)
             }
 
             // 任务进度
@@ -466,15 +539,43 @@ fun UsbToolScreen(ctx: Context, nav: NavStack) {
         FormatConfirmDialog(
             deviceName = try { selectedDevice.productName?.takeIf { it.isNotBlank() } ?: selectedDevice.deviceName } catch (_: Throwable) { selectedDevice.deviceName },
             capacity = info?.capacity,
+            fs = formatFs,
+            table = formatTable,
             label = formatLabel,
-            onLabel = { formatLabel = it.take(11) },
+            onLabel = { formatLabel = it.take(if (formatFs == UsbFs.NTFS) 32 else 11) },
             cluster = clusterSec,
             onCluster = { clusterSec = it },
             onDismiss = { confirmingFormat = false },
             onConfirm = {
                 confirmingFormat = false
-                UsbTaskHub.startFormat(ctx, selectedDevice.deviceId, formatLabel.ifBlank { "LUOGEN" }, clusterSec)
+                UsbTaskHub.startFormat(ctx, selectedDevice.deviceId, formatFs, formatTable, formatLabel.ifBlank { "LUOGEN" }, clusterSec)
             }
+        )
+    }
+
+    if (formatNotice != null) {
+        AlertDialog(
+            onDismissRequest = { formatNotice = null },
+            title = { Text("系统还挂载着 U 盘", fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text("当前挂载卷：", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Text(formatNotice!!, fontSize = 12.sp, color = TextDim, lineHeight = 16.sp)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "U 盘只要还被系统挂着，就不能直写原始扇区：内核缓存和直写会打架，格式化可能损坏盘。请先到系统设置里对两个卷都点“安全移除/卸载”，再回来点重新检测。",
+                        color = WarnOrange, fontSize = 12.sp, lineHeight = 17.sp
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    formatNotice = null
+                    try { ctx.startActivity(Intent(Settings.ACTION_MEMORY_CARD_SETTINGS)) }
+                    catch (_: Throwable) { try { ctx.startActivity(Intent(Settings.ACTION_SETTINGS)) } catch (_: Throwable) {} }
+                }) { Text("去安全移除") }
+            },
+            dismissButton = { TextButton(onClick = { formatNotice = null; recheck() }) { Text("我已卸载，重新检测") } }
         )
     }
 }
@@ -524,7 +625,7 @@ private fun WriteConfirmDialog(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "原始写盘不需要先格式化：镜像会直接把分区表一起写进去。如果你只是想把 U 盘恢复成 FAT32，请返回使用下面的“格式化 FAT32”。",
+                    "原始写盘不需要先格式化：镜像会直接把分区表一起写进去。如果你只是想把 U 盘恢复成常用格式，请返回使用下面的“格式化 U 盘”。",
                     color = TextDim, fontSize = 11.sp, lineHeight = 16.sp
                 )
                 Spacer(Modifier.height(8.dp))
@@ -545,6 +646,8 @@ private fun WriteConfirmDialog(
 private fun FormatConfirmDialog(
     deviceName: String,
     capacity: UsbCapacity?,
+    fs: UsbFs,
+    table: UsbPartTable,
     label: String,
     onLabel: (String) -> Unit,
     cluster: Int,
@@ -555,7 +658,7 @@ private fun FormatConfirmDialog(
     var checked by remember { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("确认格式化 FAT32？", fontWeight = FontWeight.Bold) },
+        title = { Text("确认格式化 ${fs.title}？", fontWeight = FontWeight.Bold) },
         text = {
             Column {
                 Text("目标 U 盘：$deviceName", fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -564,24 +667,26 @@ private fun FormatConfirmDialog(
                 OutlinedTextField(
                     value = label,
                     onValueChange = onLabel,
-                    label = { Text("卷标（最多 11 个字符）") },
+                    label = { Text("卷标（FAT 最多 11 个字符）") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Spacer(Modifier.height(8.dp))
-                Text("簇大小", fontSize = 12.sp, color = TextDim)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0 to "自动", 8 to "4K", 16 to "8K", 32 to "16K", 64 to "32K").forEach { (sec, name) ->
-                        FilterChip(
-                            selected = cluster == sec,
-                            onClick = { onCluster(sec) },
-                            label = { Text(name, fontSize = 11.sp) }
-                        )
+                if (fs == UsbFs.FAT32) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("簇大小", fontSize = 12.sp, color = TextDim)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(0 to "自动", 8 to "4K", 16 to "8K", 32 to "16K", 64 to "32K").forEach { (sec, name) ->
+                            FilterChip(
+                                selected = cluster == sec,
+                                onClick = { onCluster(sec) },
+                                label = { Text(name, fontSize = 11.sp) }
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
-                    "会清空整个 U 盘并重建 MBR + FAT32 单分区，原有数据全部丢失。卷标会变成大写；簇大小自动按容量选择。",
+                    "会清空整个 U 盘并重建 ${table.title} + ${fs.title} 单分区，原有数据全部丢失。卷标会按文件系统规则保存；簇大小自动按容量选择。",
                     color = WarnOrange, fontSize = 12.sp, lineHeight = 17.sp
                 )
                 Spacer(Modifier.height(8.dp))
