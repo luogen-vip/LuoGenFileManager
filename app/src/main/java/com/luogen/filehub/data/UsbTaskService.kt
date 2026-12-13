@@ -35,6 +35,8 @@ class UsbTaskService : Service() {
         const val EXTRA_VERIFY = "verify"
         const val EXTRA_LABEL = "label"
         const val EXTRA_CLUSTER = "cluster"
+        const val EXTRA_FS = "fs"
+        const val EXTRA_TABLE = "table"
         private const val CHANNEL = "luogen_usb_task"
         private const val NOTIF_ID = 8091
     }
@@ -141,20 +143,34 @@ class UsbTaskService : Service() {
                 val cap = transport.capacity()
                 val label = intent.getStringExtra(EXTRA_LABEL).orEmpty().ifBlank { "LUOGEN" }
                 val cluster = intent.getIntExtra(EXTRA_CLUSTER, 0)
+                val fs = UsbFs.from(intent.getStringExtra(EXTRA_FS))
+                val table = UsbPartTable.valueOf(intent.getStringExtra(EXTRA_TABLE) ?: "MBR")
+                val display = "${fs.title} · ${table.title} · $label"
                 updateState(
                     UsbTaskState(
                         running = true, kind = "格式化", title = "正在格式化 U 盘",
-                        fileName = "FAT32 · $label", stage = "准备",
-                        message = "容量 ${formatBytes(cap.bytes)}，卷标 $label"
+                        fileName = display, stage = "准备",
+                        total = cap.bytes,
+                        message = "容量 ${formatBytes(cap.bytes)}，卷标 $label，${table.title} 分区表"
                     )
                 )
-                val result = UsbFat32.format(
-                    transport, cap, UsbFat32.Options(label, cluster),
+                val template = if (fs == UsbFs.NTFS) {
+                    assets.open("ntfs_template.bin").use { it.readBytes() }
+                } else ByteArray(0)
+                val result = UsbFormatEngine.format(
+                    transport = transport,
+                    capacity = cap,
+                    fs = fs,
+                    table = table,
+                    label = label,
+                    clusterSectors = cluster,
+                    ntfsTemplate = template,
                     isCancelled = { cancelRequested },
-                    onProgress = { p -> onProgress(p.stage, p.done, p.total, "FAT32 · $label") }
+                    onProgress = { pct, stage ->
+                        onProgress(stage, cap.bytes * pct.coerceIn(0, 100) / 100, cap.bytes, display)
+                    }
                 )
-                if (!result.ok) throw IllegalException(result.message)
-                finish(true, result.message, "格式化完成")
+                finish(true, result, "格式化完成")
             }
         } catch (e: Throwable) {
             val msg = when {

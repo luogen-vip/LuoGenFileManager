@@ -67,22 +67,32 @@ object UsbTaskHub {
         }
     }
 
-    fun startFormat(ctx: Context, deviceId: Int, label: String, clusterSectors: Int) {
+    fun startFormat(
+        ctx: Context,
+        deviceId: Int,
+        fs: UsbFs,
+        table: UsbPartTable,
+        label: String,
+        clusterSectors: Int
+    ) {
+        val display = "${fs.title} · ${table.title} · ${label.ifBlank { "LUOGEN" }}"
         val intent = Intent(ctx, UsbTaskService::class.java).apply {
             action = UsbTaskService.ACTION_FORMAT
             putExtra(UsbTaskService.EXTRA_DEVICE_ID, deviceId)
+            putExtra(UsbTaskService.EXTRA_FS, fs.name)
+            putExtra(UsbTaskService.EXTRA_TABLE, table.name)
             putExtra(UsbTaskService.EXTRA_LABEL, label)
             putExtra(UsbTaskService.EXTRA_CLUSTER, clusterSectors)
         }
         _state.value = UsbTaskState(
             running = true, kind = "格式化", title = "准备格式化 U 盘",
-            fileName = label.ifBlank { "FAT32" }, stage = "准备",
-            message = "正在准备 FAT32 格式化"
+            fileName = display, stage = "准备",
+            message = "正在准备 ${fs.title} 格式化（${table.title} 分区表）"
         )
         try { ContextCompat.startForegroundService(ctx, intent) } catch (e: Throwable) {
             _state.value = UsbTaskState(
                 running = false, done = true, ok = false, kind = "格式化",
-                fileName = label.ifBlank { "FAT32" }, stage = "失败",
+                fileName = display, stage = "失败",
                 message = "无法启动格式化服务：${e.message ?: "系统限制"}",
                 error = "无法启动格式化服务：${e.message ?: "系统限制"}"
             )
