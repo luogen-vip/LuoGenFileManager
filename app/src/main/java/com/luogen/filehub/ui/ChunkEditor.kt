@@ -59,6 +59,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luogen.filehub.data.FileOps
+import com.luogen.filehub.data.TextSniff
 import com.luogen.filehub.data.TypeDetect
 import com.luogen.filehub.model.FileItem
 import com.luogen.filehub.model.toSizeText
@@ -72,6 +73,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.nio.charset.Charset
 import java.util.Random
 
 /**
@@ -87,8 +89,14 @@ import java.util.Random
 fun ChunkEditorScreen(nav: NavStack, path: String) {
     val ctx = LocalContext.current
     val file = remember(path) { File(path) }
-    // 原文件编码 + BOM 只在打开时嗅一次；保存按原编码写回，避免 GBK/UTF-16 变乱码
-    val sn = remember(path) { com.luogen.filehub.data.TextSniff.sniffFile(File(path)) }
+    // 原文件编码 + BOM 只在打开时嗅一次；保存按原编码写回，避免 GBK/UTF-16 变乱码。
+    // 万一自动嗅探还是判错，用户可以在菜单里手动按 UTF-8 / GB18030 重读，不会把文件写坏。
+    var encodingOverride by remember(path) { mutableStateOf<Charset?>(null) }
+    val sn = remember(path, encodingOverride) {
+        val auto = TextSniff.sniffFile(file)
+        if (encodingOverride == null) auto
+        else TextSniff.Sniffed(encodingOverride!!, ByteArray(0))
+    }
     val scope = rememberCoroutineScope()
 
     // 必须是 SnapshotStateList：普通 ArrayList 改了界面不一定会重组，
@@ -160,6 +168,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
     /** stay = true：保存后继续留在编辑页；false：保存完回到预览页 */
     fun doSave(stay: Boolean = false) {
         if (saving) return
+        if (truncated) { toast = "超过 32 MB 的文件只读预览，不能保存"; return }
         saving = true
         scope.launch {
             val r = withContext(Dispatchers.IO) {
@@ -282,8 +291,27 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("清空全文", fontSize = 13.sp) },
+                                    text = { Text(if (truncated) "清空全文（大文件只读）" else "清空全文", fontSize = 13.sp) },
+                                    enabled = !truncated,
                                     onClick = { menuOpen = false; askClear = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("按 UTF-8 重新读取", fontSize = 13.sp) },
+                                    onClick = {
+                                        menuOpen = false
+                                        encodingOverride = Charsets.UTF_8
+                                        origin.clear(); dirty = false; editMode = false; reloadKey++
+                                        toast = "已按 UTF-8 重新读取"
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("按 GB18030 重新读取", fontSize = 13.sp) },
+                                    onClick = {
+                                        menuOpen = false
+                                        encodingOverride = Charset.forName("GB18030")
+                                        origin.clear(); dirty = false; editMode = false; reloadKey++
+                                        toast = "已按 GB18030 重新读取"
+                                    }
                                 )
                                 DropdownMenuItem(
                                     text = { Text("放弃修改并重新载入", fontSize = 13.sp) },
@@ -407,6 +435,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
             "大小" to file.length().toSizeText(),
             "类型" to TypeDetect.labelOf(file.name, TypeDetect.mimeOf(file.name), file),
             "修改时间" to try { file.lastModified().toString() } catch (_: Throwable) { "" },
+            "当前编码" to sn.charset.name(),
             "路径" to path
         )
         AlertDialog(

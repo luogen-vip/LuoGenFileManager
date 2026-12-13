@@ -24,19 +24,31 @@ object TextSniff {
             return Sniffed(Charsets.UTF_16LE, byteArrayOf(0xFF.toByte(), 0xFE.toByte()))
         if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte())
             return Sniffed(Charsets.UTF_16BE, byteArrayOf(0xFE.toByte(), 0xFF.toByte()))
-        return try {
-            Charsets.UTF_8.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
-            Sniffed(Charsets.UTF_8, ByteArray(0))
-        } catch (_: CharacterCodingException) {
-            Sniffed(GB ?: Charsets.ISO_8859_1, ByteArray(0))
+        // 注意：文件嗅探只读前缀时，末尾很可能正好切在一个 UTF-8 多字节字符中间。
+        // 这时不能把整个文件判定成 GB18030，否则会把 UTF-8 中文整篇读成乱码。
+        // 先去掉末尾不完整的 UTF-8 序列，再做严格校验。
+        val end = completeUtf8End(bytes)
+        if (end > 0 && isUtf8(bytes, end)) {
+            return Sniffed(Charsets.UTF_8, ByteArray(0))
         }
+        // 老版本曾把 UTF-8 文件按 GB18030 读成“汉字乱码”后再保存；
+        // 这种文件的字节常常仍是一段合法 UTF-8。能还原就优先按 UTF-8 读。
+        val gb = GB
+        if (gb != null) {
+            try {
+                val gbText = String(bytes, gb)
+                val back = gbText.toByteArray(gb)
+                if (isUtf8(back, back.size) && cjkCount(String(back, Charsets.UTF_8)) >= 2) {
+                    return Sniffed(Charsets.UTF_8, ByteArray(0))
+                }
+            } catch (_: Throwable) {}
+        }
+        return Sniffed(gb ?: Charsets.ISO_8859_1, ByteArray(0))
     }
 
     fun sniffFile(f: File): Sniffed {
-        val n = minOf(f.length(), 8192L).toInt()
+        // 8 KB 前缀太容易在 UTF-8 多字节字符中间截断；最多读 1 MB，足够覆盖 60 KB 这类正文。
+        val n = minOf(f.length(), 1024L * 1024L).toInt()
         if (n <= 0) return Sniffed(Charsets.UTF_8, ByteArray(0))
         val b = ByteArray(n)
         var got = 0
@@ -53,6 +65,43 @@ object TextSniff {
             Sniffed(Charsets.UTF_8, ByteArray(0))
         }
     }
+
+    /** 去掉末尾不完整的 UTF-8 序列，返回可以严格校验的结束位置。 */
+    private fun completeUtf8End(bytes: ByteArray): Int {
+        var end = bytes.size
+        var cont = 0
+        while (end > 0 && (bytes[end - 1].toInt() and 0xFF) in 0x80..0xBF) { cont++; end-- }
+        if (end > 0) {
+            val b = bytes[end - 1].toInt() and 0xFF
+            val need = when {
+                b >= 0xF0 && b <= 0xF7 -> 4
+                b >= 0xE0 && b <= 0xEF -> 3
+                b >= 0xC0 && b <= 0xDF -> 2
+                else -> 1
+            }
+            if (cont + 1 < need) {
+                // 末尾这一组多字节字符不完整：连起始字节一起排除
+                end--
+            } else {
+                // 完整：把已经数过的 continuation 字节重新包含进来
+                end += cont
+            }
+        } else if (cont > 0) return 0
+        return end
+    }
+
+    private fun isUtf8(bytes: ByteArray, end: Int): Boolean {
+        if (end <= 0) return false
+        return try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes, 0, end))
+            true
+        } catch (_: CharacterCodingException) { false }
+    }
+
+    private fun cjkCount(s: String): Int = s.count { it.code in 0x4E00..0x9FFF }
 
     fun decode(bytes: ByteArray): String {
         if (bytes.isEmpty()) return ""
