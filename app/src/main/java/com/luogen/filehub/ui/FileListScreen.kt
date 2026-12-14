@@ -175,8 +175,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
 
     LaunchedEffect(cacheKey, force, AppState.dataVersion) {
         // 收藏 / 回收站永远读真实数据，不吃缓存：收藏完、彻底删除完进来必须立刻是真实内容
-        val alwaysFresh = cat == Cat.FAV || cat == Cat.TRASH || cat == Cat.DOWNLOAD || cat == Cat.APP
+        val alwaysFresh = cat == Cat.FAV || cat == Cat.TRASH || cat == Cat.DOWNLOAD
         if (alwaysFresh) AppState.drop(cacheKey)
+        // APP 分类不要每次返回都清缓存重扫：上次列表还在就先显示，后台拿到新数据再替换。
+        // 安装/卸载会触发 markDataChanged 的 staleKeys，数据仍然会刷新，但不会再闪一次转圈。
         if (AppState.cached(cacheKey) == null) loading = true
         // 文档/压缩包这类目录索引最容易落后：缓存只留 60 秒，进页面就顺手刷一遍真实磁盘
         val ttl = if (cat == Cat.DOC) 60 * 1000L else 15 * 60 * 1000L

@@ -323,13 +323,13 @@ object SplitApk {
         // 以前 hasSplit=false 就把所有 APK 都当 base，最后只装一个分包，装完必闪退。
         // 这里同时看 split 名和 ZIP 条目名，只有真正的 base 才算基础包。
         if (n == "base" || n == "base-master") return true
-        if (n.startsWith("base") && !n.contains("config")) return true
         if (hasSplit) return false
-        // 没有 split 信息时，文件名是 base.apk / base-xxx.apk 才算；
-        // config.* / split_* / split_config.* 明确是分包。
         if (n.contains("config") || n.contains("split")) return false
         val e = entryName.lowercase().substringAfterLast('/')
-        return e == "base.apk" || e.startsWith("base-") || e.startsWith("base_master")
+        // APKS 常见的 base-master.apk / base.apk 才是基础包。
+        // 不能把 base-arm64_v8a.apk / base-xxhdpi.apk 当成 base：
+        // 它们其实是 config 分包，误判成 base 后 ABI 分包不会被选中，装完会闪退。
+        return e == "base.apk" || e == "base-master.apk" || e == "base_master.apk"
     }
 
     private fun signatureOf(pi: PackageInfo): String = try {
@@ -362,13 +362,18 @@ object SplitApk {
     private fun densityOf(n: String): Int? {
         val num = Regex("(\\d{2,4})dpi").find(n)?.groupValues?.getOrNull(1)?.toIntOrNull()
         if (num != null) return num
-        DENSITY_NAMES.forEach { (k, v) -> if (n == k || n.endsWith(".$k") || n.contains("_$k")) return v }
+        // base-xxhdpi / split_config.xxhdpi / config.xxhdpi 都要认；
+        // 只按 "_" 判断会漏掉 APKS 里常见的 base-xxhdpi.apk，导致把密度包当成普通分包全装进去。
+        val t = n.replace('-', '_')
+        DENSITY_NAMES.forEach { (k, v) ->
+            if (t == k || t.endsWith(".$k") || t.contains("_$k")) return v
+        }
         return null
     }
 
     private fun languageOf(n: String): String? {
         if (n.isBlank()) return null
-        val t = n.removePrefix("config.").replace('-', '_')
+        val t = n.removePrefix("config.").replace('-', '_').removePrefix("base_")
         if (t in ABI_NAMES || t in DENSITY_NAMES) return null
         if (Regex("^(b\\+)?[a-z]{2,3}(_[A-Za-z]{2,4})?(\\+.*)?$").matches(t)) return t
         return null
