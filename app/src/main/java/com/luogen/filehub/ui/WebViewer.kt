@@ -2231,6 +2231,12 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
 
                                 override fun onPageFinished(v: WebView?, url: String?) {
                                     super.onPageFinished(v, url)
+                                    // 有些登录页（GitHub / Google 的授权中转页）不会回调 onPageCommitVisible，
+                                    // 只靠 onPageStarted 里藏起来就会一直白屏。页面已经加载完成且没有错误时，
+                                    // 这里必须兜底显示，否则用户看到的就是“空白一下就退回原 App”。
+                                    if (webError == null && httpAuthAsk == null && sslBlock == null) {
+                                        try { v?.visibility = android.view.View.VISIBLE } catch (_: Throwable) {}
+                                    }
                                     applyFileAccessFor(url ?: v?.url, v)
                                     val pgTitle = v?.title
                                     if (!pgTitle.isNullOrBlank()) title = pgTitle

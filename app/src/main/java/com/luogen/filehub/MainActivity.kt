@@ -115,6 +115,9 @@ class MainActivity : ComponentActivity() {
         if (notifyWeb != null) {
             startExternalWeb(notifyWeb)
         } else if (web != null) {
+            // GitHub 等 App 用 AndroidX Custom Tabs 打开登录页时，把它交给独立的 BrowserActivity：
+            // 这是一个专门承载网页的轻量 Activity，不再和文件管家的重首页抢第一帧。
+            if (isCustomTabIntent(intent) && openCustomTabBrowser(web)) return
             startExternalWeb(web)
         } else if (req != null) {
             try { AppState.nav.popToHome() } catch (_: Throwable) {}
@@ -238,6 +241,7 @@ class MainActivity : ComponentActivity() {
         }
         val web = webUrlOf(intent)
         if (web != null) {
+            if (isCustomTabIntent(intent) && openCustomTabBrowser(web)) return
             startExternalWeb(web)
             return
         }
@@ -246,6 +250,24 @@ class MainActivity : ComponentActivity() {
             try { AppState.nav.popToHome() } catch (_: Throwable) {}
             startExternalOpen(req)
         }
+    }
+
+    private fun isCustomTabIntent(i: Intent?): Boolean =
+        i?.hasExtra("android.support.customtabs.extra.SESSION") == true ||
+            i?.hasExtra("android.support.customtabs.extra.SESSION_ID") == true
+
+    /** 把 Custom Tabs 的网址交给独立浏览器 Activity；成功返回 true 并关掉当前文件页 */
+    private fun openCustomTabBrowser(url: String): Boolean = try {
+        startActivity(
+            Intent(this, BrowserActivity::class.java)
+                .setData(Uri.parse(url))
+                .putExtra("open_web", url)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        finish()
+        true
+    } catch (_: Throwable) {
+        false
     }
 
     /** 从「用其他应用打开」的网址、「分享」或文字选择里取出要打开的网址 */
@@ -675,6 +697,8 @@ sealed class Screen {
     object UsbTool : Screen()
     data class Remote(val prefill: String? = null) : Screen()
     data class VaultViewer(val cachedPath: String, val name: String) : Screen()
+    /** XAPK / APKS / APKM 的分包安装页 */
+    data class SplitInstall(val path: String) : Screen()
 }
 
 private val FONT_EXT = setOf("ttf", "otf", "ttc", "otc", "dfont", "pfb", "pfm")
@@ -724,6 +748,7 @@ private fun Screen.route(): String = when (this) {
     is Screen.UsbTool -> "usbtool"
     is Screen.Remote -> "remote|" + enc(prefill ?: "")
     is Screen.VaultViewer -> "vv|" + enc(cachedPath) + "|" + enc(name)
+    is Screen.SplitInstall -> "splitinstall|" + enc(path)
 }
 
 private fun catByName(name: String): com.luogen.filehub.model.Cat? =
@@ -764,6 +789,7 @@ private fun routeToScreen(route: String): Screen? {
         "text" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.TextView(it.absolutePath) }
         "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.WebView(it.absolutePath) }
         "weburl" -> path(1)?.let { Screen.WebUrl(it) }
+        "splitinstall" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.SplitInstall(it.absolutePath) }
         "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
         "font" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.FontView(it.absolutePath) }
         "keystore" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.Keystore(it.absolutePath) }

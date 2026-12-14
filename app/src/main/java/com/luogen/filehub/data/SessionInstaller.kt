@@ -63,6 +63,55 @@ object SessionInstaller {
             "换通道没成功：${t.message ?: t.javaClass.simpleName}"
         }
     }
+
+    /**
+     * 多 APK（split / XAPK / APKS / APKM）写进同一个安装会话：
+     * base 排第一，其余分包各占一个 .apk 条目。PackageInstaller 会一次性校验包名/版本/签名。
+     */
+    fun installSplits(ctx: Context, files: List<File>, pkg: String, label: String): String? {
+        val list = files.filter { it.isFile && it.canRead() && it.length() > 0L }
+        if (list.isEmpty()) return "没有可安装的分包文件"
+        return try {
+            val pi = ctx.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            try { params.setAppPackageName(pkg) } catch (_: Throwable) {}
+            try { params.setSize(list.sumOf { it.length() }) } catch (_: Throwable) {}
+            if (Build.VERSION.SDK_INT >= 26) {
+                try { params.setInstallReason(android.content.pm.PackageManager.INSTALL_REASON_USER) } catch (_: Throwable) {}
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                try { params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED) } catch (_: Throwable) {}
+            }
+            val id = pi.createSession(params)
+            val session = pi.openSession(id)
+            try {
+                list.forEachIndexed { i, f ->
+                    val name = if (i == 0) "base.apk" else "split_$i.apk"
+                    f.inputStream().use { input ->
+                        session.openWrite(name, 0L, f.length()).use { out ->
+                            input.copyTo(out, 128 * 1024)
+                            session.fsync(out)
+                        }
+                    }
+                }
+                val cbIntent = Intent(ctx, InstallResultReceiver::class.java).apply {
+                    putExtra("pkg", pkg)
+                    putExtra("label", label)
+                    putExtra("splits", list.size)
+                }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                val cb = PendingIntent.getBroadcast(ctx, id, cbIntent, flags)
+                session.commit(cb.intentSender)
+            } finally {
+                try { session.close() } catch (_: Throwable) {}
+            }
+            null
+        } catch (t: Throwable) {
+            "分包安装通道没成功：${t.message ?: t.javaClass.simpleName}"
+        }
+    }
+
 }
 
 class InstallResultReceiver : BroadcastReceiver() {

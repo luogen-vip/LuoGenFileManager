@@ -155,12 +155,15 @@ object AudioHub {
         qp2.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
         p.seekTo(index, sp.getLong("pos", 0L).coerceAtLeast(0L))
         p.prepare()
+        // 进程被系统杀掉/被用户从后台划掉后，重新打开只恢复队列和进度，绝不自动出声。
+        // 否则用户明明暂停了、或者已经把 App 划掉，再点进来又会自己播，体验很差。
         val wasPlaying = sp.getBoolean("playing", false)
-        p.playWhenReady = wasPlaying
-        playing = wasPlaying
+        p.playWhenReady = false
+        playing = false
         val pp = sp.getString("pausedPath", "") ?: ""
-        pausedAt = if (pp.isNotEmpty() && playlist.contains(pp)) pp else null
-        if (wasPlaying) startForegroundService()
+        pausedAt = if (pp.isNotEmpty() && playlist.contains(pp)) pp else playlist.getOrNull(index)
+        // 不在这里拉起前台服务：要等用户自己点播放/通知栏播放再拉起
+        if (wasPlaying) pushState()
     }
 
     fun currentPath(): String? = playlist.getOrNull(index)
@@ -635,6 +638,17 @@ object AudioHub {
         saveState()
         pushState()
         startForegroundService()
+        refreshNotification()
+    }
+
+    /** 用户把 App 从最近任务里划掉：停掉后台播放，但保留队列和进度，重新打开不自动播 */
+    fun pauseForTaskRemoval() {
+        val cur = currentPath()
+        try { if (player?.isPlaying == true) player?.pause() } catch (_: Throwable) {}
+        playing = false
+        if (cur != null) pausedAt = cur
+        saveState()
+        pushState()
         refreshNotification()
     }
 
@@ -1191,5 +1205,15 @@ class AudioFgService : Service() {
         } catch (_: Throwable) {
         }
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        try { AudioHub.pauseForTaskRemoval() } catch (_: Throwable) {}
+        try {
+            if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE)
+            else @Suppress("DEPRECATION") stopForeground(true)
+        } catch (_: Throwable) {}
+        try { stopSelf() } catch (_: Throwable) {}
+        super.onTaskRemoved(rootIntent)
     }
 }
