@@ -252,6 +252,10 @@ object SplitApk {
                     abis = abis, density = density, language = language,
                     isBase = isBaseName(n, hasSplit = hasSplit, entryName = entryName), selected = false, reason = "",
                     group = when {
+                        isBaseName(n, hasSplit = hasSplit, entryName = entryName) ||
+                            (!n.contains("config") && !n.contains("split") &&
+                                !entryName.lowercase().contains("config") &&
+                                !entryName.lowercase().contains("split")) -> null
                         abi != null -> "abi"
                         density != null -> "density"
                         language != null -> "language"
@@ -263,9 +267,22 @@ object SplitApk {
             )
         }
         if (parsed.isEmpty()) throw IllegalMessage("容器里的 APK 都解析不了，可能已损坏、被加密，或不是给 Android 用的安装包")
-        val base = parsed.filter { it.isBase }.maxByOrNull { it.size }
-            ?: parsed.maxByOrNull { it.size }?.takeIf { it.split.isBlank() || it.entryName.lowercase().contains("base") }
+        var base = parsed.filter { it.isBase }.maxByOrNull { it.size }
+            ?: parsed.filter {
+                it.group == null &&
+                    !it.entryName.lowercase().contains("config") &&
+                    !it.entryName.lowercase().contains("split")
+            }.maxByOrNull { it.size }
             ?: throw IllegalMessage("容器里找不到基础包 base.apk，缺少它无法安装")
+        if (!base.isBase) {
+            // 少数 XAPK 只有一个 app-release.apk 这类名字，没有 split 信息；
+            // 它能解析、包名/版本完整，就把它当基础包，不能因此拒绝整个安装包。
+            val idx = parsed.indexOfFirst { it.file.absolutePath == base.file.absolutePath }
+            if (idx >= 0) {
+                base = base.copy(isBase = true, group = null)
+                parsed[idx] = base
+            }
+        }
         val pkg = base.packageName
         val vc = base.versionCode
         val diffPkg = parsed.firstOrNull { it.packageName != pkg }

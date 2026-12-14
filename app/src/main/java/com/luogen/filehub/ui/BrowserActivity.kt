@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -35,6 +36,9 @@ class BrowserActivity : ComponentActivity() {
         }
         setContent {
             AppTheme {
+                LaunchedEffect(nav.current) {
+                    if (nav.current is Screen.Home) finish()
+                }
                 key(url) {
                     WebViewerScreen(
                         nav = nav,
