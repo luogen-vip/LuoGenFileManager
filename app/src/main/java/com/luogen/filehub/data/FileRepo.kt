@@ -287,8 +287,11 @@ class FileRepo(private val ctx: Context) {
         .map { it.copy(modified = File(it.path).lastModified().takeIf { m -> m > 0 } ?: it.modified) }
 
     private val docFilter: (FileItem) -> Boolean = { !it.isDir && it.ext in TypeDetect.DOC_EXT }
-    private val archiveFilter: (FileItem) -> Boolean = { !it.isDir && it.ext in TypeDetect.ARCHIVE_EXT && it.ext != "apk" }
-    private val apkFilter: (FileItem) -> Boolean = { it.ext == "apk" }
+    private val archiveFilter: (FileItem) -> Boolean = {
+        !it.isDir && it.ext in TypeDetect.ARCHIVE_EXT &&
+            it.ext !in setOf("apk", "apks", "xapk", "apkm")
+    }
+    private val apkFilter: (FileItem) -> Boolean = { it.ext in setOf("apk", "apks", "xapk", "apkm") }
 
     /**
      * 刚新建/刚改名的文档，媒体库往往还没索引到（甚至一直是 0 字节），
@@ -345,12 +348,15 @@ class FileRepo(private val ctx: Context) {
         return mergeLgx(mergeRecent(withExtless(existingOnly(byPath.values.toList()), Cat.ARCHIVE), Cat.ARCHIVE), Cat.ARCHIVE)
     }
 
-    /** 只查 .apk，避免每次刷新都把一万多条媒体记录全扫一遍；同时剔除已被删掉的文件 */
+    /** 查 .apk 以及 XAPK/APKS/APKM 容器；同时剔除已被删掉的文件 */
     fun apkFiles(): List<FileItem> {
         val fast = query(
             MediaStore.Files.getContentUri("external"),
-            selection = "LOWER(${MediaStore.MediaColumns.DISPLAY_NAME}) LIKE ?",
-            selectionArgs = arrayOf("%.apk"),
+            selection = "LOWER(${MediaStore.MediaColumns.DISPLAY_NAME}) LIKE ? OR " +
+                "LOWER(${MediaStore.MediaColumns.DISPLAY_NAME}) LIKE ? OR " +
+                "LOWER(${MediaStore.MediaColumns.DISPLAY_NAME}) LIKE ? OR " +
+                "LOWER(${MediaStore.MediaColumns.DISPLAY_NAME}) LIKE ?",
+            selectionArgs = arrayOf("%.apk", "%.apks", "%.xapk", "%.apkm"),
             sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
         )
         // 极少数机型/ROM 不支持 LOWER 选择时，退回完整媒体列表，绝不把安装包页变成空白
@@ -552,26 +558,40 @@ class FileRepo(private val ctx: Context) {
 
     fun apkInfo(path: String): FileItem {
         val f = File(path)
+        val ext = f.name.substringAfterLast('.', "").lowercase()
         var label = f.name
         var pkg = ""
         var ver = ""
-        try {
-            val info = pm.getPackageArchiveInfo(path, 0)
-            if (info != null) {
-                val ai = info.applicationInfo
-                if (ai != null) {
-                    ai.publicSourceDir = path
-                    ai.sourceDir = path
-                    label = pm.getApplicationLabel(ai).toString()
+        if (ext == "apk") {
+            try {
+                val info = pm.getPackageArchiveInfo(path, 0)
+                if (info != null) {
+                    val ai = info.applicationInfo
+                    if (ai != null) {
+                        ai.publicSourceDir = path
+                        ai.sourceDir = path
+                        label = pm.getApplicationLabel(ai).toString()
+                    }
+                    pkg = info.packageName
+                    ver = info.versionName ?: ""
                 }
-                pkg = info.packageName
-                ver = info.versionName ?: ""
-            }
-        } catch (_: Exception) {}
+            } catch (_: Exception) {}
+        } else if (ext in SplitApk.CONTAINER_EXT) {
+            val q = SplitApk.quickMeta(ctx, path)
+            if (q.label.isNotEmpty()) label = q.label
+            pkg = q.packageName
+            ver = q.versionName
+        }
         return FileItem(
             path = path, name = f.name, size = f.length(), modified = f.lastModified(),
             mime = "application/vnd.android.package-archive", label = label,
-            packageName = pkg, versionName = ver
+            packageName = pkg, versionName = ver,
+            extra = when (ext) {
+                "xapk" -> "XAPK 分包安装包"
+                "apks" -> "APKS 分包安装包"
+                "apkm" -> "APKM 分包安装包"
+                else -> ""
+            }
         )
     }
 

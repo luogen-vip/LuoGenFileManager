@@ -62,10 +62,12 @@ internal fun isArchiveFile(item: FileItem): Boolean =
     item.path.substringAfterLast('.', "").lowercase() in setOf(
         "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "xz", "txz", "zst", "tzst",
         "lz4", "tlz4", "br", "tbr", "iso", "img", "udf", "cue", "nrg", "toast", "cdr", "dmg",
-        "cab", "jar", "apk", "xapk", "wim", "esd", "cpio", "ar", "lzma", "z"
+        "cab", "jar", "apk", "xapk", "apks", "apkm", "wim", "esd", "cpio", "ar", "lzma", "z"
     )
 
-private val APK_EXT = setOf("apk", "apks", "xapk", "apkm")
+internal val APK_EXT = setOf("apk", "apks", "xapk", "apkm")
+internal fun isApkContainer(path: String): Boolean =
+    path.substringAfterLast('.', "").lowercase() in setOf("xapk", "apks", "apkm")
 
 internal fun apkItemsOf(list: List<FileItem>): List<FileItem> =
     list.filter { it.path.substringAfterLast('.', "").lowercase() in APK_EXT }
@@ -779,8 +781,17 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             if (selItems.size == 1) showInfo = selItems[0] else toast = "只能看单个文件详情"
                         }
                     )
-                    selItems.isNotEmpty() && selItems.all { it.name.lowercase().endsWith(".apk") } -> listOf(
-                        ActionSpec("安装", Icons.Filled.Android) { batchInstall = selItems },
+                    selItems.isNotEmpty() && selItems.all { it.ext in APK_EXT } -> listOf(
+                        ActionSpec("安装", Icons.Filled.Android) {
+                            val container = selItems.singleOrNull()?.takeIf { isApkContainer(it.path) }
+                            if (container != null) {
+                                nav.push(Screen.SplitInstall(container.path))
+                            } else if (selItems.any { isApkContainer(it.path) }) {
+                                toast = "分包安装请一次选一个容器（XAPK/APKS/APKM），普通 APK 可以批量装"
+                            } else {
+                                batchInstall = selItems
+                            }
+                        },
                     ) + listOfNotNull(apkViewAction()) + listOf(
                         ActionSpec("分享", Icons.Filled.Share) { FileOps.share(ctx, selItems) },
                         ActionSpec("复制", Icons.Filled.ContentCopy) { showCopy = true },
@@ -1233,7 +1244,24 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                 Column {
                     Text("「$name」的后缀不属于文档格式，所以它不会出现在文档列表里。", fontSize = 13.sp)
                     Spacer(Modifier.height(6.dp))
-                    Text("它会按类型出现在图片 / 视频 / 应用等对应分类，「我的文件」里也能找到。", fontSize = 12.sp, color = TextDim)
+                    val cat = TypeDetect.catOf(name, "")
+                    val catTitle = when (cat) {
+                        Cat.IMAGE -> "图片"
+                        Cat.VIDEO -> "视频"
+                        Cat.AUDIO -> "音频"
+                        Cat.DOC -> "文档"
+                        Cat.APP -> if (name.substringAfterLast('.', "").lowercase() in APK_EXT)
+                            "应用 · 安装包" else "应用"
+                        Cat.ARCHIVE -> "压缩包"
+                        else -> "我的文件"
+                    }
+                    val typeLabel = TypeDetect.labelOf(name, "", File(path))
+                        .ifBlank {
+                            name.substringAfterLast('.', "").uppercase().let { if (it.isBlank()) "未知文件" else "$it 文件" }
+                        }
+                    Text("它属于「$catTitle」分类，文件类型是「$typeLabel」。", fontSize = 12.sp, color = TextDim)
+                    Spacer(Modifier.height(6.dp))
+                    Text("到「$catTitle」里就能找到它；「我的文件」里也一直能看到。", fontSize = 12.sp, color = TextDim)
                     Spacer(Modifier.height(6.dp))
                     Text(path, fontSize = 10.sp, color = TextDim, maxLines = 3)
                 }
@@ -1423,9 +1451,13 @@ private fun openByCat(
     }
     if (cat == Cat.APP) {
         if (appTab == 1) {
-            // 单点安装包 = 普通安装，交给系统安装器按正常流程走。
-            // 自动安装还没完全调稳，只在「长按 → 安装 → 选自动安装」时才启用。
-            FileOps.installApkWhy(ctx, item.path)?.let { toast(it) }
+            // XAPK/APKS/APKM 不是普通 APK：直接交系统安装器必然解析失败。
+            // 只有普通 .apk 仍走原来的系统安装流程；容器进我们自己的分包安装页。
+            if (isApkContainer(item.path)) {
+                nav.push(Screen.SplitInstall(item.path))
+            } else {
+                FileOps.installApkWhy(ctx, item.path)?.let { toast(it) }
+            }
         } else {
             FileOps.launchApp(ctx, item.packageName)?.let { toast(it) }
         }
@@ -1591,8 +1623,8 @@ private fun ListCell(
                     } else if (cat == Cat.APP && appTab == 1) {
                         DropdownMenuItem(text = { Text("安装") }, onClick = {
                             menu = false
-                            // 交给选择框：想手动就正常装，想自动就借无障碍
-                            onPickInstall?.invoke(item)
+                            if (isApkContainer(item.path)) nav.push(Screen.SplitInstall(item.path))
+                            else onPickInstall?.invoke(item)
                         })
                         DropdownMenuItem(text = { Text("分享") }, onClick = { menu = false; FileOps.share(ctx, listOf(item)) })
                         DropdownMenuItem(text = { Text("移入回收站") }, onClick = {
@@ -1729,15 +1761,17 @@ private fun infoRows(item: FileItem): List<Pair<String, String>> {
     rows.add(
         "文件类型" to when {
             folder -> "文件夹"
-            item.ext == "apk" -> "APK 安装包"
-            item.ext == "xapk" || item.ext == "apks" -> "APK 安装包（多包）"
+            item.ext == "apk" -> "APK 安装包（单包，交给系统安装器）"
+            item.ext == "xapk" -> "XAPK 分包安装包（ZIP 容器，可能含多个 APK / OBB）"
+            item.ext == "apks" -> "APKS 分包安装包（Android App Bundle 的 .apks 集合）"
+            item.ext == "apkm" -> "APKM 分包安装包（APKMirror 的分包容器）"
             else -> TypeDetect.labelOf(item.name, item.mime, if (item.path.isNotEmpty()) File(item.path) else null)
         }
     )
     if (item.path.isNotEmpty()) rows.add("完整路径" to item.path)
     val f = File(item.path)
     // APK/XAPK 本身是 ZIP 容器，做“文件头识别”只会得出 ZIP，反而误导，直接跳过
-    val skipMagic = folder || item.ext in setOf("apk", "xapk", "apks", "aab")
+    val skipMagic = folder || item.ext in setOf("apk", "xapk", "apks", "apkm", "aab")
     if (!skipMagic && f.exists() && f.isFile) {
         val magic = TypeDetect.detectByMagic(f)
         rows.add("文件头识别" to TypeDetect.magicLabel(item.name, magic))

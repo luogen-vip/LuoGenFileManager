@@ -99,6 +99,7 @@ private fun ScreenBody(ctx: Context, nav: NavStack, repo: FileRepo, s: Screen) {
         is Screen.UsbTool -> UsbToolScreen(ctx, nav)
         is Screen.Remote -> RemoteScreen(ctx, nav, s.prefill)
         is Screen.VaultViewer -> ArchiveViewerScreen(ctx, nav, s.cachedPath)
+        is Screen.SplitInstall -> SplitInstallScreen(nav, s.path)
     }
 }
 

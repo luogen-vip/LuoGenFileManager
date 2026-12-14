@@ -197,7 +197,7 @@ object TypeDetect {
             // 罗根自己的 LGX1 容器：后缀决定外壳类别（里面是什么由头部 kind 决定）
             e in Lgx.EXTS -> Lgx.catOfExt(e)
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
-            e == "apk" || e == "xapk" || e == "apks" ||
+            e == "apk" || e == "xapk" || e == "apks" || e == "apkm" ||
                 mime == "application/vnd.android.package-archive" -> Cat.APP
             e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || e in TypeDetectUltra.IMAGE_EXT || e in TypeDetectUltra3.U3_IMAGE || e in TypeDetectUltra4.U4_IMAGE || mime.startsWith("image/") -> Cat.IMAGE
             // 播放列表 / 字幕清单 / SYLK 表格本质上都是文本，别丢给播放器或压缩包
@@ -1543,8 +1543,10 @@ object TypeDetect {
         // 谁都不认识的后缀/无后缀：最后按“包里装了什么”给真实身份
         DeepId.label(e, file)?.let { return it }
         val known = when {
-            e == "apk" || e == "xapk" -> "APK 安装包"
-            e == "apks" -> "APKS 安装包"
+            e == "apk" -> "APK 安装包"
+            e == "xapk" -> "XAPK 分包安装包"
+            e == "apks" -> "APKS 分包安装包"
+            e == "apkm" -> "APKM 分包安装包"
             e in IMAGE_EXT -> "图片 · ${e.uppercase()}"
             e in VIDEO_EXT -> "视频 · ${e.uppercase()}"
             e in AUDIO_EXT -> "音频 · ${e.uppercase()}"

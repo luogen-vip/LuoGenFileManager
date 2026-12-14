@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.luogen.filehub.data.TypeDetect
+import com.luogen.filehub.data.SplitApk
 import com.luogen.filehub.model.Cat
 import com.luogen.filehub.model.FileItem
 import com.luogen.filehub.model.extOf
@@ -50,7 +51,10 @@ import java.io.File
  * 不是文件扩展名，不能显示成「扩展名 MM」或「文件 · MM」。
  */
 fun isAppPackageEntry(item: FileItem): Boolean =
-    item.packageName.isNotEmpty() && !item.name.lowercase().endsWith(".apk")
+    // 已安装应用的 name 就是包名（com.xxx.yyy）；安装包/容器的 name 是文件名，
+    // 绝不能再拿“不以 .apk 结尾”来判断，否则 .xapk/.apks/.apkm 会被误当成已安装应用，
+    // 从「最新安装包」里被排除掉，图标也会走错通道。
+    item.packageName.isNotEmpty() && item.name == item.packageName
 
 /** 文件夹：目录的 File.length() 恒为 0，不能拿 0 B 当真实大小；兼容 MediaStore 目录行 */
 fun isFolder(item: FileItem): Boolean =
@@ -476,17 +480,24 @@ object AppIcons {
         cache.get(key)?.let { return it }
         return withContext(Dispatchers.IO) {
             val d: Drawable? = try {
-                if (item.path.endsWith(".apk", true) && File(item.path).exists()) {
-                    val info = ctx.packageManager.getPackageArchiveInfo(item.path, 0)
+                val ext = item.ext
+                val apkPath = when {
+                    ext == "apk" -> item.path.takeIf { java.io.File(it).exists() }
+                    ext in SplitApk.CONTAINER_EXT ->
+                        SplitApk.baseApkForMeta(ctx, java.io.File(item.path))?.absolutePath
+                    else -> null
+                }
+                if (apkPath != null) {
+                    val info = ctx.packageManager.getPackageArchiveInfo(apkPath, 0)
                     val ai = info?.applicationInfo
                     if (ai != null) {
-                        ai.sourceDir = item.path
-                        ai.publicSourceDir = item.path
+                        ai.sourceDir = apkPath
+                        ai.publicSourceDir = apkPath
                         ai.loadIcon(ctx.packageManager)
                     } else null
-                } else {
+                } else if (ext !in SplitApk.CONTAINER_EXT) {
                     ctx.packageManager.getApplicationIcon(item.packageName)
-                }
+                } else null
             } catch (_: Throwable) {
                 null
             }
