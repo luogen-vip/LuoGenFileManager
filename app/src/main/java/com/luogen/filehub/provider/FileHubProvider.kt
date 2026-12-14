@@ -90,19 +90,11 @@ class FileHubProvider : DocumentsProvider() {
         )
         val c = MatrixCursor(cols)
         val primary = Environment.getExternalStorageDirectory()
-        c.newRow()
-            .add(Root.COLUMN_ROOT_ID, ROOT_ID)
-            .add(Root.COLUMN_DOCUMENT_ID, DOC_ROOT)
-            .add(Root.COLUMN_TITLE, "罗根文件管家")
-            .add(Root.COLUMN_SUMMARY, "手机存储")
-            .add(Root.COLUMN_ICON, com.luogen.filehub.R.mipmap.ic_launcher)
-            .add(
-                Root.COLUMN_FLAGS,
-                Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD or
-                    Root.FLAG_SUPPORTS_SEARCH or Root.FLAG_LOCAL_ONLY
-            )
-            .add(Root.COLUMN_AVAILABLE_BYTES, primary.usableSpace)
-
+        // 主存储不再注册成系统 DocumentsUI 的来源：否则「打开文档」里会出现
+        // 「罗根文件管家 手机存储」，点它进的是系统自带文件网格，不是罗根界面，
+        // 只有点右边箭头才会拉起 PickActivity。去掉这个 root 后，系统列表里
+        // 只保留罗根自己的选择入口，点一下就直接进罗根。
+        // provider 仍保留，用于 PickActivity 给外部应用返回 content:// 地址。
         // SD 卡等第二存储卷也单独列一个来源，方便直接选
         try {
             val sm = context?.getSystemService(StorageManager::class.java)
@@ -120,7 +112,7 @@ class FileHubProvider : DocumentsProvider() {
                     c.newRow()
                         .add(Root.COLUMN_ROOT_ID, ROOT_ID + ":" + id)
                         .add(Root.COLUMN_DOCUMENT_ID, id)
-                        .add(Root.COLUMN_TITLE, "罗根文件管家")
+                        .add(Root.COLUMN_TITLE, "罗根文件管家（SD 卡）")
                         .add(Root.COLUMN_SUMMARY, v.getDescription(context))
                         .add(Root.COLUMN_ICON, com.luogen.filehub.R.mipmap.ic_launcher)
                         .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD or Root.FLAG_LOCAL_ONLY)

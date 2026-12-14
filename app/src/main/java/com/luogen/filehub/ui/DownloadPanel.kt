@@ -8,6 +8,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -57,6 +58,7 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
     var renameText by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<DlItem?>(null) }
     var settings by remember { mutableStateOf(false) }
+    var apkInfo by remember { mutableStateOf<String?>(null) }
 
     val tabs = listOf("全部", "应用", "图片", "视频", "音频", "文档", "压缩包", "其他")
     val shown = remember(items.toList(), tab) {
@@ -170,7 +172,8 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
                                     }
                                 },
                                 onRename = { renaming = d; renameText = d.name },
-                                onDelete = { deleting = d }
+                                onDelete = { deleting = d },
+                                onInfo = { p -> if (p.isNotBlank()) apkInfo = p }
                             )
                         }
                         if (items.any { it.finished }) {
@@ -240,6 +243,13 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
             }
         )
     }
+
+    apkInfo?.let { p ->
+        ApkDetailsDialog(
+            item = FileItem(path = p, name = File(p).name),
+            onDismiss = { apkInfo = null }
+        )
+    }
 }
 
 private fun catOfDl(d: DlItem): String = when (TypeDetect.catOf(d.name, d.mime)) {
@@ -260,7 +270,7 @@ private fun sizeText(n: Long): String = when {
     else -> String.format("%.2f GB", n / 1024.0 / 1024.0 / 1024.0)
 }
 
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun DlRow(
     d: DlItem,
@@ -271,7 +281,8 @@ private fun DlRow(
     onCopy: () -> Unit,
     onShare: () -> Unit,
     onRename: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onInfo: (String) -> Unit
 ) {
     val state = when (d.status) {
         DlItem.RUN -> if (d.total > 0) "下载中 ${(d.percent * 100).toInt()}% · ${sizeText(d.done)} / ${sizeText(d.total)}"
@@ -280,7 +291,17 @@ private fun DlRow(
         DlItem.FAIL -> d.err ?: "下载失败"
         else -> "等待中"
     }
-    Surface(color = SurfaceDark2.copy(alpha = 0.6f), shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+    val apkLike = d.path?.let { p ->
+        val n = p.lowercase()
+        n.endsWith(".apk") || n.endsWith(".xapk") || n.endsWith(".apks") || n.endsWith(".apkm")
+    } == true
+    Surface(
+        color = SurfaceDark2.copy(alpha = 0.6f), shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth().combinedClickable(
+            onClick = {},
+            onLongClick = { if (apkLike) d.path?.let(onInfo) }
+        )
+    ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(d.name, fontSize = 13.5.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(5.dp))

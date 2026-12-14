@@ -7,4 +7,10 @@
         <item name="android:navigationBarColor">#FFF5F7FB</item>
         <item name="android:windowBackground">#FFF5F7FB</item>
     </style>
+    <style name="Theme.Transparent" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

@@ -136,8 +136,22 @@ fun SplitInstallScreen(nav: NavStack, path: String) {
                                     fontSize = 11.sp, color = TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    "版本 ${p.versionName.ifBlank { p.versionCode.toString() }} · 最低 Android ${p.minSdk} · ${p.size.toSizeText()}",
+                                    "版本 ${p.versionName.ifBlank { p.versionCode.toString() }} · 最低安装版本（minSdk）API ${p.minSdk} · ${p.size.toSizeText()}",
                                     fontSize = 11.sp, color = TextDim
+                                )
+                                Text(
+                                    "目标 Android 版本（targetSdk）${p.targetSdk.takeIf { it > 0 }?.let { "API $it" } ?: "未声明"} · 编译 Android 版本（compileSdk）${p.compileSdk.takeIf { it > 0 }?.let { "API $it" } ?: "无法读取"}",
+                                    fontSize = 11.sp, color = TextDim
+                                )
+                                Text(
+                                    "CPU 架构（ABI）${p.abis.ifEmpty { listOf("纯 Java/Kotlin，未发现原生库") }.joinToString("、")}",
+                                    fontSize = 11.sp, color = TextDim,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "语言资源 ${buildList { add("默认语言（未声明具体语言）"); p.languages.forEach { add(com.luogen.filehub.data.ApkLocale.label(it)) } }.let { if (it.size > 8) it.take(8).joinToString("、") + " 等 ${it.size} 种" else it.joinToString("、") }}",
+                                    fontSize = 11.sp, color = TextDim,
+                                    maxLines = 3, overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -149,6 +163,22 @@ fun SplitInstallScreen(nav: NavStack, path: String) {
                     }
                     p.warnings.forEach { w ->
                         item { TipCard(null, w, if (w.contains("不一致") || w.contains("拒绝")) DangerRed else WarnAmber) }
+                    }
+                    if (p.languages.isNotEmpty()) {
+                        val local = try { java.util.Locale.getDefault().toLanguageTag() } catch (_: Throwable) { "" }
+                        val hit = p.languages.any {
+                            val l = it.replace('_', '-')
+                            l.equals(local, true) || local.startsWith(l + "-", true) || l.startsWith(local.substringBefore('-') + "-", true)
+                        }
+                        if (!hit) {
+                            item {
+                                TipCard(
+                                    "语言提示",
+                                    "资源表里没有本机语言（$local），安装后界面可能显示默认语言；不影响安装。",
+                                    WarnAmber
+                                )
+                            }
+                        }
                     }
                     if (p.obbs.isNotEmpty()) {
                         item {
@@ -167,7 +197,7 @@ fun SplitInstallScreen(nav: NavStack, path: String) {
                             modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)
                         )
                         Text(
-                            "基础包固定包含；下面勾选的分包会写进同一个安装会话。同组（CPU / 密度 / 语言）只能选一个。",
+                            "基础包固定包含；下面勾选的分包会写进同一个安装会话。同一模块的 CPU / 密度 / 语言组只能选一个。",
                             fontSize = 11.sp, color = TextDim
                         )
                         Spacer(Modifier.height(6.dp))
@@ -209,7 +239,7 @@ fun SplitInstallScreen(nav: NavStack, path: String) {
                                             item.group?.let {
                                                 append(" · ")
                                                 append(when (it) {
-                                                    "abi" -> "CPU"
+                                                    "abi" -> "CPU 架构"
                                                     "density" -> "密度"
                                                     "language" -> "语言"
                                                     else -> it

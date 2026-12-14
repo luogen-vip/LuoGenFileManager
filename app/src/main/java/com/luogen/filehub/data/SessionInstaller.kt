@@ -47,13 +47,13 @@ object SessionInstaller {
                         session.fsync(out)
                     }
                 }
-                val cbIntent = Intent(ctx, InstallResultReceiver::class.java).apply {
+                val cbIntent = Intent(ctx, InstallConfirmActivity::class.java).apply {
                     putExtra("pkg", pkg)
                     putExtra("path", path)
                 }
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-                val cb = PendingIntent.getBroadcast(ctx, id, cbIntent, flags)
+                val cb = PendingIntent.getActivity(ctx, id, cbIntent, flags)
                 session.commit(cb.intentSender)
             } finally {
                 try { session.close() } catch (_: Throwable) {}
@@ -68,7 +68,13 @@ object SessionInstaller {
      * 多 APK（split / XAPK / APKS / APKM）写进同一个安装会话：
      * base 排第一，其余分包各占一个 .apk 条目。PackageInstaller 会一次性校验包名/版本/签名。
      */
-    fun installSplits(ctx: Context, files: List<File>, pkg: String, label: String): String? {
+    fun installSplits(
+        ctx: Context,
+        files: List<File>,
+        pkg: String,
+        label: String,
+        splitNames: List<String> = emptyList()
+    ): String? {
         val list = files.filter { it.isFile && it.canRead() && it.length() > 0L }
         if (list.isEmpty()) return "没有可安装的分包文件"
         return try {
@@ -85,8 +91,24 @@ object SessionInstaller {
             val id = pi.createSession(params)
             val session = pi.openSession(id)
             try {
+                val used = HashSet<String>()
                 list.forEachIndexed { i, f ->
-                    val name = if (i == 0) "base.apk" else "split_$i.apk"
+                    // 分包的会话文件名尽量贴近它真正的 split 名（SAI 也是这样做的）；
+                    // 如果只写 split_1.apk，部分 ROM 会把多分包当成分裂的未知文件而拒绝。
+                    val raw = if (i == 0) {
+                        "base.apk"
+                    } else {
+                        val n = splitNames.getOrNull(i).orEmpty()
+                            .ifBlank { f.name.substringAfterLast('/').substringBeforeLast('.') }
+                        val clean = n.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('_', '.')
+                        if (clean.isBlank()) "split_$i" else "$clean.apk"
+                    }
+                    var name = raw
+                    var seq = 2
+                    while (!used.add(name)) {
+                        name = raw.substringBeforeLast('.') + "_$seq.apk"
+                        seq++
+                    }
                     f.inputStream().use { input ->
                         session.openWrite(name, 0L, f.length()).use { out ->
                             input.copyTo(out, 128 * 1024)
@@ -94,14 +116,14 @@ object SessionInstaller {
                         }
                     }
                 }
-                val cbIntent = Intent(ctx, InstallResultReceiver::class.java).apply {
+                val cbIntent = Intent(ctx, InstallConfirmActivity::class.java).apply {
                     putExtra("pkg", pkg)
                     putExtra("label", label)
                     putExtra("splits", list.size)
                 }
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-                val cb = PendingIntent.getBroadcast(ctx, id, cbIntent, flags)
+                val cb = PendingIntent.getActivity(ctx, id, cbIntent, flags)
                 session.commit(cb.intentSender)
             } finally {
                 try { session.close() } catch (_: Throwable) {}
@@ -148,14 +170,14 @@ class InstallResultReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_FAILURE_CONFLICT ->
                 InstallCenter.noteSessionFail("签名或版本冲突")
             PackageInstaller.STATUS_FAILURE_INCOMPATIBLE ->
-                InstallCenter.noteSessionFail("这个包和这台手机不兼容")
+                InstallCenter.noteSessionFail("这个包和这台手机不兼容：" + InstallMessages.zh(intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)))
             PackageInstaller.STATUS_FAILURE_INVALID ->
                 InstallCenter.noteSessionFail("安装包无效或已损坏")
             PackageInstaller.STATUS_FAILURE_STORAGE ->
                 InstallCenter.noteSessionFail("存储空间不足")
             PackageInstaller.STATUS_FAILURE -> {
-                val m = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE) ?: "安装失败"
-                InstallCenter.noteSessionFail(m.trim().take(60))
+                val m = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+                InstallCenter.noteSessionFail(InstallMessages.zh(m))
             }
         }
     }
