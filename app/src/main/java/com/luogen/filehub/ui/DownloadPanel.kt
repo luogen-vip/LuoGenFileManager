@@ -131,6 +131,12 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
                                 onRetry = { DownloadHub.retry(ctx, d.id) },
                                 onInstall = {
                                     val p = d.path ?: return@DlRow
+                                    // XAPK/APKS/APKM 是分包容器，交系统安装器会解析失败；
+                                    // 统一走文件管家内的分包安装页（和安装包分类里点进去一样）。
+                                    if (openSplitInstall(ctx, p)) {
+                                        onDismiss()
+                                        return@DlRow
+                                    }
                                     if (!FileOps.installApk(ctx, p)) {
                                         Toast.makeText(ctx, "没能拉起安装器，去系统设置里给本应用「安装未知应用」权限", Toast.LENGTH_LONG).show()
                                     }
@@ -138,6 +144,11 @@ fun DownloadPanelDialog(onDismiss: () -> Unit) {
                                 onCancel = { DownloadHub.cancel(ctx, d.id) },
                                 onOpen = {
                                     val p = d.path ?: return@DlRow
+                                    // 下载完点「打开」也不能把 XAPK/APKS/APKM 丢给系统安装器
+                                    if (openSplitInstall(ctx, p)) {
+                                        onDismiss()
+                                        return@DlRow
+                                    }
                                     FileOps.openWith(ctx, p, d.mime)
                                 },
                                 onCopy = {

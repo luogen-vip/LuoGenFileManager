@@ -135,7 +135,12 @@ class InstallResultReceiver : BroadcastReceiver() {
                 } catch (_: Throwable) {
                 }
             }
-            PackageInstaller.STATUS_SUCCESS -> InstallCenter.noteSessionOk()
+            PackageInstaller.STATUS_SUCCESS -> {
+                InstallCenter.noteSessionOk()
+                // 单包分包安装不走 InstallCenter 队列时也要让「应用·安装包」列表刷新，
+                // 否则装完返回还是旧列表，看起来像没装成功。
+                try { com.luogen.filehub.ui.AppState.markDataChanged() } catch (_: Throwable) {}
+            }
             PackageInstaller.STATUS_FAILURE_ABORTED ->
                 InstallCenter.noteSessionFail("你在系统安装界面取消了", cancelled = true)
             PackageInstaller.STATUS_FAILURE_BLOCKED ->

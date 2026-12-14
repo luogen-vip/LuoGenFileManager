@@ -114,13 +114,18 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {}
         // 进程被清理后重新打开：导航栈回到上次的位置，而不是永远回首页
         try { AppState.restoreSearchFilters() } catch (_: Throwable) {}
+        // 从下载/浏览/外部入口直接打开 XAPK/APKS/APKM：统一进分包安装页。
+        val splitPath = intent?.getStringExtra("open_split")?.takeIf { File(it).isFile }
         // 被别的 App「用罗根文件管家打开」拉起来时：不恢复上次页面，直接把文件打开成首屏
         val notifyWeb = intent?.getStringExtra("open_web")?.takeIf {
             it.startsWith("http://", true) || it.startsWith("https://", true)
         }
-        val web = if (notifyWeb != null) null else webUrlOf(intent)
-        val req = if (web == null && notifyWeb == null) externalReqOf(intent) else null
-        if (notifyWeb != null) {
+        val web = if (notifyWeb != null || splitPath != null) null else webUrlOf(intent)
+        val req = if (web == null && notifyWeb == null && splitPath == null) externalReqOf(intent) else null
+        if (splitPath != null) {
+            try { AppState.nav.popToHome() } catch (_: Throwable) {}
+            AppState.nav.push(Screen.SplitInstall(splitPath))
+        } else if (notifyWeb != null) {
             startExternalWeb(notifyWeb)
         } else if (web != null) {
             // GitHub 等 App 用 Custom Tabs 拉起我们时，必须由这个 Activity 自己承载网页。
@@ -246,6 +251,12 @@ class MainActivity : ComponentActivity() {
         if (intent.getBooleanExtra("open_audio", false)) AppState.audioOpenRequested = true
         if (intent.getBooleanExtra("open_ftp", false)) AppState.ftpOpenRequested = true
         intent.getStringExtra("open_cat")?.let { AppState.catOpenRequested = it }
+        val splitPath = intent.getStringExtra("open_split")?.takeIf { File(it).isFile }
+        if (splitPath != null) {
+            try { AppState.nav.popToHome() } catch (_: Throwable) {}
+            AppState.nav.push(Screen.SplitInstall(splitPath))
+            return
+        }
         val notifyWeb = intent.getStringExtra("open_web")?.takeIf {
             it.startsWith("http://", true) || it.startsWith("https://", true)
         }
@@ -424,6 +435,21 @@ class MainActivity : ComponentActivity() {
             android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
         } catch (_: Throwable) {
         }
+    }
+}
+
+/** 从没有 NavStack 的界面（下载面板等）打开分包安装页；普通 APK 返回 false。 */
+fun openSplitInstall(ctx: Context, path: String): Boolean {
+    if (!com.luogen.filehub.data.SplitApk.isContainer(path)) return false
+    return try {
+        ctx.startActivity(
+            Intent(ctx, MainActivity::class.java)
+                .putExtra("open_split", path)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        true
+    } catch (_: Throwable) {
+        false
     }
 }
 
@@ -899,6 +925,13 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         nav.push(Screen.Browse(file.absolutePath))
         return
     }
+    // XAPK / APKS / APKM 是分包容器，不能交系统安装器（系统只会把它当坏 APK）。
+    // 这里放在所有“打开文件”分支之前，所以文件列表、搜索、下载、U 盘、外部应用
+    // “用罗根打开”点到同一个文件时，都会进同一个分包安装页，不再各走各的。
+    if (com.luogen.filehub.data.SplitApk.isContainer(file.absolutePath)) {
+        nav.push(Screen.SplitInstall(file.absolutePath))
+        return
+    }
     // 罗根 LGX1 容器：解包成真实文件，再走它原本的打开方式（画质/音质原样，不二次编码）
     if (com.luogen.filehub.data.Lgx.isLgx(file)) {
         val kind = try { com.luogen.filehub.data.Lgx.catOfFile(file) } catch (_: Throwable) { com.luogen.filehub.model.Cat.FILE }
@@ -1335,7 +1368,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 ext == "pdf" -> nav.push(Screen.PdfView(item.path))
                 ext in WEB_EXT -> nav.push(Screen.WebView(item.path))
                 ext in com.luogen.filehub.data.TypeDetect.TEXT_EXT -> nav.push(Screen.TextView(item.path))
-                ext == "apk" || ext == "xapk" -> com.luogen.filehub.data.FileOps.installApk(ctx, item.path)
+                ext == "apk" -> com.luogen.filehub.data.FileOps.installApk(ctx, item.path)
                 // 未知后缀（比如自己改的 tx2）：先嗅探内容，是文本就用内置查看器，不再甩给系统
                 else -> if (com.luogen.filehub.data.TypeDetect.looksText(file)) {
                     nav.push(Screen.TextView(item.path))
