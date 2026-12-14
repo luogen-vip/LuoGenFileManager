@@ -152,18 +152,18 @@ object AudioHub {
         repeatMode = sp.getInt("repeat", 0).coerceIn(0, 2)
         shuffleOn = repeatMode == 2
         applyRepeat(p)
+        // 必须在 prepare() 之前把 playWhenReady 关掉：ExoPlayer 默认是 true，
+        // 先 prepare 再关会有一小段时间真的开始解码/出声，正是“重开 App 自动播”的根因。
+        p.playWhenReady = false
         qp2.forEach { path -> p.addMediaItem(MediaItem.fromUri(Uri.fromFile(File(path)))) }
         p.seekTo(index, sp.getLong("pos", 0L).coerceAtLeast(0L))
         p.prepare()
-        // 进程被系统杀掉/被用户从后台划掉后，重新打开只恢复队列和进度，绝不自动出声。
-        // 否则用户明明暂停了、或者已经把 App 划掉，再点进来又会自己播，体验很差。
-        val wasPlaying = sp.getBoolean("playing", false)
-        p.playWhenReady = false
+        p.pause()
         playing = false
         val pp = sp.getString("pausedPath", "") ?: ""
         pausedAt = if (pp.isNotEmpty() && playlist.contains(pp)) pp else playlist.getOrNull(index)
         // 不在这里拉起前台服务：要等用户自己点播放/通知栏播放再拉起
-        if (wasPlaying) pushState()
+        pushState()
     }
 
     fun currentPath(): String? = playlist.getOrNull(index)
@@ -306,7 +306,9 @@ object AudioHub {
                     // 几字节/几十 KB 的假音频能被容器识别成 READY，但时长是 0:00，会一直干等。
                     // 这种只在文件极小且时长 0 时跳过，正常短音频大于 64KB 不受影响。
                     val cur = currentPath()
-                    if (duration <= 0L && cur != null && File(cur).length() < 65536L) {
+                    // prepare() 后即使 playWhenReady=false 也会进 READY；这时绝不能自动跳下一首，
+                    // 更不能再 p.play()，否则用户一进 App 首页就会看到“正在播”和“播放失败，已跳过”。
+                    if (p.playWhenReady && duration <= 0L && cur != null && File(cur).length() < 65536L) {
                         val canNext = try { p.mediaItemCount > 1 && p.hasNextMediaItem() } catch (_: Throwable) { false }
                         if (canNext) {
                             skipToast(cur, "《${titleOf(cur)}》时长 0:00，可能不是有效音频，已跳过")
@@ -333,6 +335,16 @@ object AudioHub {
                 // 加密壳、坏文件、只有几字节的假音频：都别停在 0:00，能跳就跳到下一首
                 val cur = currentPath() ?: return
                 val isLocked = locked(cur)
+                // 暂停/只恢复队列时预加载出错，不代表用户要播：安静停住，不跳不播。
+                if (!p.playWhenReady) {
+                    playing = false
+                    pausedAt = cur
+                    position = 0
+                    duration = 0
+                    pushState()
+                    refreshNotification()
+                    return
+                }
                 val canNext = try { p.mediaItemCount > 1 && p.hasNextMediaItem() } catch (_: Throwable) { false }
                 if (canNext) {
                     skipToast(cur, if (isLocked) "《${titleOf(cur)}》是加密音频，已跳过"
@@ -358,7 +370,7 @@ object AudioHub {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 // 顺序播/自动续播刚好落到加密文件：立刻跳过并发一条提示（只提示这一首是谁）
                 val nowPath = currentPath()
-                if (nowPath != null && locked(nowPath) && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+                if (p.playWhenReady && nowPath != null && locked(nowPath) && reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
                     val name = titleOf(nowPath)
                     val n = p.mediaItemCount
                     var target = (p.currentMediaItemIndex + 1) % n.coerceAtLeast(1)
@@ -647,6 +659,17 @@ object AudioHub {
         try { if (player?.isPlaying == true) player?.pause() } catch (_: Throwable) {}
         playing = false
         if (cur != null) pausedAt = cur
+        saveState()
+        pushState()
+        refreshNotification()
+    }
+
+    /** 从桌面图标重新进入 App：把后台遗留的播放真正按停，等用户手动点播放。 */
+    fun pauseForLauncherOpen() {
+        val cur = currentPath() ?: return
+        try { if (player?.isPlaying == true || player?.playWhenReady == true) player?.pause() } catch (_: Throwable) {}
+        playing = false
+        pausedAt = cur
         saveState()
         pushState()
         refreshNotification()

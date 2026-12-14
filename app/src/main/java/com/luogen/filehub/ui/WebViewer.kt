@@ -502,7 +502,24 @@ private fun launchOAuthReturn(ctx: Context, sourceUrl: String?, raw: String): Bo
         pkg != ctx.packageName &&
             pkg !in DANGEROUS_LAUNCH_PACKAGES &&
             !looksLikeBrowserPackage(pkg, defaultBrowser)
-    } ?: return false
+    }
+    if (target == null) {
+        // 有些授权 App 的回调 scheme 只有它自己能解析，但 PackageManager 的
+        // queryIntentActivities 在部分 ROM 上会因为可见性/包名混淆返回空。
+        // 自定义 scheme 直接交给系统解析：能打开原 App 就完成授权；打不开才返回失败。
+        val scheme = intent.data?.scheme?.lowercase().orEmpty()
+        if (scheme == "http" || scheme == "https" || scheme.isBlank()) return false
+        return try {
+            val launch = Intent(intent)
+            launch.component = null
+            launch.setPackage(null)
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(launch)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
     val pkg = target.activityInfo.packageName
     return try {
         val launch = Intent(intent).setPackage(pkg)
@@ -516,7 +533,12 @@ private fun launchOAuthReturn(ctx: Context, sourceUrl: String?, raw: String): Bo
 
 @SuppressLint("JavascriptInterface")
 @Composable
-fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
+fun WebViewerScreen(
+    nav: NavStack,
+    path: String,
+    startUrl: String? = null,
+    entryKeyOverride: String? = null
+) {
     val isUrl = startUrl != null
     val ctx = androidx.compose.ui.platform.LocalContext.current
     SystemBars(dark = false)
@@ -737,7 +759,7 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
     // 网页渲染进程崩过一次就 +1，用 key() 整块重建，不让整个 APP 跟着一起死
     var renderTick by remember { mutableIntStateOf(0) }
     // 顶部的地址/搜索框：不用退回文件列表也能接着搜、接着开新网址
-    val entryKey = remember(startUrl, path) { startUrl ?: path }
+    val entryKey = remember(startUrl, path, entryKeyOverride) { entryKeyOverride ?: startUrl ?: path }
     var addr by remember { mutableStateOf(AppState.webLastUrl[entryKey] ?: startUrl ?: "") }
     val addrFocus = remember { FocusRequester() }
     // 页面实例被复用时（外部再次发来一个网址），startUrl 变了也要真的跳过去，

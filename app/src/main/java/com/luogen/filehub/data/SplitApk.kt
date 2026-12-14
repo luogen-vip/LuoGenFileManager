@@ -197,7 +197,7 @@ object SplitApk {
         try {
             val entries = zip.entries().toList()
             if (entries.size > 600) throw IllegalMessage("容器里条目太多（${entries.size} 个），不像是正常的 XAPK/APKS/APKM")
-            obbs = entries.filter { !it.isDirectory && (it.name.lowercase().endsWith(".obb") || it.name.contains("/Android/obb/")) }
+            obbs = entries.filter { !it.isDirectory && (it.name.lowercase().endsWith(".obb") || it.name.lowercase().contains("/android/obb/")) }
                 .map { Obb(it.name, it.name.substringAfterLast('/'), if (it.size > 0) it.size else 0L) }
             val apks = entries.filter { !it.isDirectory && it.name.lowercase().endsWith(".apk") && it.size > 0 }
             if (apks.isEmpty()) throw IllegalMessage("容器里没有找到任何 .apk，可能不是安装包，或者文件不完整")
@@ -232,7 +232,7 @@ object SplitApk {
             val hasSplit = !splitNames.isNullOrEmpty() || !reflectedSplit.isNullOrBlank()
             val split = splitNames?.firstOrNull().orEmpty()
                 .ifEmpty { reflectedSplit.orEmpty() }
-                .ifEmpty { file.name.substringBeforeLast('.') }
+                .ifEmpty { entryName.substringAfterLast('/').substringBeforeLast('.') }
             val vc = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else {
                 @Suppress("DEPRECATION") pi.versionCode.toLong()
             }
@@ -250,7 +250,7 @@ object SplitApk {
                     packageName = pi.packageName, versionName = pi.versionName ?: "",
                     versionCode = vc, minSdk = minSdkOf(ai), signature = sig,
                     abis = abis, density = density, language = language,
-                    isBase = isBaseName(n, hasSplit = hasSplit), selected = false, reason = "",
+                    isBase = isBaseName(n, hasSplit = hasSplit, entryName = entryName), selected = false, reason = "",
                     group = when {
                         abi != null -> "abi"
                         density != null -> "density"
@@ -301,9 +301,18 @@ object SplitApk {
     private fun normalizeSplit(s: String): String =
         s.lowercase().removePrefix("split_").removePrefix("config.").trim()
 
-    private fun isBaseName(n: String, hasSplit: Boolean): Boolean {
-        if (!hasSplit) return true
-        return n == "base" || n == "base-master" || (n.startsWith("base") && !n.contains("config"))
+    private fun isBaseName(n: String, hasSplit: Boolean, entryName: String): Boolean {
+        // 注意：不少 APKS 的 config 分包在 getPackageArchiveInfo 里拿不到 splitNames，
+        // 以前 hasSplit=false 就把所有 APK 都当 base，最后只装一个分包，装完必闪退。
+        // 这里同时看 split 名和 ZIP 条目名，只有真正的 base 才算基础包。
+        if (n == "base" || n == "base-master") return true
+        if (n.startsWith("base") && !n.contains("config")) return true
+        if (hasSplit) return false
+        // 没有 split 信息时，文件名是 base.apk / base-xxx.apk 才算；
+        // config.* / split_* / split_config.* 明确是分包。
+        if (n.contains("config") || n.contains("split")) return false
+        val e = entryName.lowercase().substringAfterLast('/')
+        return e == "base.apk" || e.startsWith("base-") || e.startsWith("base_master")
     }
 
     private fun signatureOf(pi: PackageInfo): String = try {

@@ -52,6 +52,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val fromLauncher = intent?.action == Intent.ACTION_MAIN &&
+            intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true &&
+            intent?.getBooleanExtra("open_audio", false) != true
         if (intent?.getBooleanExtra("open_audio", false) == true) AppState.audioOpenRequested = true
         if (intent?.getBooleanExtra("open_ftp", false) == true) AppState.ftpOpenRequested = true
         intent?.getStringExtra("open_cat")?.let { AppState.catOpenRequested = it }
@@ -104,6 +107,11 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {}
         // 先把上次的播放队列接回来，再恢复导航，播放页才知道该回到哪首歌
         try { com.luogen.filehub.data.AudioHub.ensure(this) } catch (_: Throwable) {}
+        // 从桌面图标重新进入时，如果上一次是暂停/划掉后台留下的“表面正在播”，
+        // 先真正暂停。只有用户点歌曲/点播放键/点通知栏播放，才允许出声。
+        try {
+            if (fromLauncher) com.luogen.filehub.data.AudioHub.pauseForLauncherOpen()
+        } catch (_: Throwable) {}
         // 进程被清理后重新打开：导航栈回到上次的位置，而不是永远回首页
         try { AppState.restoreSearchFilters() } catch (_: Throwable) {}
         // 被别的 App「用罗根文件管家打开」拉起来时：不恢复上次页面，直接把文件打开成首屏
@@ -115,9 +123,9 @@ class MainActivity : ComponentActivity() {
         if (notifyWeb != null) {
             startExternalWeb(notifyWeb)
         } else if (web != null) {
-            // GitHub 等 App 用 AndroidX Custom Tabs 打开登录页时，把它交给独立的 BrowserActivity：
-            // 这是一个专门承载网页的轻量 Activity，不再和文件管家的重首页抢第一帧。
-            if (isCustomTabIntent(intent) && openCustomTabBrowser(web)) return
+            // GitHub 等 App 用 Custom Tabs 拉起我们时，必须由这个 Activity 自己承载网页。
+            // 以前把 Custom Tabs 转给 BrowserActivity 后立刻 finish()，会让发起授权的 App
+            // 误判“浏览器已关闭”，表现为点登录后直接回到账户页。这里不再转交、不再 finish。
             startExternalWeb(web)
         } else if (req != null) {
             try { AppState.nav.popToHome() } catch (_: Throwable) {}
@@ -229,6 +237,12 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val fromLauncher = intent.action == Intent.ACTION_MAIN &&
+            intent.hasCategory(Intent.CATEGORY_LAUNCHER) &&
+            !intent.getBooleanExtra("open_audio", false)
+        if (fromLauncher) {
+            try { com.luogen.filehub.data.AudioHub.pauseForLauncherOpen() } catch (_: Throwable) {}
+        }
         if (intent.getBooleanExtra("open_audio", false)) AppState.audioOpenRequested = true
         if (intent.getBooleanExtra("open_ftp", false)) AppState.ftpOpenRequested = true
         intent.getStringExtra("open_cat")?.let { AppState.catOpenRequested = it }
@@ -241,7 +255,6 @@ class MainActivity : ComponentActivity() {
         }
         val web = webUrlOf(intent)
         if (web != null) {
-            if (isCustomTabIntent(intent) && openCustomTabBrowser(web)) return
             startExternalWeb(web)
             return
         }
@@ -250,24 +263,6 @@ class MainActivity : ComponentActivity() {
             try { AppState.nav.popToHome() } catch (_: Throwable) {}
             startExternalOpen(req)
         }
-    }
-
-    private fun isCustomTabIntent(i: Intent?): Boolean =
-        i?.hasExtra("android.support.customtabs.extra.SESSION") == true ||
-            i?.hasExtra("android.support.customtabs.extra.SESSION_ID") == true
-
-    /** 把 Custom Tabs 的网址交给独立浏览器 Activity；成功返回 true 并关掉当前文件页 */
-    private fun openCustomTabBrowser(url: String): Boolean = try {
-        startActivity(
-            Intent(this, BrowserActivity::class.java)
-                .setData(Uri.parse(url))
-                .putExtra("open_web", url)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-        finish()
-        true
-    } catch (_: Throwable) {
-        false
     }
 
     /** 从「用其他应用打开」的网址、「分享」或文字选择里取出要打开的网址 */
