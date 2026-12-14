@@ -664,10 +664,21 @@ object AudioHub {
         refreshNotification()
     }
 
-    /** 从桌面图标重新进入 App：把后台遗留的播放真正按停，等用户手动点播放。 */
+    /**
+     * 从桌面图标重新进入 App。
+     *
+     * 这里只能处理“看起来还在播、实际已经停住”的残留状态；用户按 Home 后音乐仍在正常播放，
+     * 再点图标回来绝不能把正在响的歌按停。真正由用户手动暂停、或从最近任务划掉 App 时，
+     * pauseForTaskRemoval() 已经会把播放停掉，本方法不再二次暂停。
+     */
     fun pauseForLauncherOpen() {
+        val p = player ?: return
+        val active = try {
+            p.playWhenReady && p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED
+        } catch (_: Throwable) { false }
+        if (active) return
         val cur = currentPath() ?: return
-        try { if (player?.isPlaying == true || player?.playWhenReady == true) player?.pause() } catch (_: Throwable) {}
+        try { if (p.isPlaying) p.pause() } catch (_: Throwable) {}
         playing = false
         pausedAt = cur
         saveState()

@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -28,6 +29,37 @@ import com.luogen.filehub.data.Prefs
 import com.luogen.filehub.model.FileItem
 import com.luogen.filehub.model.extOf
 import com.luogen.filehub.model.nameNoExt
+
+
+/** APK/XAPK/APKS/APKM 统一详情：不只在安装包分类，任何文件列表长按都能看到。 */
+@Composable
+fun ApkDetailsDialog(item: FileItem, onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var meta by remember(item.path) { mutableStateOf<com.luogen.filehub.data.ApkMeta?>(null) }
+    LaunchedEffect(item.path) {
+        meta = withContext(Dispatchers.IO) { com.luogen.filehub.data.ApkMeta.read(ctx, item.path) }
+    }
+    val baseRows = listOf(
+        "名称" to item.name,
+        "大小" to item.size.toSizeText(),
+        "路径" to item.path,
+        "文件类型" to when (item.ext.lowercase()) {
+            "apk" -> "APK 安装包"
+            "xapk" -> "XAPK 分包安装包"
+            "apks" -> "APKS 分包安装包"
+            "apkm" -> "APKM 分包安装包"
+            else -> item.ext.uppercase()
+        }
+    )
+    val extra = meta?.rows() ?: listOf("读取状态" to "正在读取安装包信息…")
+    InfoDialog(
+        title = item.label.ifEmpty { item.name },
+        rows = baseRows + extra,
+        onCopy = { /* 路径复制交给 InfoDialog 自带的“复制”入口 */ },
+        onDismiss = onDismiss,
+        folderToMeasure = null
+    )
+}
 
 @Composable
 fun RenameDialog(

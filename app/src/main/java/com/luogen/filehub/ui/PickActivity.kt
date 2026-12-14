@@ -166,7 +166,9 @@ class PickActivity : androidx.activity.ComponentActivity() {
 
 /* ------------------------------ 界面 ------------------------------ */
 
-private class PickTab(val label: String, val test: (String) -> Boolean)
+private enum class PickKind { NORMAL, DOWNLOAD, APP }
+
+private class PickTab(val label: String, val kind: PickKind = PickKind.NORMAL, val test: (String) -> Boolean)
 
 private val TABS = listOf(
     PickTab("全部") { true },
@@ -174,8 +176,33 @@ private val TABS = listOf(
     PickTab("视频") { it.startsWith("video/") },
     PickTab("音频") { it.startsWith("audio/") },
     PickTab("文档") { it.startsWith("text/") || it.contains("word") || it.contains("excel") || it.contains("sheet") || it.contains("presentation") || it.contains("pdf") || it == "application/json" || it == "application/xml" },
-    PickTab("压缩包") { it.contains("zip") || it.contains("rar") || it.contains("7z") || it.contains("tar") || it.contains("compress") || it.contains("x-gzip") }
+    PickTab("压缩包") { it.contains("zip") || it.contains("rar") || it.contains("7z") || it.contains("tar") || it.contains("compress") || it.contains("x-gzip") },
+    PickTab("下载", PickKind.DOWNLOAD) { true },
+    PickTab("安装包", PickKind.APP) { it == "application/vnd.android.package-archive" }
 )
+
+private val APK_EXTS = setOf("apk", "apks", "xapk", "apkm")
+
+private fun PickTab.accepts(name: String, mime: String): Boolean = when (kind) {
+    PickKind.DOWNLOAD -> true
+    PickKind.APP -> name.substringAfterLast('.', "").lowercase() in APK_EXTS ||
+        test(mime)
+    PickKind.NORMAL -> test(mime)
+}
+
+private fun PickTab.matchesPattern(p: String): Boolean = when {
+    p == "*/*" -> true
+    p.endsWith("/*") -> test(p.removeSuffix("*"))
+    else -> test(p)
+}
+
+private fun PickTab.visibleFor(patterns: List<String>): Boolean = when (kind) {
+    PickKind.NORMAL -> patterns.any { matchesPattern(it) }
+    PickKind.DOWNLOAD -> true
+    PickKind.APP -> patterns.any {
+        it == "*/*" || it == "application/vnd.android.package-archive" || it == "application/octet-stream"
+    }
+}
 
 private fun mimeAllowed(mime: String, patterns: List<String>): Boolean = patterns.any { p ->
     when {
@@ -206,7 +233,13 @@ private fun entryOf(f: File): Entry {
 private fun readDir(dir: File, patterns: List<String>, tab: PickTab): List<Entry> {
     val all = try { dir.listFiles()?.toList() ?: emptyList() } catch (_: Throwable) { emptyList() }
     return all.filter { !it.name.startsWith(".") }
-        .filter { f -> f.isDirectory || (mimeAllowed(TypeDetect.mimeOf(f.name), patterns) && tab.test(TypeDetect.mimeOf(f.name))) }
+        .filter { f ->
+            if (f.isDirectory) true
+            else {
+                val m = TypeDetect.mimeOf(f.name)
+                mimeAllowed(m, patterns) && tab.accepts(f.name, m)
+            }
+        }
         .map { entryOf(it) }
         .sortedWith(compareBy({ !it.file.isDirectory }, { it.file.name.lowercase() }))
 }
@@ -229,12 +262,75 @@ private suspend fun mediaOfCategory(ctx: android.content.Context, tab: PickTab, 
         for (it in list) {
             if (it.isDir) continue
             val mime = it.mime.ifEmpty { TypeDetect.mimeOf(it.name) }
-            if (!mimeAllowed(mime, patterns) || !tab.test(mime)) continue
+            if (!mimeAllowed(mime, patterns) || !tab.accepts(it.name, mime)) continue
             if (!seen.add(it.path)) continue
             out.add(entryOf(File(it.path)))
         }
     }
     return out.sortedByDescending { it.file.lastModified() }
+}
+
+/** 「下载」分类：把 Download 目录里（含 Doubao 这类子目录）的文件都收进来 */
+private suspend fun downloadFiles(
+    ctx: android.content.Context,
+    patterns: List<String>,
+    tab: PickTab
+): List<Entry> = withContext(Dispatchers.IO) {
+    val roots = ArrayList<File>()
+    try {
+        roots.add(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS))
+    } catch (_: Throwable) {}
+    roots.add(File(Environment.getExternalStorageDirectory(), "Download"))
+    val seen = HashSet<String>()
+    val out = ArrayList<Entry>()
+    val start = System.currentTimeMillis()
+    fun walk(dir: File, depth: Int) {
+        if (depth > 3 || out.size >= 2000 || System.currentTimeMillis() - start > 8000) return
+        val list = try { dir.listFiles()?.toList() ?: emptyList() } catch (_: Throwable) { emptyList() }
+        for (f in list) {
+            if (out.size >= 2000 || System.currentTimeMillis() - start > 8000) return
+            if (f.name.startsWith(".")) continue
+            if (f.isDirectory) {
+                val n = f.name
+                if (n == "Android" || n == "data" || n == "obb") continue
+                walk(f, depth + 1)
+            } else {
+                val m = TypeDetect.mimeOf(f.name)
+                if (!mimeAllowed(m, patterns) || !tab.accepts(f.name, m)) continue
+                if (!seen.add(f.absolutePath)) continue
+                out.add(entryOf(f))
+            }
+        }
+    }
+    roots.distinctBy { it.absolutePath }.forEach { r ->
+        if (r.isDirectory) walk(r, 0)
+    }
+    out.sortedByDescending { it.file.lastModified() }
+}
+
+/** 「安装包」分类：APK 和 XAPK/APKS/APKM 都收，按修改时间倒序 */
+private suspend fun appFiles(
+    ctx: android.content.Context,
+    patterns: List<String>
+): List<Entry> = withContext(Dispatchers.IO) {
+    val repo = FileRepo(ctx)
+    val out = ArrayList<Entry>()
+    val seen = HashSet<String>()
+    try {
+        for (it in repo.apkFiles()) {
+            if (it.isDir) continue
+            val f = File(it.path)
+            if (!f.isFile || f.name.startsWith(".")) continue
+            val m = it.mime.ifEmpty { TypeDetect.mimeOf(it.name) }
+            if (!mimeAllowed(m, patterns)) continue
+            if (seen.add(f.absolutePath)) out.add(entryOf(f))
+        }
+        // 刚下载的 APK/XAPK 媒体库可能还没索引到，再从 Download 目录补一遍
+        downloadFiles(ctx, listOf("*/*"), PickTab("安装包", PickKind.APP) { true }).forEach { e ->
+            if (seen.add(e.file.absolutePath)) out.add(e)
+        }
+    } catch (_: Throwable) {}
+    out.sortedByDescending { it.file.lastModified() }
 }
 
 /** 索引里没有的新文件（刚下载/刚解压）兜底扫一遍，只收同类文件 */
@@ -254,7 +350,7 @@ private suspend fun scanOfCategory(root: File, tab: PickTab, patterns: List<Stri
                 walk(f, depth + 1)
             } else {
                 val mime = TypeDetect.mimeOf(f.name)
-                if (!tab.test(mime) || !mimeAllowed(mime, patterns)) continue
+                if (!tab.accepts(f.name, mime) || !mimeAllowed(mime, patterns)) continue
                 if (!skip.add(f.absolutePath)) continue
                 out.add(entryOf(f))
             }
@@ -280,7 +376,7 @@ private suspend fun searchFiles(ctx: android.content.Context, keyword: String, p
         val f = File(it.path)
         if (!f.exists() || f.isDirectory || f.name.startsWith(".")) continue
         val mime = TypeDetect.mimeOf(f.name)
-        if (!mimeAllowed(mime, patterns) || !tab.test(mime)) continue
+        if (!mimeAllowed(mime, patterns) || !tab.accepts(f.name, mime)) continue
         out.add(entryOf(f))
         if (out.size >= 300) break
     }
@@ -319,10 +415,15 @@ private fun PickScreen(
 
     val tabs = remember(mimeTypes) {
         val open = mimeTypes.any { it == "*/*" }
-        if (open) TABS else TABS.filter { t -> t.label == "全部" || mimeTypes.any { m -> t.test(m) } }
+        if (open) TABS else TABS.filter { t -> t.label == "全部" || t.visibleFor(mimeTypes) }
     }
     val tab = tabs.getOrNull(tabIndex) ?: tabs.first()
     val globalCat = tab.label != "全部" && keyword.isBlank()
+    val globalTitle = when (tab.kind) {
+        PickKind.DOWNLOAD -> "全部下载"
+        PickKind.APP -> "全部安装包"
+        else -> "全部${tab.label}"
+    }
 
     // 切到图片/视频分类自动用网格（用户手动切过视图就不再干预）
     var manualView by remember { mutableStateOf(false) }
@@ -405,8 +506,12 @@ private fun PickScreen(
 
         val fresh = withContext(Dispatchers.IO) {
             try {
-                if (tab.label != "全部") mediaOfCategory(ctx, tab, mimeTypes)
-                else readDir(dir, mimeTypes, tab)
+                when {
+                    tab.kind == PickKind.DOWNLOAD -> downloadFiles(ctx, mimeTypes, tab)
+                    tab.kind == PickKind.APP -> appFiles(ctx, mimeTypes)
+                    tab.label != "全部" -> mediaOfCategory(ctx, tab, mimeTypes)
+                    else -> readDir(dir, mimeTypes, tab)
+                }
             } catch (_: Throwable) {
                 emptyList()
             }
@@ -417,7 +522,7 @@ private fun PickScreen(
         loadedKey = key
 
         // 分类页：索引之外再补一遍扫描（同一版本只扫一次，切换分类不重复扫）
-        if (tab.label != "全部" && scannedAt[key] != version) {
+        if (tab.label != "全部" && tab.kind == PickKind.NORMAL && scannedAt[key] != version) {
             scannedAt[key] = version
             val have = fresh.map { it.file.absolutePath }.toHashSet()
             val extra = withContext(Dispatchers.IO) {
@@ -498,7 +603,7 @@ private fun PickScreen(
                 TextButton(onClick = { onCancel() }) { Text("取消", color = TextDim, fontSize = 14.sp) }
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        if (globalCat) "全部${tab.label}" else if (dir.absolutePath == root.absolutePath) "手机存储" else dir.name.ifEmpty { "手机存储" },
+                        if (globalCat) globalTitle else if (dir.absolutePath == root.absolutePath) "手机存储" else dir.name.ifEmpty { "手机存储" },
                         fontSize = 16.sp, fontWeight = FontWeight.Bold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                     Text(
@@ -543,7 +648,7 @@ private fun PickScreen(
             }
 
             // 路径 + 返回上一级（分类页是全机列表，不需要目录导航）
-            if (tab.label == "全部" || keyword.isNotBlank()) Row(
+            if (tab.label == "全部" || (tab.kind == PickKind.NORMAL && keyword.isNotBlank())) Row(
                 Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -693,7 +798,8 @@ private fun GridCell(e: Entry, selected: Boolean, onClick: () -> Unit) {
         Box(Modifier.fillMaxWidth().height(96.dp), contentAlignment = Alignment.Center) {
             when {
                 e.file.isDirectory -> Icon(Icons.Filled.Folder, null, tint = WarnAmber, modifier = Modifier.size(42.dp))
-                e.cat == Cat.IMAGE || e.cat == Cat.VIDEO -> ThumbBox(Modifier.fillMaxSize(), e.item, corner = 8)
+                e.cat == Cat.IMAGE || e.cat == Cat.VIDEO || e.cat == Cat.APP || e.cat == Cat.AUDIO ->
+                    ThumbBox(Modifier.fillMaxSize(), e.item, corner = 8)
                 else -> Icon(itemIcon(e.item), null, tint = catColor(e.cat), modifier = Modifier.size(36.dp))
             }
             if (e.cat == Cat.VIDEO && !e.file.isDirectory) {

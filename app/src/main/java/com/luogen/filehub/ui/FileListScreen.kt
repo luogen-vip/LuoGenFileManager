@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -175,7 +176,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
 
     LaunchedEffect(cacheKey, force, AppState.dataVersion) {
         // 收藏 / 回收站永远读真实数据，不吃缓存：收藏完、彻底删除完进来必须立刻是真实内容
-        val alwaysFresh = cat == Cat.FAV || cat == Cat.TRASH || cat == Cat.DOWNLOAD
+        val alwaysFresh = cat == Cat.FAV || cat == Cat.TRASH
         if (alwaysFresh) AppState.drop(cacheKey)
         // APP 分类不要每次返回都清缓存重扫：上次列表还在就先显示，后台拿到新数据再替换。
         // 安装/卸载会触发 markDataChanged 的 staleKeys，数据仍然会刷新，但不会再闪一次转圈。
@@ -1349,16 +1350,20 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     }
 
     showInfo?.let { item ->
-        InfoDialog(
-            title = item.label.ifEmpty { item.name },
-            rows = infoRows(item),
-            onCopy = {
-                clipboard.setText(AnnotatedString(it))
-                toast = "路径已复制"
-            },
-            onDismiss = { showInfo = null },
-            folderToMeasure = if (isFolder(item)) File(item.path) else null
-        )
+        if (!isFolder(item) && item.ext.lowercase() in setOf("apk", "xapk", "apks", "apkm")) {
+            ApkDetailsDialog(item = item, onDismiss = { showInfo = null })
+        } else {
+            InfoDialog(
+                title = item.label.ifEmpty { item.name },
+                rows = infoRows(item),
+                onCopy = {
+                    clipboard.setText(AnnotatedString(it))
+                    toast = "路径已复制"
+                },
+                onDismiss = { showInfo = null },
+                folderToMeasure = if (isFolder(item)) File(item.path) else null
+            )
+        }
     }
 
     batchInstall?.let { apks ->

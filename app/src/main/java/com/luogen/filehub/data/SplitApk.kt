@@ -1,12 +1,14 @@
 package com.luogen.filehub.data
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -129,9 +131,13 @@ object SplitApk {
         val n = name.lowercase().substringAfterLast('/')
         return when {
             n == "base.apk" -> 100
-            n.startsWith("base-master") -> 95
-            n.startsWith("base") && !n.contains("config") -> 90
-            !n.contains("config") && !n.contains("split") -> 60
+            n == "base-master.apk" || n == "base_master.apk" -> 98
+            n.startsWith("base") && !n.contains("config") &&
+                ABI_NAMES.none { n.contains(it.replace('-', '_')) || n.contains(it) } &&
+                DENSITY_NAMES.keys.none { n.contains(it) } &&
+                !Regex("^base[-_](b\\+)?[a-z]{2,3}([-_][A-Za-z]{2,4})?\\.apk$").matches(n) -> 90
+            n.contains("assets") || n.startsWith("java") -> 20
+            !n.contains("config") && !n.contains("split") && !n.contains("instant") -> 60
             else -> 10
         }
     }
@@ -156,9 +162,14 @@ object SplitApk {
         val group: String? = null,
         val variant: String? = null,
         val size: Long = 0L,
-        val label: String = ""
+        val label: String = "",
+        val instant: Boolean = false,
+        /** 清单里真实声明的 split 名；空表示它是可独立安装的基础包 */
+        val declaredSplit: String = "",
+        /** 基础包声明了必须一起装的 split 类型（如 base__density） */
+        val requiredSplitTypes: String = ""
     ) {
-        val displayName: String get() = if (isBase) "base.apk（基础包）" else split.ifEmpty { entryName.substringAfterLast('/') }
+        val displayName: String get() = if (isBase) "${entryName.substringAfterLast('/')}（基础包）" else split.ifEmpty { entryName.substringAfterLast('/') }
     }
 
     data class Plan(
@@ -168,11 +179,15 @@ object SplitApk {
         val versionName: String,
         val versionCode: Long,
         val minSdk: Int,
+        val targetSdk: Int,
+        val compileSdk: Int,
         val label: String,
         val iconApk: File?,
         val items: List<Item>,
         val selected: List<Item>,
         val obbs: List<Obb>,
+        val abis: List<String>,
+        val languages: List<String>,
         val warnings: List<String>,
         val blockedReason: String?,
         val workDir: File
@@ -180,8 +195,13 @@ object SplitApk {
         val size: Long get() = items.sumOf { it.size }
     }
 
+    /** 同一容器短时间反复进入安装页时直接复用解析结果，避免再解包一遍又转圈 */
+    private val planCache = LinkedHashMap<String, Plan>(8, 0.75f, true)
+
     fun inspect(ctx: Context, path: String): Result<Plan> = runCatching {
         val container = File(path)
+        val cachedKey = "$path|${container.length()}|${container.lastModified()}"
+        synchronized(planCache) { planCache[cachedKey]?.let { return@runCatching it } }
         if (!container.isFile || container.length() <= 0L) throw IllegalMessage("文件不存在或大小为 0")
         if (!isContainer(path)) throw IllegalMessage("这不是 XAPK / APKS / APKM 容器")
         val ext = container.name.substringAfterLast('.', "").lowercase()
@@ -196,12 +216,12 @@ object SplitApk {
         var obbs: List<Obb> = emptyList()
         try {
             val entries = zip.entries().toList()
-            if (entries.size > 600) throw IllegalMessage("容器里条目太多（${entries.size} 个），不像是正常的 XAPK/APKS/APKM")
+            if (entries.size > 3000) throw IllegalMessage("容器里条目太多（${entries.size} 个），不像是正常的 XAPK/APKS/APKM")
             obbs = entries.filter { !it.isDirectory && (it.name.lowercase().endsWith(".obb") || it.name.lowercase().contains("/android/obb/")) }
                 .map { Obb(it.name, it.name.substringAfterLast('/'), if (it.size > 0) it.size else 0L) }
             val apks = entries.filter { !it.isDirectory && it.name.lowercase().endsWith(".apk") && it.size > 0 }
             if (apks.isEmpty()) throw IllegalMessage("容器里没有找到任何 .apk，可能不是安装包，或者文件不完整")
-            if (apks.size > 200) throw IllegalMessage("容器里有 ${apks.size} 个 APK，数量异常，已停止以免误装")
+            if (apks.size > 600) throw IllegalMessage("容器里有 ${apks.size} 个 APK，数量异常，已停止以免误装")
             var total = 0L
             apkEntries = apks.mapIndexed { i, e ->
                 if (total > 6L * 1024 * 1024 * 1024) throw IllegalMessage("解包后超过 6GB，空间或包体异常，已停止")
@@ -221,95 +241,134 @@ object SplitApk {
         var bad = 0
         for ((entryName, file) in apkEntries) {
             val pi = archiveInfo(pm, file.absolutePath)
-            if (pi == null || pi.applicationInfo == null) { bad++; continue }
-            val ai = pi.applicationInfo!!
-            val splitNames = if (Build.VERSION.SDK_INT >= 26) pi.splitNames else null
+            val ai = pi?.applicationInfo
+            val peek = ManifestPeek.read(file)
+            if ((pi == null || ai == null) && peek == null) {
+                // instant 分包本来就不参与普通安装，解析不了也不要吓用户；只统计正常分包
+                if (!entryName.lowercase().contains("instant")) bad++
+                continue
+            }
+            val splitNames = if (pi != null && Build.VERSION.SDK_INT >= 26) pi.splitNames else null
             val reflectedSplit = try {
-                if (Build.VERSION.SDK_INT < 26) {
+                if (pi != null && Build.VERSION.SDK_INT < 26) {
                     android.content.pm.ApplicationInfo::class.java.getField("splitName").get(ai) as? String
                 } else null
             } catch (_: Throwable) { null }
-            val hasSplit = !splitNames.isNullOrEmpty() || !reflectedSplit.isNullOrBlank()
+            val manifestSplit = peek?.split.orEmpty()
             val split = splitNames?.firstOrNull().orEmpty()
                 .ifEmpty { reflectedSplit.orEmpty() }
+                .ifEmpty { manifestSplit }
                 .ifEmpty { entryName.substringAfterLast('/').substringBeforeLast('.') }
-            val vc = if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else {
-                @Suppress("DEPRECATION") pi.versionCode.toLong()
-            }
+            val hasSplit = !splitNames.isNullOrEmpty() || !reflectedSplit.isNullOrBlank() || manifestSplit.isNotBlank()
+            val vc = if (pi != null) {
+                if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else {
+                    @Suppress("DEPRECATION") pi.versionCode.toLong()
+                }
+            } else peek?.versionCode ?: 0L
             var label = ""
-            try { label = pm.getApplicationLabel(ai).toString() } catch (_: Throwable) {}
-            val sig = signatureOf(pi)
+            try { if (ai != null) label = pm.getApplicationLabel(ai).toString() } catch (_: Throwable) {}
+            if (label.isBlank()) label = peek?.label.orEmpty()
+            val sig = if (pi != null) signatureOf(pi) else ""
             val abis = abisIn(file)
             val n = normalizeSplit(split)
             val abi = abiOf(n, abis)
             val density = densityOf(n)
             val language = languageOf(n)
+            val isBase = if (manifestSplit.isNotBlank()) false else
+                isBaseName(n, hasSplit = hasSplit, entryName = entryName)
+            val pkgName = pi?.packageName ?: peek?.packageName.orEmpty()
+            if (pkgName.isBlank()) { bad++; continue }
+            val instant = entryName.lowercase().contains("instant") ||
+                split.lowercase().contains("instant") ||
+                entryName.substringAfterLast('/').lowercase().startsWith("instant")
             parsed.add(
                 Item(
                     file = file, entryName = entryName, split = split,
-                    packageName = pi.packageName, versionName = pi.versionName ?: "",
-                    versionCode = vc, minSdk = minSdkOf(ai), signature = sig,
-                    abis = abis, density = density, language = language,
-                    isBase = isBaseName(n, hasSplit = hasSplit, entryName = entryName), selected = false, reason = "",
+                    packageName = pkgName, versionName = (pi?.versionName ?: peek?.versionName).orEmpty(),
+                    versionCode = vc, minSdk = if (ai != null) minSdkOf(ai) else (peek?.minSdk ?: 0),
+                    signature = sig, abis = abis, density = density, language = language,
+                    isBase = isBase, selected = false, reason = "",
                     group = when {
-                        isBaseName(n, hasSplit = hasSplit, entryName = entryName) ||
-                            (!n.contains("config") && !n.contains("split") &&
-                                !entryName.lowercase().contains("config") &&
-                                !entryName.lowercase().contains("split")) -> null
+                        isBase -> null
                         abi != null -> "abi"
                         density != null -> "density"
                         language != null -> "language"
                         else -> null
                     },
                     variant = abi ?: density?.toString() ?: language,
-                    size = file.length(), label = label
+                    size = file.length(), label = label, instant = instant,
+                    declaredSplit = manifestSplit.trim(),
+                    requiredSplitTypes = peek?.requiredSplitTypes.orEmpty().trim()
                 )
             )
         }
         if (parsed.isEmpty()) throw IllegalMessage("容器里的 APK 都解析不了，可能已损坏、被加密，或不是给 Android 用的安装包")
-        var base = parsed.filter { it.isBase }.maxByOrNull { it.size }
-            ?: parsed.filter {
-                it.group == null &&
-                    !it.entryName.lowercase().contains("config") &&
-                    !it.entryName.lowercase().contains("split")
-            }.maxByOrNull { it.size }
-            ?: throw IllegalMessage("容器里找不到基础包 base.apk，缺少它无法安装")
-        if (!base.isBase) {
-            // 少数 XAPK 只有一个 app-release.apk 这类名字，没有 split 信息；
-            // 它能解析、包名/版本完整，就把它当基础包，不能因此拒绝整个安装包。
-            val idx = parsed.indexOfFirst { it.file.absolutePath == base.file.absolutePath }
-            if (idx >= 0) {
-                base = base.copy(isBase = true, group = null)
-                parsed[idx] = base
-            }
+        // 普通安装不装 instant 分包：instant-base-master 是即时应用的基础包，
+        // 和 base.apk 一起塞进同一个 session 会冲突，SAI 也会把它排除。
+        val instantCount = parsed.count { it.instant }
+        val normal = parsed.filterNot { it.instant }.toMutableList()
+        if (normal.isEmpty()) throw IllegalMessage("这个容器只有 instant 分包，没有可正常安装的基础包")
+        var base = chooseBase(normal)
+            ?: throw IllegalMessage("容器里找不到可独立安装的基础包：所有 APK 都声明了 split，或缺少有效清单；请重新下载完整的 XAPK / APKS / APKM")
+        // 容器里只有 1 个普通 APK、其余都是 instant 时，不能一刀切拒绝：
+        // instant 分包本来就不参与普通安装，只要基础包没有声明必需分包，单独装它就是完整的。
+        val onlyBaseRequired = if (normal.size == 1 && apkEntries.size > 1) {
+            ManifestPeek.read(base.file)?.requiredSplitTypes.orEmpty()
+        } else ""
+        if (onlyBaseRequired.isNotBlank()) {
+            throw IllegalMessage("容器里只有 1 个可正常安装的基础包，但它声明了必需分包（$onlyBaseRequired），单独装会缺分包")
+        }
+        val baseIndex = normal.indexOfFirst { it.file.absolutePath == base.file.absolutePath }
+        if (baseIndex >= 0 && (!base.isBase || base.split.isNotBlank())) {
+            // 基础包在安装会话里的 split 名必须为空；文件名 base.apk 反推出来的 "base" 不是合法 split。
+            base = base.copy(isBase = true, group = null, split = "", variant = null)
+            normal[baseIndex] = base
         }
         val pkg = base.packageName
         val vc = base.versionCode
-        val diffPkg = parsed.firstOrNull { it.packageName != pkg }
+        val diffPkg = normal.firstOrNull { it.packageName != pkg }
         if (diffPkg != null) throw IllegalMessage("容器里有多个不同包名的应用（$pkg / ${diffPkg.packageName}），不能当成一个安装包装")
-        val diffVer = parsed.firstOrNull { it.versionCode != vc }
+        val diffVer = normal.firstOrNull { it.versionCode > 0 && vc > 0 && it.versionCode != vc }
         if (diffVer != null) throw IllegalMessage("容器里的 APK 版本号不一致（$vc / ${diffVer.versionCode}），不是同一套分包")
         val sig = base.signature
         if (sig.isNotEmpty()) {
-            val diffSig = parsed.firstOrNull { it.signature.isNotEmpty() && it.signature != sig }
+            val diffSig = normal.firstOrNull { it.signature.isNotEmpty() && it.signature != sig }
             if (diffSig != null) throw IllegalMessage("容器里的 APK 签名不一致，系统会拒绝安装（可能混入了改包或不同来源的分包）")
         }
-        val minSdk = parsed.maxOf { it.minSdk }
+        val minSdk = normal.maxOf { it.minSdk }
         val warnings = ArrayList<String>()
         if (bad > 0) warnings.add("有 $bad 个 APK 解析失败，已跳过（可能不完整或不是有效 APK）")
+        if (instantCount > 0) warnings.add("已跳过 $instantCount 个 instant 即时应用分包，普通安装不使用它们")
         if (minSdk > Build.VERSION.SDK_INT) warnings.add("这个包要求最低 Android $minSdk（API），本机是 Android ${Build.VERSION.SDK_INT}，系统会拒绝安装")
         if (obbs.isNotEmpty()) warnings.add("检测到 ${obbs.size} 个 OBB 数据包，安装时会复制到 Android/obb/$pkg/")
-        val selected0 = recommend(ctx, parsed, base)
+        val basePeek = ManifestPeek.read(base.file)
+        val baseArchive = archiveInfo(pm, base.file.absolutePath)
+        val compileSdk = if (Build.VERSION.SDK_INT >= 31 && baseArchive?.applicationInfo != null) {
+            try { baseArchive.applicationInfo!!.compileSdkVersion } catch (_: Throwable) { 0 }
+        } else 0
+        val allAbis = normal.flatMap { it.abis }.toSortedSet().toList()
+        val splitLangs = normal.mapNotNull { it.language }
+            .map { it.replace('_', '-') }
+            .filter { it.isNotBlank() }
+        val allLangs = (AppLocale.read(base.file) + splitLangs).toSortedSet().toList()
+        val selected0 = recommend(ctx, normal, base)
         val blocked = if (minSdk > Build.VERSION.SDK_INT)
             "最低要求 Android $minSdk，本机 Android ${Build.VERSION.SDK_INT}，无法安装" else null
-        Plan(
+        val built = Plan(
             container = container, kind = ext.uppercase(), packageName = pkg,
             versionName = base.versionName, versionCode = vc, minSdk = minSdk,
+            targetSdk = basePeek?.targetSdk ?: 0, compileSdk = compileSdk,
             label = base.label.ifEmpty { container.name },
-            iconApk = base.file, items = parsed, selected = selected0.first,
-            obbs = obbs, warnings = warnings + selected0.second, blockedReason = blocked,
+            iconApk = base.file, items = normal, selected = selected0.first,
+            obbs = obbs, abis = allAbis, languages = allLangs,
+            warnings = warnings + selected0.second, blockedReason = blocked,
             workDir = workDir
         )
+        synchronized(planCache) {
+            planCache[cachedKey] = built
+            if (planCache.size > 8) planCache.remove(planCache.keys.first())
+        }
+        built
     }
 
     private class IllegalMessage(message: String) : Exception(message)
@@ -396,40 +455,94 @@ object SplitApk {
         return langs.any { it == low || it.startsWith("$low" + "_") || low.startsWith(it + "_") || it == low.substringBefore('_') }
     }
 
+    private fun looksLikeConfigEntry(entryName: String): Boolean {
+        val n = entryName.lowercase().substringAfterLast('/')
+        return n.contains("config") || n.contains("split") || n.contains("instant")
+    }
+
+    /** 不能只按文件名找基础包：XAPK 的基础包可能叫 app-release.apk、应用名.apk。 */
+    private fun chooseBase(items: List<Item>): Item? {
+        if (items.size == 1) return items.first()
+        items.filter { it.isBase }.maxByOrNull { it.size }?.let { return it }
+        fun rank(it: Item): Int {
+            var score = 0
+            if (moduleOf(it) == "base") score += 100
+            if (it.requiredSplitTypes.isNotBlank()) score += 40
+            if (it.declaredSplit.isBlank()) score += 20
+            val n = it.entryName.lowercase().substringAfterLast('/')
+            if (n.startsWith("base")) score += 20
+            if (n.contains("assets") || n.startsWith("java")) score -= 60
+            return score
+        }
+        val strict = items.filter {
+            val n = it.entryName.lowercase().substringAfterLast('/')
+            !it.instant && it.group == null && it.declaredSplit.isBlank() &&
+                !looksLikeConfigEntry(it.entryName) &&
+                !n.contains("assets") && !n.startsWith("java")
+        }
+        strict.maxWithOrNull(compareBy<Item> { rank(it) }.thenBy { it.size })?.let { return it }
+        // 清单读不出 split 名时，仍然优先选不像分包、体积最大的那个，不能直接报“找不到 base.apk”。
+        val loose = items.filter {
+            val n = it.entryName.lowercase().substringAfterLast('/')
+            !it.instant && it.declaredSplit.isBlank() && !looksLikeConfigEntry(it.entryName) &&
+                !n.contains("assets") && !n.startsWith("java")
+        }
+        return loose.maxWithOrNull(compareBy<Item> { rank(it) }.thenBy { it.size })
+    }
+
+    private fun moduleOf(it: Item): String {
+        val n = it.entryName.substringAfterLast('/').substringBeforeLast('.').lowercase()
+        val prefix = n.substringBefore('-').substringBefore('_')
+        return if (prefix.isBlank() || prefix == "config" || prefix == "split") "base" else prefix
+    }
+
     private fun recommend(ctx: Context, items: List<Item>, base: Item): Pair<List<Item>, List<String>> {
         val warnings = ArrayList<String>()
         val chosen = LinkedHashSet<String>()
         chosen.add(base.file.absolutePath)
-        val abi = items.filter { it.group == "abi" && it.packageName == base.packageName }
+        // 按模块分别选 ABI / 密度：一个 APKS 里可能有 base、assets、java 多个模块，
+        // 每个模块的 requiredSplitTypes 都要求各自的密度分包；只选一个全局密度会报
+        // INSTALL_FAILED_MISSING_SPLIT: Missing split for base__density。
+        items.filter { it.group == "abi" && it.packageName == base.packageName }
+            .groupBy { moduleOf(it) }
+            .forEach { (module, list) ->
+                val supported = Build.SUPPORTED_ABIS.toList()
+                val baseAbis = if (module == "base") base.abis else emptySet()
+                val baseHit = if (baseAbis.isNotEmpty()) {
+                    list.filter { it.variant in baseAbis || it.abis.any { a -> a in baseAbis } }
+                        .minByOrNull { a -> baseAbis.indexOfFirst { s -> s == a.variant || a.abis.contains(s) }.let { if (it < 0) 99 else it } }
+                } else null
+                val hit = baseHit ?: list.filter { it.abis.any { a -> a in supported } || it.variant in supported }
+                    .minByOrNull { a -> supported.indexOfFirst { s -> s == a.variant || a.abis.contains(s) }.let { if (it < 0) 99 else it } }
+                if (hit != null) chosen.add(hit.file.absolutePath)
+            }
         val density = items.filter { it.group == "density" }
-        val lang = items.filter { it.group == "language" }
-        if (abi.isNotEmpty()) {
-            val supported = Build.SUPPORTED_ABIS.toList()
-            val hit = abi.filter { it.abis.any { a -> a in supported } || it.variant in supported }
-                .minByOrNull { a -> supported.indexOfFirst { s -> s == a.variant || a.abis.contains(s) }.let { if (it < 0) 99 else it } }
-            if (hit != null) chosen.add(hit.file.absolutePath)
-            else warnings.add("没有匹配本机 CPU 架构（${supported.joinToString("/")}）的分包，安装后可能闪退")
-        }
         if (density.isNotEmpty()) {
             val dev = deviceDensity(ctx)
-            val fixed = density.filter { it.density == 0 }
-            if (fixed.isNotEmpty()) chosen.add(fixed.first().file.absolutePath)
-            else {
-                val best = density.minByOrNull { kotlin.math.abs((it.density ?: 0) - dev) }
+            density.groupBy { moduleOf(it) }.forEach { (_, list) ->
+                val fixed = list.filter { it.density == 0 }
+                val best = if (fixed.isNotEmpty()) fixed.first()
+                else list.minByOrNull { kotlin.math.abs((it.density ?: 0) - dev) }
                 if (best != null) chosen.add(best.file.absolutePath)
             }
         }
+        val lang = items.filter { it.group == "language" }
         if (lang.isNotEmpty()) {
-            val hit = lang.filter { languageMatches(it.variant ?: "", ctx) }
-                .minByOrNull { it.variant?.length ?: 99 }
-            if (hit != null) chosen.add(hit.file.absolutePath)
-            else warnings.add("没有匹配本机语言的分包，会使用基础包里的默认语言资源")
+            lang.groupBy { moduleOf(it) }.forEach { (_, list) ->
+                val hit = list.filter { languageMatches(it.variant ?: "", ctx) }
+                    .minByOrNull { it.variant?.length ?: 99 }
+                if (hit != null) chosen.add(hit.file.absolutePath)
+            }
         }
         items.filter { it.group == null && !it.isBase }.forEach { chosen.add(it.file.absolutePath) }
         val selected = items.filter { chosen.contains(it.file.absolutePath) }
             .sortedWith(compareByDescending<Item> { it.isBase }.thenByDescending { it.size })
         val reasons = items.filter { !chosen.contains(it.file.absolutePath) }.mapNotNull { it.skipReason(ctx) }
-        return selected to (warnings + reasons)
+        // 179 个失败如果一条一条弹，界面会被提示淹没；同类原因合并成一行，并标数量。
+        val mergedReasons = reasons.groupingBy { it }.eachCount().map { (r, n) ->
+            if (n > 1) "$r（$n 个）" else r
+        }
+        return selected to (warnings + mergedReasons)
     }
 
     private fun Item.skipReason(ctx: Context): String? = when (group) {
@@ -445,8 +558,11 @@ object SplitApk {
         chosen.add(base.file.absolutePath)
         val picked = plan.items.filter { names.contains(it.file.absolutePath) || names.contains(it.entryName) }
         for (g in listOf("abi", "density", "language")) {
-            val inGroup = picked.filter { it.group == g }
-            if (inGroup.isNotEmpty()) chosen.add(inGroup.first().file.absolutePath)
+            picked.filter { it.group == g }
+                .groupBy { moduleOf(it) }
+                .forEach { (_, inGroup) ->
+                    if (inGroup.isNotEmpty()) chosen.add(inGroup.first().file.absolutePath)
+                }
         }
         picked.filter { it.group == null && !it.isBase }.forEach { chosen.add(it.file.absolutePath) }
         val selected = plan.items.filter { chosen.contains(it.file.absolutePath) }
@@ -495,12 +611,47 @@ object SplitApk {
         if (plan.blockedReason != null) return plan.blockedReason
         if (selected.isEmpty()) return "没有选中任何分包"
         val base = selected.firstOrNull { it.isBase }
-            ?: return "必须包含基础包 base.apk"
+            ?: return "必须包含可独立安装的基础包"
         if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
             return "需要「安装未知应用」权限。请在系统设置里允许罗根文件管家安装应用后再试"
         }
         val obbErr = copyObbs(ctx, plan)
         if (obbErr != null) return obbErr
-        return SessionInstaller.installSplits(ctx, selected.map { it.file }, plan.packageName, plan.label)
+        val usable = selected.filter { it.file.isFile && it.file.canRead() && it.file.length() > 0L }
+        if (usable.none { it.isBase }) return "基础包读不到或为空，无法安装"
+        // 容器里明明有多个分包，却只选了一个 base：系统一定会报 MISSING_SPLIT。
+        // 这里直接拦住并解释，不能再让用户看到英文失败码。
+        if (usable.size == 1 && plan.items.size > 1) {
+            return "只选了基础包，但容器里还有分包；至少要把本机需要的 ABI/密度分包一起选中，否则系统会报缺分包"
+        }
+        // 只有 base 一个 APK 时，直接交给系统安装器最稳：不用建 session，
+        // 系统确认页一定会弹出来。SAI 也是单包走标准安装、多包才走 session。
+        if (usable.size == 1) {
+            val onePeek = ManifestPeek.read(usable.first().file)
+            if (onePeek?.requiredSplitTypes?.isNotBlank() == true) {
+                return "这个基础包需要配套分包（${onePeek.requiredSplitTypes}），单独安装会被系统判为缺分包"
+            }
+            val one = usable.first()
+            try {
+                val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", one.file)
+                val i = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = uri
+                    putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                    putExtra(Intent.EXTRA_INSTALLER_PACKAGE_NAME, ctx.packageName)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                ctx.startActivity(i)
+                return null
+            } catch (_: Throwable) {
+                // FileProvider 被个别 ROM 拦截时，退回 PackageInstaller session，不直接判失败
+            }
+        }
+        return SessionInstaller.installSplits(
+            ctx,
+            usable.map { it.file },
+            plan.packageName,
+            plan.label,
+            usable.map { it.split }
+        )
     }
 }

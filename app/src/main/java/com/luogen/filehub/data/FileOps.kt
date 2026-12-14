@@ -543,6 +543,15 @@ object FileOps {
         }
         if (!f.exists()) return "这个安装包已经不在了（可能被移动或删除）"
         if (!f.canRead()) return "没有读取这个安装包的权限，装不了"
+        // 单独一个 split APK 绝不能交给系统安装器：系统只会报
+        // INSTALL_FAILED_MISSING_SPLIT（缺分包）。要么装完整容器，要么明确拒绝。
+        val peek = ManifestPeek.read(f)
+        if (peek?.split?.isNotBlank() == true) {
+            return "这是分包 APK（${peek.split}），不能单独安装；请选择完整的 APKS / XAPK / APKM 一起安装"
+        }
+        if (peek?.requiredSplitTypes?.isNotBlank() == true) {
+            return "这个基础安装包需要配套分包（${peek.requiredSplitTypes}），单独安装会缺分包；请选择完整容器安装"
+        }
         if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
             try {
                 ctx.startActivity(
@@ -554,8 +563,10 @@ object FileOps {
         }
         val uri = contentUriFor(ctx, f)
             ?: return "这个位置的文件没法交给系统安装器。把它复制到 Download 后再装。"
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
+        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            data = uri
+            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+            putExtra(Intent.EXTRA_INSTALLER_PACKAGE_NAME, ctx.packageName)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
@@ -593,6 +604,15 @@ object FileOps {
     fun installApk(ctx: Context, path: String): Boolean {
         val f = File(path)
         if (!f.exists()) return false
+        val peek = ManifestPeek.read(f)
+        if (peek?.split?.isNotBlank() == true) {
+            android.widget.Toast.makeText(ctx, "这是分包 APK（${peek.split}），不能单独安装；请选择完整的 APKS / XAPK / APKM", android.widget.Toast.LENGTH_LONG).show()
+            return false
+        }
+        if (peek?.requiredSplitTypes?.isNotBlank() == true) {
+            android.widget.Toast.makeText(ctx, "这个基础安装包需要配套分包（${peek.requiredSplitTypes}），单独装会缺分包；请选择完整容器", android.widget.Toast.LENGTH_LONG).show()
+            return false
+        }
         if (Build.VERSION.SDK_INT >= 26 && !ctx.packageManager.canRequestPackageInstalls()) {
             try {
                 ctx.startActivity(
@@ -603,8 +623,10 @@ object FileOps {
             return false
         }
         val uri = contentUriFor(ctx, f) ?: return false
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
+        val intent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            data = uri
+            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+            putExtra(Intent.EXTRA_INSTALLER_PACKAGE_NAME, ctx.packageName)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         return try {
