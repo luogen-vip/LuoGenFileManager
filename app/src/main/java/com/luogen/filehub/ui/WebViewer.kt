@@ -353,14 +353,17 @@ private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): P
         "market" -> { intent = Intent(Intent.ACTION_VIEW, uri); kind = "market" }
         "intent" -> {
             val i = try { Intent.parseUri(raw, Intent.URI_INTENT_SCHEME) } catch (_: Throwable) { return null }
-            // 网页只能发起“查看”类跳转；发短信/删除/授权等动作一律不接
-            if (i.action != Intent.ACTION_VIEW) return null
+            // 网页只能发起“查看”类跳转；发短信/删除/授权等动作一律不接。
+            // 有些 OAuth 回调的 intent:// 不写 action，补成 VIEW 才能定位目标 App。
+            if (i.action != null && i.action != Intent.ACTION_VIEW) return null
+            if (i.action == null) i.action = Intent.ACTION_VIEW
             fallback = try { i.getStringExtra("browser_fallback_url") } catch (_: Throwable) { null }
             intent = i
         }
         "android-app" -> {
             val i = try { Intent.parseUri(raw, Intent.URI_ANDROID_APP_SCHEME) } catch (_: Throwable) { null }
             if (i != null) {
+                if (i.action == null) i.action = Intent.ACTION_VIEW
                 intent = i
             } else {
                 val pkg = uri.host ?: return null
@@ -426,6 +429,89 @@ private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): P
         sourceLabel = sourceLabel ?: "这个网页",
         kind = kind
     )
+}
+
+/**
+ * OAuth / 网页授权登录的回调识别。
+ *
+ * 正常网页链接不应被当成回调；这里只在 URL 带 code/state/error 这类
+ * 授权结果参数，或者 host/path 明确是 oauth/callback 时才认。
+ */
+private fun isOAuthReturn(raw: String): Boolean {
+    val uri = try { Uri.parse(raw) } catch (_: Throwable) { return false }
+    val scheme = uri.scheme?.lowercase().orEmpty()
+    val query = uri.query.orEmpty()
+    val hasCode = query.contains("code=", true) || query.contains("authorization_code", true)
+    val hasState = query.contains("state=", true)
+    val hasError = query.contains("error=", true) || query.contains("error_description=", true)
+    val looksLikeCallback = try {
+        val host = uri.host.orEmpty().lowercase()
+        val path = uri.path.orEmpty().lowercase()
+        host.contains("oauth") || host.contains("auth") ||
+            path.contains("oauth") || path.contains("callback") ||
+            path.contains("authorize") || path.contains("auth")
+    } catch (_: Throwable) { false }
+    if (scheme == "http" || scheme == "https") {
+        // 通用链接回调：有授权结果，并且带 state 或路径明确是回调页；
+        // 避免普通 ?code= 页面被误跳，也兼容少数不带 state 的授权服务。
+        return (hasCode || hasError) && (hasState || looksLikeCallback)
+    }
+    if (scheme.isBlank() || scheme == "about" || scheme == "data" || scheme == "javascript" || scheme == "blob") {
+        return false
+    }
+    return hasCode || hasError || (hasState && looksLikeCallback)
+}
+
+private fun defaultBrowserPackage(ctx: Context): String? {
+    return try {
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/"))
+        ctx.packageManager.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+            ?.activityInfo?.packageName
+    } catch (_: Throwable) { null }
+}
+
+private fun looksLikeBrowserPackage(pkg: String, defaultBrowser: String?): Boolean {
+    if (defaultBrowser != null && pkg == defaultBrowser) return true
+    val lower = pkg.lowercase()
+    val hints = listOf(
+        "chrome", "firefox", "microsoft.emmx", "edge", "opera", "brave",
+        "samsung.android.app.sbrowser", "android.browser", "mark.via",
+        "quark", "ucmobile", "uc.browser", "tencent.mtt", "baidu.searchbox",
+        "browser", "webview"
+    )
+    return hints.any { lower.contains(it) }
+}
+
+/**
+ * 把网页授权回调直接交回发起授权的 App（GitHub 等）。
+ *
+ * 这一步不能弹“要用某应用打开吗”的确认框：OAuth 回调是浏览器必须完成的
+ * 最后一步，弹框会让授权页停在浏览器里，原 App 一直等不到 code。
+ * 只允许非浏览器、非本应用、非系统设置类的明确目标，避免恶意网页借回调
+ * 任意唤起应用。
+ */
+private fun launchOAuthReturn(ctx: Context, sourceUrl: String?, raw: String): Boolean {
+    val pending = buildPendingLaunch(ctx, sourceUrl, raw) ?: return false
+    val intent = pending.intent
+    val targets = try {
+        ctx.packageManager.queryIntentActivities(intent, 0)
+    } catch (_: Throwable) { emptyList() }
+    val defaultBrowser = defaultBrowserPackage(ctx)
+    val target = targets.firstOrNull { ri ->
+        val pkg = ri.activityInfo?.packageName ?: return@firstOrNull false
+        pkg != ctx.packageName &&
+            pkg !in DANGEROUS_LAUNCH_PACKAGES &&
+            !looksLikeBrowserPackage(pkg, defaultBrowser)
+    } ?: return false
+    val pkg = target.activityInfo.packageName
+    return try {
+        val launch = Intent(intent).setPackage(pkg)
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        ctx.startActivity(launch)
+        true
+    } catch (_: Throwable) {
+        false
+    }
 }
 
 @SuppressLint("JavascriptInterface")
@@ -1960,8 +2046,9 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                 @Suppress("DEPRECATION")
                                 allowUniversalAccessFromFileURLs = false
                             }
-                            // 第三方 Cookie 默认关掉，减少跨站跟踪；本站登录、购物车仍然正常
-                            try { CookieManager.getInstance().setAcceptThirdPartyCookies(this, false) } catch (_: Throwable) {}
+                            // OAuth/单点登录经常要在第三方站点之间传递登录态；
+                            // 关闭第三方 Cookie 会让 GitHub、Google 等授权页一直回到未登录状态。
+                            try { CookieManager.getInstance().setAcceptThirdPartyCookies(this, true) } catch (_: Throwable) {}
                             webViewClient = object : WebViewClient() {
                                 // 渲染进程崩了：默认行为是连 APP 一起杀掉（用户看到的就是“直接回到桌面”）。
                                 // 这里接管，销毁这一个 WebView 再重建，APP 活着，页面自动重来。
@@ -2200,7 +2287,19 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     // 网页内部协议：http/https/about/data/javascript/blob 留在本页
                                     if (scheme == "http" || scheme == "https" || scheme == "about" ||
                                         scheme == "data" || scheme == "javascript" || scheme == "blob"
-                                    ) return false
+                                    ) {
+                                        // OAuth 的 https 通用链接回调：如果目标 App 能接这个链接，
+                                        // 立刻交回 App；普通网页仍留在本页，不改变浏览行为。
+                                        if ((scheme == "http" || scheme == "https") && mainFrame &&
+                                            isOAuthReturn(url)
+                                        ) {
+                                            if (launchOAuthReturn(ctx, view?.url ?: addr, url)) {
+                                                toast = "已交回原应用，完成授权登录"
+                                                return true
+                                            }
+                                        }
+                                        return false
+                                    }
                                     // file/content 只允许本地预览页用；远程网页想跳本地文件直接拦掉
                                     if (scheme == "file" || scheme == "content") {
                                         if (isLocalPage()) return false
@@ -2210,7 +2309,15 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                     // 子窗口/iframe 发起的应用跳转不弹，避免恶意页面在后台反复钓用户
                                     if (!mainFrame) return true
                                     // intent: / android-app: / tel: / mailto: / 淘宝等自定义协议：
-                                    // 不直接拦，先展示要唤起哪个应用，用户点“允许打开”才真的跳
+                                    // 不直接拦，先展示要唤起哪个应用，用户点“允许打开”才真的跳。
+                                    // 但 OAuth 回调（带 code/state/error）必须直接交回原 App，
+                                    // 否则授权页会停在浏览器，GitHub 等 App 永远等不到登录结果。
+                                    if (isOAuthReturn(url) &&
+                                        launchOAuthReturn(ctx, view?.url ?: addr, url)
+                                    ) {
+                                        toast = "已交回原应用，完成授权登录"
+                                        return true
+                                    }
                                     return offerExternal(url, view?.url ?: addr)
                                 }
                             }
@@ -2420,8 +2527,16 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                             val s = try { request?.url?.scheme?.lowercase() ?: "" } catch (_: Throwable) { "" }
                                             when {
                                                 s == "http" || s == "https" || s == "about" ||
-                                                    s == "data" || s == "javascript" || s == "blob" ->
-                                                    try { view?.loadUrl(u) } catch (_: Throwable) {}
+                                                    s == "data" || s == "javascript" || s == "blob" -> {
+                                                    if ((s == "http" || s == "https") &&
+                                                        isOAuthReturn(u) &&
+                                                        launchOAuthReturn(ctx, view?.url ?: addr, u)
+                                                    ) {
+                                                        toast = "已交回原应用，完成授权登录"
+                                                    } else {
+                                                        try { view?.loadUrl(u) } catch (_: Throwable) {}
+                                                    }
+                                                }
                                                 s == "file" || s == "content" -> {
                                                     if (isLocalPage()) {
                                                         try { view?.loadUrl(u) } catch (_: Throwable) {}
@@ -2429,7 +2544,15 @@ fun WebViewerScreen(nav: NavStack, path: String, startUrl: String? = null) {
                                                         noteBlocked("已拦截：网页新窗口试图打开本地文件")
                                                     }
                                                 }
-                                                else -> offerExternal(u, view?.url ?: addr)
+                                                else -> {
+                                                    if (!isOAuthReturn(u) ||
+                                                        !launchOAuthReturn(ctx, view?.url ?: addr, u)
+                                                    ) {
+                                                        offerExternal(u, view?.url ?: addr)
+                                                    } else {
+                                                        toast = "已交回原应用，完成授权登录"
+                                                    }
+                                                }
                                             }
                                             try { temp.destroy() } catch (_: Throwable) {}
                                             return true

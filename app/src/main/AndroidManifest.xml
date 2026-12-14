@@ -404,6 +404,17 @@
             android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- 默认浏览器的 Custom Tabs 服务：第三方 App 的网页登录/授权页会优先绑定这里。
+             exported 必须为 true，否则 GitHub 等 App 绑不上，只能回退 Edge/Firefox。 -->
+        <service
+            android:name=".ui.LuogenCustomTabsService"
+            android:exported="true"
+            android:permission="android.permission.BIND_CUSTOM_TABS_SERVICE">
+            <intent-filter>
+                <action android:name="android.support.customtabs.action.CustomTabsService" />
+            </intent-filter>
+        </service>
+
         <activity
             android:name=".data.FtpQuickActivity"
             android:exported="true"
