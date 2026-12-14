@@ -124,8 +124,8 @@ class MainActivity : ComponentActivity() {
             startExternalWeb(notifyWeb)
         } else if (web != null) {
             // GitHub 等 App 用 Custom Tabs 拉起我们时，必须由这个 Activity 自己承载网页。
-            // 以前把 Custom Tabs 转给 BrowserActivity 后立刻 finish()，会让发起授权的 App
-            // 误判“浏览器已关闭”，表现为点登录后直接回到账户页。这里不再转交、不再 finish。
+            // 网页统一由 MainActivity 承载，不再跳独立 Activity、也不再 finish()；
+            // 这样返回键能回到文件管家首页，GitHub 等授权 App 也不会误判“浏览器已关闭”。
             startExternalWeb(web)
         } else if (req != null) {
             try { AppState.nav.popToHome() } catch (_: Throwable) {}

@@ -113,24 +113,6 @@
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <!-- 桌面上的第二个入口：独立的「浏览器」图标。仍然由同一个 App/同一个 WebView 实现。 -->
-        <activity
-            android:name=".ui.BrowserActivity"
-            android:label="浏览器"
-            android:icon="@mipmap/ic_browser_launcher"
-            android:roundIcon="@mipmap/ic_browser_launcher"
-            android:exported="true"
-            android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|locale|layoutDirection|touchscreen|colorMode"
-            android:theme="@style/Theme.LuoGenFileManager"
-            android:windowSoftInputMode="adjustResize"
-            android:resizeableActivity="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-
         <activity
             android:name=".ui.MainActivity"
             android:launchMode="singleTop"
