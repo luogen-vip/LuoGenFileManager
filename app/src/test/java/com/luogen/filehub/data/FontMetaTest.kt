@@ -31,6 +31,9 @@ class FontMetaTest {
         assertEquals(5918, m.chars)
         assertEquals(6253, m.glyphs)
         assertEquals(2048, m.unitsPerEm)
+        // DejaVu Sans 是普通轮廓字体，不应被误标成 Android 可渲染的彩色字体
+        assertFalse(m.color)
+        assertTrue(m.colorTables.isEmpty())
     }
 
     @Test
