@@ -243,11 +243,20 @@ object FormatMore4 {
             val magic = String(b, 0, 6, Charsets.ISO_8859_1)
             if (magic != "\u0093NUMPY") return save(ctx, f, "npy", "<p>不是 NumPy 数组文件。</p>", null)
             val major = b[6].toInt() and 0xFF
-            val headerLen: Int = if (major >= 3) {
-                val bb = ByteArray(4); raf.read(bb); le32(bb, 0).toInt()
-            } else le16(b, 8)
-            val hb = ByteArray(headerLen.coerceAtMost(65536))
-            raf.read(hb)
+            // NumPy 2.0 起头部长度就是 4 字节；只有 1.x 用 2 字节
+            val headerLen: Long = if (major >= 2) {
+                val bb = ByteArray(4); raf.read(bb); le32(bb, 0)
+            } else le16(b, 8).toLong()
+            if (headerLen !in 1L..(16L * 1024 * 1024)) {
+                return save(ctx, f, "npy", "<p>头部长度异常，可能不是有效的 NPY 文件。</p>", null)
+            }
+            val hb = ByteArray(headerLen.toInt())
+            var got = 0
+            while (got < hb.size) {
+                val r = raf.read(hb, got, hb.size - got)
+                if (r <= 0) break
+                got += r
+            }
             val dict = String(hb, Charsets.ISO_8859_1)
             val descr = Regex("'descr'\\s*:\\s*'([^']+)'").find(dict)?.groupValues?.get(1)
                 ?: Regex("\"descr\"\\s*:\\s*\"([^\"]+)\"").find(dict)?.groupValues?.get(1)
@@ -329,8 +338,8 @@ object FormatMore4 {
             if (n >= 6 && le32(b, 0) == 0x9AC6CDD7L) {
                 rows.add("格式" to "WMF 图元文件（带可放置头）")
                 rows.add("单位/英寸" to le16(b, 14).toString())
-                val bottom = le16(b, 10)
-                val right = le16(b, 12)
+                val right = le16(b, 10)
+                val bottom = le16(b, 12)
                 rows.add("边界" to ("0,0 ~ " + right + "," + bottom))
                 rows.add("文件大小" to sizeText(f.length()))
                 val body = StringBuilder("<h3>").append(esc(f.name)).append("</h3>").append(kv(rows))

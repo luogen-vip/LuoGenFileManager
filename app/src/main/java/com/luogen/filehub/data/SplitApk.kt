@@ -197,9 +197,16 @@ object SplitApk {
 
     /** 同一容器短时间反复进入安装页时直接复用解析结果，避免再解包一遍又转圈 */
     private val planCache = LinkedHashMap<String, Plan>(8, 0.75f, true)
+    private val inspectLocks = HashMap<String, Any>()
+    private fun lockFor(path: String): Any = synchronized(inspectLocks) {
+        inspectLocks.getOrPut(path) { Any() }
+    }
 
     fun inspect(ctx: Context, path: String): Result<Plan> = runCatching {
         val container = File(path)
+        // 同一容器的详情页和安装页可能同时解包：workDir 重建会互相删文件；
+        // 按路径串行化，另一个入口复用 planCache。
+        synchronized(lockFor(path)) {
         val cachedKey = "$path|${container.length()}|${container.lastModified()}"
         synchronized(planCache) { planCache[cachedKey]?.let { return@runCatching it } }
         if (!container.isFile || container.length() <= 0L) throw IllegalMessage("文件不存在或大小为 0")
@@ -369,6 +376,7 @@ object SplitApk {
             if (planCache.size > 8) planCache.remove(planCache.keys.first())
         }
         built
+        }
     }
 
     private class IllegalMessage(message: String) : Exception(message)

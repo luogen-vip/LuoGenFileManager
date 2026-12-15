@@ -548,9 +548,13 @@ object FormatMore {
             val hdr = ByteArray(16); raf.readFully(hdr)
             val n = le(hdr, 8, 4)
             val store = le(hdr, 12, 4)
-            val idx = ByteArray(n * 16)
+            // 头部计数/存储区长度直接来自文件：不设上限，畸形包能让 ByteArray 申请几个 GB
+            if (n !in 1L..1_000_000L || store !in 1L..(64L * 1024 * 1024)) {
+                return save(ctx, f, "rpm", f.name, "<p>RPM 头部长度异常，可能已损坏。</p>", null)
+            }
+            val idx = ByteArray((n * 16).toInt())
             raf.readFully(idx)
-            val data = ByteArray(store)
+            val data = ByteArray(store.toInt())
             raf.readFully(data)
 
             fun tagStr(tag: Int): String? {

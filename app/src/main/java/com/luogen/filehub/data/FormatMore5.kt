@@ -82,19 +82,13 @@ object FormatMore5 {
             if (n < 16 || String(b, 0, 3, Charsets.ISO_8859_1) != "PKM") {
                 return save(ctx, f, "pkm", "<p>不是 PKM 纹理文件。</p>", null)
             }
-            val version = (b[3].toInt() and 0xFF).toString() + (b[4].toInt() and 0xFF)
+            // PKM 头：magic[4]、version[2]、format[2]、width[2]、height[2]，全部小端
+            val version = le16(b, 4).toString()
             val rows = ArrayList<Pair<String, String>>()
             rows.add("格式" to "PKM 压缩纹理（ETC1/ETC2 系列）")
             rows.add("版本" to version)
-            if (version == "10") {
-                rows.add("像素格式" to pkmFormat(le16(b, 6)))
-                rows.add("尺寸" to (le16(b, 8).toString() + " × " + le16(b, 10)))
-            } else {
-                val w = le16(b, 6)
-                val h = le16(b, 8)
-                rows.add("尺寸" to (w.toString() + " × " + h))
-                rows.add("像素格式" to pkmFormat(le16(b, 10)))
-            }
+            rows.add("尺寸" to (le16(b, 8).toString() + " × " + le16(b, 10)))
+            rows.add("像素格式" to pkmFormat(le16(b, 6)))
             rows.add("文件大小" to sizeText(f.length()))
             val body = StringBuilder("<h3>").append(esc(f.name)).append("</h3>").append(kv(rows))
             body.append("<p class=\"ph\">PKM 是给 GPU 直接吃的压缩纹理块，这里是容器头。</p>")

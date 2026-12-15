@@ -113,7 +113,7 @@ object DownloadHub {
                     err = if (fixed == DlItem.FAIL) "上次没下完（点重试接着下）" else null,
                     viaMirror = o.optString("mirror").ifBlank { null },
                     threads = o.optInt("threads", 1),
-                    cookie = o.optString("cookie").ifBlank { null },
+                    cookie = SecretBox.decrypt(o.optString("cookie")).ifBlank { null },
                     ua = o.optString("ua").ifBlank { null }
                 )
             }
@@ -140,7 +140,7 @@ object DownloadHub {
                     put("total", d.total); put("done", d.done); put("status", d.status)
                     put("path", d.path ?: ""); put("err", d.err ?: "")
                     put("mirror", d.viaMirror ?: ""); put("threads", d.threads)
-                    put("cookie", d.cookie ?: ""); put("ua", d.ua ?: "")
+                    put("cookie", SecretBox.encrypt(d.cookie ?: "")); put("ua", d.ua ?: "")
                 })
             }
                 if (!AtomicWrite.text(manifest(ctx), arr.toString())) {
@@ -278,8 +278,9 @@ object DownloadHub {
                 len > 0 -> len
                 else -> -1L
             }
-            val acceptRanges = code == 206 ||
-                conn.getHeaderField("Accept-Ranges")?.contains("bytes", true) == true
+            // 只有服务器真的对 Range 请求回了 206 才算支持分段。
+            // 有些服务器嘴上写 Accept-Ranges: bytes，实际仍回 200 全量，按分段下必然全失败。
+            val acceptRanges = code == 206
             Triple(total, acceptRanges && total > 0, base)
         } catch (_: Throwable) {
             null
@@ -347,7 +348,17 @@ object DownloadHub {
                 }
 
                 if (threads > 1) {
-                    downloadSegmented(appCtx, item, bases, total, threads, partsDir, dir, safeName, cookie, ua)
+                    try {
+                        downloadSegmented(appCtx, item, bases, total, threads, partsDir, dir, safeName, cookie, ua)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        // 分段中途被服务器掐断：清掉临时分段，退回单连接续传，不能直接判失败
+                        try { partsDir.deleteRecursively() } catch (_: Throwable) {}
+                        try { part.delete() } catch (_: Throwable) {}
+                        update(item.id) { it.copy(done = 0L, threads = 1) }
+                        downloadSingle(appCtx, item, bases, part, dir, safeName, cookie, ua)
+                    }
                 } else {
                     downloadSingle(appCtx, item, bases, part, dir, safeName, cookie, ua)
                 }

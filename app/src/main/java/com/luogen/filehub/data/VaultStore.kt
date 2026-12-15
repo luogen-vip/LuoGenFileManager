@@ -130,6 +130,8 @@ object VaultStore {
         if (!ok) return false
         val enc = File(dir(ctx), entry.id)
         if (enc.exists() && !enc.delete()) return false
+        // 直接 File.delete 不会清 MediaStore 索引，旧记录会一直挂在系统相册/下载列表
+        FileOps.purgeIndex(ctx, enc.absolutePath)
         return true
     }
 
@@ -139,7 +141,11 @@ object VaultStore {
         // 先成功写空索引，再删密文；反过来索引失败会留下指向空文件的幽灵条目
         val old = list(ctx)
         if (!save(ctx, emptyList())) return false
-        old.forEach { File(dir(ctx), it.id).delete() }
+        old.forEach {
+            val f = File(dir(ctx), it.id)
+            f.delete()
+            FileOps.purgeIndex(ctx, f.absolutePath)
+        }
         return true
     }
 

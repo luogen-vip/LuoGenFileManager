@@ -299,6 +299,8 @@ class WebNotifyBridge(
             if (!granted) return "denied"
             if (!WebNotify.systemAllowed(appCtx)) return "no-system"
             val cleanTag = WebNotify.clean(tag, 80)
+            // 标签映射不能无限增长：超量时丢掉最旧的一半，通知本身仍可关闭
+            if (ids.size > 512) ids.keys.take(ids.size - 256).forEach { ids.remove(it) }
             val key = if (cleanTag.isBlank()) "" else "$o|$cleanTag"
             val id = if (key.isBlank()) {
                 300000 + (seq.incrementAndGet() % 200000)

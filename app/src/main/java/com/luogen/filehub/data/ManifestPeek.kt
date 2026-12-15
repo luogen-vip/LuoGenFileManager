@@ -39,6 +39,8 @@ object ManifestPeek {
         val bytes = try {
             ZipFile(apk).use { z ->
                 val e = z.getEntry("AndroidManifest.xml") ?: return null
+                // 清单正常不到几 MB，超过 8MB 一定是畸形包，不能整段读进内存
+                if (e.size > 8L * 1024 * 1024) return null
                 z.getInputStream(e).use { it.readBytes() }
             }
         } catch (_: Throwable) {
@@ -140,7 +142,7 @@ object ManifestPeek {
         val count = u32(bytes, pos + 8).toInt()
         val flags = u32(bytes, pos + 16)
         val stringsStart = u32(bytes, pos + 20).toInt()
-        if (count <= 0 || count > 1_000_000 || stringsStart <= 0) return null
+        if (count <= 0 || count > 200_000 || stringsStart <= 0) return null
         val utf8 = flags and 0x100L != 0L
         val out = ArrayList<String>(count)
         for (i in 0 until count) {
@@ -184,6 +186,9 @@ object ManifestPeek {
             len = len or u16(b, p)
             p += 2
         }
+        // 长度字段不可信：最多只能占剩余字节的一半，避免一次申请 1GB
+        if (len > (b.size - p) / 2) len = (b.size - p) / 2
+        if (len <= 0) return ""
         val chars = CharArray(len)
         for (i in 0 until len) {
             if (p + 2 > b.size) return String(chars, 0, i)

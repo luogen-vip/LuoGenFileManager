@@ -67,7 +67,7 @@ object RemoteStore {
                     host = o.optString("host"),
                     port = o.optInt("port"),
                     user = o.optString("user"),
-                    pass = o.optString("pass"),
+                    pass = SecretBox.decrypt(o.optString("pass")),
                     path = o.optString("path"),
                     name = o.optString("name")
                 )
@@ -80,7 +80,7 @@ object RemoteStore {
         dedupe(list).forEach { e ->
             arr.put(JSONObject().apply {
                 put("id", e.id); put("proto", e.proto); put("host", e.host)
-                put("port", e.port); put("user", e.user); put("pass", e.pass)
+                put("port", e.port); put("user", e.user); put("pass", SecretBox.encrypt(e.pass))
                 put("path", e.path); put("name", e.name)
             })
         }
@@ -471,6 +471,7 @@ object RemoteHub {
             c.setDataTimeout(20000)
             c.setBufferSize(64 * 1024)
             try { c.setFileType(org.apache.commons.net.ftp.FTP.BINARY_FILE_TYPE) } catch (_: Throwable) {}
+            ftpReady = true
             c
         }
 
