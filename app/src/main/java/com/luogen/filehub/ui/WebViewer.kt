@@ -452,9 +452,10 @@ private fun isOAuthReturn(raw: String): Boolean {
             path.contains("authorize") || path.contains("auth")
     } catch (_: Throwable) { false }
     if (scheme == "http" || scheme == "https") {
-        // 通用链接回调：有授权结果，并且带 state 或路径明确是回调页；
-        // 避免普通 ?code= 页面被误跳，也兼容少数不带 state 的授权服务。
-        return (hasCode || hasError) && (hasState || looksLikeCallback)
+        // 通用链接回调必须带 state：只凭 ?code= / ?error= 就自动交回 App，
+        // 任何普通网页都能构造这种链接把授权结果钓走。少数不带 state 的服务
+        // 仍然可以在网页里手动点“在 App 中打开”，不会因此丢功能。
+        return (hasCode || hasError) && hasState
     }
     if (scheme.isBlank() || scheme == "about" || scheme == "data" || scheme == "javascript" || scheme == "blob") {
         return false
@@ -2945,7 +2946,7 @@ private fun SiteSecurityDialog(
                     if (localPage) "本地预览页可加载自己的资源；脚本不能用 fetch/XHR 读其他文件"
                     else "已关闭：远程网页不能读你手机里的文件"
                 )
-                SecRow("防跟踪", "第三方 Cookie 已关闭")
+                SecRow("防跟踪", "第三方 Cookie 按需开启（GitHub/Google 授权登录需要）")
                 SecRow("安全浏览", "系统支持时已开启（钓鱼/恶意软件站点拦截）")
                 if (blocked > 0) SecRow("已拦截", "$blocked 次危险请求")
                 if (!blockedNote.isNullOrBlank()) SecRow("最近拦截", blockedNote)

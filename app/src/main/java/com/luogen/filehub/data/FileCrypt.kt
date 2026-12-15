@@ -60,29 +60,43 @@ object FileCrypt {
         val version = if (algo == "PBKDF2WithHmacSHA1") VERSION_SHA1 else VERSION_SHA256
         val key = keyOf(pwd, salt, ITER, algo)
         out.parentFile?.mkdirs()
-        FileOutputStream(out).use { fos ->
-            fos.write(MAGIC.toByteArray())
-            fos.write(version)
-            fos.write(salt)
-            fos.write(iv)
-            fos.write(intBytes(ITER))
-            fos.write(checkOf(key))
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
-            CipherOutputStream(fos, cipher).use { cos ->
-                FileInputStream(src).use { ins ->
-                    val buf = ByteArray(128 * 1024)
-                    var done = 0L
-                    val total = src.length()
-                    while (true) {
-                        val r = ins.read(buf)
-                        if (r <= 0) break
-                        cos.write(buf, 0, r)
-                        done += r
-                        onProgress(done, total)
+        // 先写同目录临时文件：中途失败/空间不足时，目标位置绝不能留下一个打不开的半截 .lgc
+        val tmp = File(out.parentFile, ".${out.name}.${System.nanoTime()}.part")
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(MAGIC.toByteArray())
+                fos.write(version)
+                fos.write(salt)
+                fos.write(iv)
+                fos.write(intBytes(ITER))
+                fos.write(checkOf(key))
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(128, iv))
+                CipherOutputStream(fos, cipher).use { cos ->
+                    FileInputStream(src).use { ins ->
+                        val buf = ByteArray(128 * 1024)
+                        var done = 0L
+                        val total = src.length()
+                        while (true) {
+                            val r = ins.read(buf)
+                            if (r <= 0) break
+                            cos.write(buf, 0, r)
+                            done += r
+                            onProgress(done, total)
+                        }
                     }
                 }
             }
+            if (!tmp.renameTo(out)) {
+                // 目标已存在时 rename 可能失败：走原子覆盖，仍然保留旧文件直到新内容写完
+                val moved = AtomicWrite.write(out) { target -> tmp.inputStream().use { it.copyTo(target, 128 * 1024) } }
+                tmp.delete()
+                if (!moved) throw java.io.IOException("加密文件落盘失败")
+            }
+        } catch (t: Throwable) {
+            try { tmp.delete() } catch (_: Throwable) {}
+            throw t
+        } finally {
             key.fill(0)
         }
     }

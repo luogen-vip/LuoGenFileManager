@@ -416,7 +416,7 @@ class FtpServer(
                     "LIST", "NLST", "MLSD" -> {
                         val target = if (arg.isBlank()) cwd else resolve(cwd, arg)
                         if (target == null || !target.isDirectory) { reply("550 目录不存在"); continue }
-                        val data = openData(pasv, active, activePort)
+                        val data = openData(pasv, active, activePort, ip)
                         pasv = null
                         if (data == null) { reply("425 无法建立数据连接"); continue }
                         reply("150 正在列出目录")
@@ -471,7 +471,7 @@ class FtpServer(
                         val f = resolve(cwd, arg)
                         if (f == null || !f.isFile) { reply("550 文件不存在"); continue }
                         if (rest > f.length()) { rest = 0; reply("550 续传位置超出文件大小"); continue }
-                        val data = openData(pasv, active, activePort)
+                        val data = openData(pasv, active, activePort, ip)
                         pasv = null
                         if (data == null) { reply("425 无法建立数据连接"); continue }
                         reply("150 正在发送 ${f.name}")
@@ -501,7 +501,7 @@ class FtpServer(
                         rest = 0
                         val f = resolve(cwd, arg, allowMissing = true)
                         if (f == null) { reply("550 路径非法"); continue }
-                        val data = openData(pasv, active, activePort)
+                        val data = openData(pasv, active, activePort, ip)
                         pasv = null
                         if (data == null) { reply("425 无法建立数据连接"); continue }
                         reply("150 正在接收 ${f.name}")
@@ -564,14 +564,20 @@ class FtpServer(
         }
     }
 
-    private fun openData(pasv: ServerSocket?, active: InetAddress?, activePort: Int): Socket? {
+    private fun openData(pasv: ServerSocket?, active: InetAddress?, activePort: Int, clientIp: String): Socket? {
         return try {
             when {
                 pasv != null -> {
                     // 无论 accept 成功还是超时/被关，监听套接字都要关掉，否则每次失败漏一个端口
                     try {
                         pasv.soTimeout = 30000
-                        pasv.accept()
+                        val data = pasv.accept()
+                        // PASV 数据连接必须来自同一条控制连接的客户端，否则局域网里
+                        // 任何人都能插进来读/写这次传输的数据（FTP bounce）
+                        if (data.inetAddress?.hostAddress != clientIp) {
+                            try { data.close() } catch (_: Throwable) {}
+                            null
+                        } else data
                     } finally { closeQuietly(pasv) }
                 }
                 active != null && activePort > 0 -> Socket(active, activePort, InetAddress.getByName(localIp), 0).apply { soTimeout = 30000 }

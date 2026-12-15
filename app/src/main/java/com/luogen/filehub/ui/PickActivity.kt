@@ -451,16 +451,24 @@ private fun PickScreen(
         } catch (_: Throwable) {
         }
         var sig = ""
+        var polling = false
         val poll = object : Runnable {
             override fun run() {
-                val s = try {
-                    FileRepo(ctx).recent(15).joinToString("|") { it.path + ":" + it.size + ":" + it.modified }
-                } catch (_: Throwable) {
-                    ""
-                }
-                if (sig.isNotEmpty() && s != sig) version++
-                sig = s
-                handler.postDelayed(this, 2000L)
+                if (polling) { handler.postDelayed(this, 2000L); return }
+                polling = true
+                Thread {
+                    val s = try {
+                        FileRepo(ctx).recent(15).joinToString("|") { it.path + ":" + it.size + ":" + it.modified }
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    handler.post {
+                        polling = false
+                        if (sig.isNotEmpty() && s != sig) version++
+                        sig = s
+                        handler.postDelayed(this, 2000L)
+                    }
+                }.start()
             }
         }
         handler.postDelayed(poll, 2000L)

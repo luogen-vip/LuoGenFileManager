@@ -24,12 +24,23 @@ object Prefs {
     }
 
     // ---------- FTP ----------
+    private fun randomPassword(): String {
+        val chars = "23456789abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ"
+        val rnd = java.security.SecureRandom()
+        return buildString { repeat(12) { append(chars[rnd.nextInt(chars.length)]) } }
+    }
+
     fun ftpSettings(c: Context): FtpSettings {
         val defRoot = android.os.Environment.getExternalStorageDirectory().absolutePath
+        val savedPass = sp.getString("ftp_pass", null)
+        // 旧版的固定默认密码 123456 等同于公开可读，首次升级自动换成随机密码
+        val pass = if (!savedPass.isNullOrBlank() && savedPass != "123456") savedPass else {
+            randomPassword().also { sp.edit().putString("ftp_pass", it).apply() }
+        }
         return FtpSettings(
             port = sp.getInt("ftp_port", 2121),
             user = sp.getString("ftp_user", "luogen") ?: "luogen",
-            pass = sp.getString("ftp_pass", "123456") ?: "123456",
+            pass = pass,
             anonymous = sp.getBoolean("ftp_anon", false),
             readOnly = sp.getBoolean("ftp_ro", false),
             root = sp.getString("ftp_root", defRoot) ?: defRoot

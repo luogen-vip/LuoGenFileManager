@@ -22,6 +22,8 @@ object ApkLocale {
         val bytes = try {
             ZipFile(apk).use { z ->
                 val e = z.getEntry("resources.arsc") ?: return emptyList()
+                // 资源表正常最多几十 MB；畸形包塞几百 MB 会直接读爆内存
+                if (e.size > 128L * 1024 * 1024) return emptyList()
                 z.getInputStream(e).use { it.readBytes() }
             }
         } catch (_: Throwable) { return emptyList() }

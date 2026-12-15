@@ -33,6 +33,8 @@ object AppLocale {
         val bytes = try {
             ZipFile(apk).use { z ->
                 val e = z.getEntry("resources.arsc") ?: return emptyList()
+                // 资源表正常最多几十 MB；畸形包塞几百 MB 会直接读爆内存
+                if (e.size > 128L * 1024 * 1024) return emptyList()
                 z.getInputStream(e).use { it.readBytes() }
             }
         } catch (_: Throwable) { return emptyList() }
@@ -135,7 +137,7 @@ object AppLocale {
     private fun readPoolString(bytes: ByteArray, pool: Int, index: Int): String {
         if (pool <= 0 || pool + 28 > bytes.size || index < 0) return ""
         val count = u32(bytes, pool + 8).toInt()
-        if (index >= count || count > 1_000_000) return ""
+        if (index >= count || count > 200_000) return ""
         val stringsStart = u32(bytes, pool + 20).toInt()
         if (stringsStart <= 0) return ""
         val off = u32(bytes, pool + 28 + index * 4).toInt()
@@ -173,6 +175,8 @@ object AppLocale {
             len = len or u16(b, p)
             p += 2
         }
+        if (len > (b.size - p) / 2) len = (b.size - p) / 2
+        if (len <= 0) return ""
         val chars = CharArray(len)
         for (i in 0 until len) {
             if (p + 2 > b.size) return String(chars, 0, i)

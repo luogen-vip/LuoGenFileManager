@@ -126,9 +126,14 @@ object ComicView {
         SevenZFile.builder().setFile(f).get().use { sz ->
             var e = sz.nextEntry
             val list = ArrayList<Pair<String, ByteArray>>()
+            var total = 0L
             while (e != null) {
                 if (!e.isDirectory && nameOk(e.name)) {
-                    list.add(e.name to readAll(sz))
+                    val bytes = readAll(sz)
+                    if (bytes == null) { e = sz.nextEntry; continue }
+                    total += bytes.size
+                    if (total > 256L * 1024 * 1024) break
+                    list.add(e.name to bytes)
                 }
                 e = sz.nextEntry
             }
@@ -140,12 +145,14 @@ object ComicView {
         }
     }
 
-    private fun readAll(sz: SevenZFile): ByteArray {
+    private fun readAll(sz: SevenZFile): ByteArray? {
         val out = java.io.ByteArrayOutputStream()
         val buf = ByteArray(1 shl 16)
         while (true) {
             val r = sz.read(buf, 0, buf.size)
             if (r <= 0) break
+            // 单个条目 64MB、整本漫画 256MB：超过就不把压缩炸弹读进内存
+            if (out.size().toLong() + r > 64L * 1024 * 1024) return null
             out.write(buf, 0, r)
         }
         return out.toByteArray()

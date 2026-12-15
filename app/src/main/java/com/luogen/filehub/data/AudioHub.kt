@@ -59,6 +59,23 @@ object AudioHub {
     /** 只读内存缓存，必须在主线程/组合期间同步调用；不读磁盘、不阻塞返回。 */
     fun peekCover(path: String, max: Int = 512): Bitmap? = try { coverCache.get(coverKey(path, max)) } catch (_: Throwable) { null }
 
+    private val coverLoading = HashSet<String>()
+
+    /** 后台解码封面，成功后再回主线程刷新通知/媒体会话；解码失败就不回调，避免反复重试 */
+    fun preloadCover(path: String, max: Int = 512, onReady: () -> Unit = {}) {
+        val c = appCtx ?: return
+        val key = coverKey(path, max)
+        if (peekCover(path, max) != null) { onReady(); return }
+        synchronized(coverLoading) { if (!coverLoading.add(key)) return }
+        Thread {
+            val bmp = try { coverBitmap(c, path, max) } catch (_: Throwable) { null }
+            synchronized(coverLoading) { coverLoading.remove(key) }
+            if (bmp != null) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post { onReady() }
+            }
+        }.start()
+    }
+
     private fun cacheCover(key: String, bmp: Bitmap?) {
         if (bmp == null) return
         try { coverCache.put(key, bmp) } catch (_: Throwable) {}
@@ -258,15 +275,16 @@ object AudioHub {
             Lgx.extract(ctx, lf)?.let { real = it.absolutePath }
             readCustom(real)?.let { cacheCover(key, it); return it }
         }
+        val mmr = MediaMetadataRetriever()
         return try {
-            val mmr = MediaMetadataRetriever()
             mmr.setDataSource(real)
             val art = mmr.embeddedPicture
-            mmr.release()
             val bmp = if (art != null && art.isNotEmpty()) BitmapFactory.decodeByteArray(art, 0, art.size) else null
             cacheCover(key, bmp)
             bmp
-        } catch (_: Throwable) { null }
+        } catch (_: Throwable) { null } finally {
+            try { mmr.release() } catch (_: Throwable) {}
+        }
     }
 
     fun ensure(ctx: Context): ExoPlayer {
@@ -673,8 +691,10 @@ object AudioHub {
      */
     fun pauseForLauncherOpen() {
         val p = player ?: return
+        // 正在出声就是正在播：不能只看 playWhenReady，某些机型/音频焦点切换的瞬间
+        // playWhenReady 会短暂为 false，误判成“上次残留的假播放”就会把音乐按停。
         val active = try {
-            p.playWhenReady && p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED
+            p.isPlaying || (p.playWhenReady && p.playbackState != Player.STATE_IDLE && p.playbackState != Player.STATE_ENDED)
         } catch (_: Throwable) { false }
         if (active) return
         val cur = currentPath() ?: return
@@ -1024,7 +1044,10 @@ object AudioHub {
                 .putString(MediaMetadata.METADATA_KEY_TITLE, path?.let { File(it).name } ?: "罗根文件管家")
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, "罗根文件管家")
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, duration)
-            val art = path?.let { appCtx?.let { c -> coverBitmap(c, it) } }
+            val art = path?.let { peekCover(it) }
+            if (path != null && art == null) preloadCover(path) {
+                if (path == currentPath()) pushState()
+            }
             if (art != null) {
                 b.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, art)
                 b.putBitmap(MediaMetadata.METADATA_KEY_ART, art)
@@ -1069,8 +1092,10 @@ object AudioHub {
                 return Notification.Action.Builder(icon, title, pi).build()
             }
             val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(ctx, channel) else Notification.Builder(ctx)
-            val art = coverBitmap(ctx, path)
+            // 通知构建在主线程：只用内存缓存，首次封面在后台解好后再刷一次通知
+            val art = peekCover(path)
             if (art != null) builder.setLargeIcon(art)
+            else preloadCover(path) { refreshNotification() }
             builder
                 .setSmallIcon(android.R.drawable.ic_media_play)
                 .setContentTitle(File(path).name)

@@ -18,7 +18,7 @@ object LocLang {
         "en" to "英文", "en-us" to "英文（美国）", "en_us" to "英文（美国）", "en-gb" to "英文（英国）",
         "en_gb" to "英文（英国）", "en-au" to "英文（澳洲）", "en-in" to "英文（印度）", "en-rus" to "英文（美国）",
         "ja" to "日语", "jp" to "日语", "ko" to "韩语", "kr" to "韩语",
-        "fr" to "法语", "fr-fr" to "法语（法国）", "fr-fr" to "法语", "fr-ca" to "法语（加拿大）",
+        "fr" to "法语", "fr-fr" to "法语（法国）", "fr-ca" to "法语（加拿大）",
         "de" to "德语", "de-de" to "德语", "de-at" to "德语（奥地利）", "de-ch" to "德语（瑞士）",
         "es" to "西班牙语", "es-es" to "西班牙语", "es-mx" to "西班牙语（墨西哥）", "es-us" to "西班牙语（美国）",
         "pt" to "葡萄牙语", "pt-br" to "葡萄牙语（巴西）", "pt-pt" to "葡萄牙语（葡萄牙）",

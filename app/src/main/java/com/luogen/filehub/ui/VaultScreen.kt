@@ -195,7 +195,10 @@ private fun VaultLock(ctx: Context, onUnlock: (SecretKey) -> Unit) {
     }
 
     fun tryUnlock(payload: String) {
-        if (now < lockUntil) return
+        if (now < lockUntil) {
+            message = "已锁定，请等待 ${((lockUntil - now) / 1000 + 1)} 秒"
+            return
+        }
         val k = VaultManager.unlock(type, payload)
         if (k != null) {
             Prefs.setFailedAttempts(0)
@@ -946,10 +949,13 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
             danger = true,
             onDismiss = { showDelete = false },
             onConfirm = {
-                selEntries.forEach { VaultStore.delete(ctx, it) }
-                toast = "已删除 ${selEntries.size} 个"
-                selected = emptySet()
-                reload()
+                val victims = selEntries
+                scope.launch {
+                    withContext(Dispatchers.IO) { victims.forEach { VaultStore.delete(ctx, it) } }
+                    toast = "已删除 ${victims.size} 个"
+                    selected = emptySet()
+                    reload()
+                }
             }
         )
     }

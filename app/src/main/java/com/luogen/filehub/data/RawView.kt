@@ -40,11 +40,15 @@ object RawView {
                     }
                     j++
                 }
-                if (end > i + 4096) {
+                if (end > i) {
                     val sz = end - i
                     if (sz > 8 * 1024) found.add(Triple(i, end, sz))
+                    // 无论这张是不是有效预览，都跳过整段；否则小缩略图会
+                    // 让外层从 i+1 重新往后找 EOI，最坏退化成 O(n²)
                     i = end
                     continue
+                } else {
+                    break
                 }
             }
             i++

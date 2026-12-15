@@ -201,7 +201,6 @@ object InstallCenter {
         // 否则旧的定时器/轮询还在跑，会一直报「正在安装」，界面也停在上一个包的结果上
         if (running) {
             try { stop(null) } catch (_: Throwable) {}
-            System.gc()
         }
         appCtx = ctx.applicationContext
         queue = ArrayList(jobs)
@@ -441,26 +440,6 @@ object InstallCenter {
             return
         }
 
-        // 有 Shizuku 授权就静默装：不弹窗、不用勾选、不用点继续安装，成功率最高
-        if (ShizukuInstaller.canInstall()) {
-            stage = "用 Shizuku 静默安装…"
-            message = "正在静默安装 ${job.label}"
-            log("用 Shizuku 静默安装 ${job.label}")
-            Thread {
-                val (ok, msg) = ShizukuInstaller.install(job.path)
-                main.post {
-                    if (!running || cur !== job) return@post
-                    if (ok) {
-                        succeed(job)
-                    } else {
-                        log("Shizuku 失败：${msg.take(80)}")
-                        job.channel = 2
-                        fail("Shizuku 静默安装失败（${msg.take(60)}），已跳过；可到设置里关掉备案校验后重试", force = true)
-                    }
-                }
-            }.start()
-            return
-        }
         launchedAt = System.currentTimeMillis()
         quicklyGoneLogged = false
         lastUiAt = 0L

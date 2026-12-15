@@ -71,27 +71,31 @@ object AutoClean {
     fun run(ctx: Context): Long {
         var freed = 0L
         val roots = listOf("Download", "Downloads", "Documents", "Desktop", "Pictures", "DCIM", "Movies", "Music", "Bluetooth")
+        val mediaRoots = setOf("Pictures", "DCIM", "Movies", "Music")
         val junkExt = setOf("tmp", "temp", "log", "crash", "dmp")
         fun safeDelete(f: File) {
             val len = try { f.length() } catch (_: Throwable) { 0L }
             val ok = try { f.delete() } catch (_: Throwable) { false }
             if (ok) freed += len
         }
-        fun walk(d: File, depth: Int) {
+        fun walk(d: File, depth: Int, mediaDir: Boolean) {
             val list = try { d.listFiles() } catch (_: Throwable) { null } ?: return
             for (f in list) {
                 if (f.isDirectory) {
-                    if (depth < 3 && !f.name.startsWith(".") && !f.name.equals("Android", true)) walk(f, depth + 1)
+                    if (depth < 3 && !f.name.startsWith(".") && !f.name.equals("Android", true)) walk(f, depth + 1, mediaDir)
                 } else {
                     if (f.name.startsWith(".")) continue
                     val ext = f.name.substringAfterLast('.', "").lowercase()
                     val len = try { f.length() } catch (_: Throwable) { 0L }
-                    if (ext in junkExt || len == 0L) safeDelete(f)
+                    // 相册/视频目录里的 0 字节文件可能正在被相机/微信写入，不能当垃圾删；
+                    // 其它目录的 0 字节文件也至少放 24 小时，避免误删刚创建的文件。
+                    val oldEnough = (System.currentTimeMillis() - f.lastModified()) > 24L * 3600_000L
+                    if (ext in junkExt || (len == 0L && !mediaDir && oldEnough)) safeDelete(f)
                 }
             }
         }
         val root = android.os.Environment.getExternalStorageDirectory()
-        roots.map { File(root, it) }.filter { it.isDirectory }.forEach { walk(it, 0) }
+        roots.map { File(root, it) }.filter { it.isDirectory }.forEach { walk(it, 0, it.name in mediaRoots) }
         // 本应用缓存
         try {
             ctx.cacheDir.listFiles()?.forEach { f ->

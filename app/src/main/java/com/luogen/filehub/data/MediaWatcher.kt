@@ -21,6 +21,7 @@ object MediaWatcher {
     private val handler = Handler(Looper.getMainLooper())
     private var started = false
     private var lastSig = ""
+    private var polling = false
 
     private var onChange: (() -> Unit)? = null
 
@@ -31,21 +32,28 @@ object MediaWatcher {
     private val pollRunnable = object : Runnable {
         override fun run() {
             if (!started) return
-            val ctx = appCtx
-            if (ctx != null) {
+            if (polling) { handler.postDelayed(this, 1500L); return }
+            val ctx = appCtx ?: return
+            polling = true
+            Thread {
                 val sig = try {
                     FileRepo(ctx).recent(12).joinToString("|") {
                         it.path + ":" + it.modified + ":" + it.size
                     }
                 } catch (_: Throwable) { "" }
-                if (lastSig.isNotEmpty() && sig != lastSig) {
-                    lastSig = sig
-                    scheduleNotify()
-                } else if (lastSig.isEmpty()) {
-                    lastSig = sig
+                handler.post {
+                    polling = false
+                    if (started) {
+                        if (lastSig.isNotEmpty() && sig != lastSig) {
+                            lastSig = sig
+                            scheduleNotify()
+                        } else if (lastSig.isEmpty()) {
+                            lastSig = sig
+                        }
+                    }
+                    if (started) handler.postDelayed(this, 1500L)
                 }
-            }
-            handler.postDelayed(this, 1500L)
+            }.start()
         }
     }
 
