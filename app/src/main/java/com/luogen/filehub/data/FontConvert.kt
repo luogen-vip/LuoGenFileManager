@@ -17,6 +17,9 @@ object FontConvert {
     fun supports(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in EXT
 
     fun prepare(ctx: android.content.Context, f: File): Prep {
+        // 后缀不可信：.woff/.eot 可能只是把 TTF 改了名；文件头已经是标准 sfnt 就直接预览，
+        // 不要再按网页字体去解，否则会把好字体当成“转换失败”。
+        if (FontMeta.isSfnt(f)) return Prep(f.absolutePath, "文件头是标准字体，直接预览（原后缀 .${f.name.substringAfterLast('.', "").lowercase()}）")
         val ext = f.name.substringAfterLast('.', "").lowercase()
         return try {
             when (ext) {
