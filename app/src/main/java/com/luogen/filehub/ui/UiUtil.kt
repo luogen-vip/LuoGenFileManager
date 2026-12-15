@@ -131,7 +131,13 @@ fun itemIcon(item: FileItem): ImageVector {
         Cat.IMAGE -> Icons.Filled.Photo
         Cat.VIDEO -> Icons.Filled.Videocam
         Cat.AUDIO -> Icons.Filled.Audiotrack
-        Cat.DOC -> docIcon(item.ext)
+        Cat.DOC -> {
+            // 字体文件以前只在 fileIcon 里有 T 图标，docIcon 里漏了，所以 .ttf 全被画成绿色文章图标；
+            // 这里同时补字体分支，并用 fileIcon 兜底，避免“同一格式在不同分类里图标不一样”。
+            val doc = docIcon(item.ext)
+            if (doc != Icons.Filled.Article) doc
+            else fileIcon(item.ext).takeIf { it != Icons.Filled.InsertDriveFile } ?: doc
+        }
         Cat.ARCHIVE -> {
             val inner = item.ext.substringBeforeLast('.')
             if (item.ext in setOf("iso", "esd", "wim", "img", "dmg", "vhd", "vhdx", "vmdk", "qcow2") ||
@@ -257,6 +263,8 @@ fun docIcon(ext: String): ImageVector = when (ext.lowercase()) {
     "epub", "mobi", "azw", "azw3", "fb2", "cbz", "cbr", "cb7", "djvu", "lit" -> Icons.Filled.MenuBook
     "hwp", "hwpx", "wps", "ofd", "xps", "oxps", "one", "onetoc2", "docxf" -> Icons.Filled.Description
     "hwt", "mtz", "itz", "theme", "hwt2", "ztheme" -> Icons.Filled.TextFields
+    "ttf", "otf", "ttc", "otc", "woff", "woff2", "eot", "fon", "fnt", "dfont",
+    "pfb", "pfm", "pfa", "bdf", "pcf" -> Icons.Filled.TextFields
     "tex", "ltx", "bib", "typ", "cls", "sty", "d.ts", "min.js", "min.css", "user.js", "user.css", "schema.json" -> Icons.Filled.Code
     "java", "kt", "kts", "py", "js", "ts", "css", "sh", "bat", "c", "cpp", "h", "go", "rs", "php", "sql" -> Icons.Filled.Terminal
     else -> Icons.Filled.Article

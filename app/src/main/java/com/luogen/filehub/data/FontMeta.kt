@@ -47,7 +47,10 @@ object FontMeta {
         val glyphs: Int,
         val chars: Int,
         val unitsPerEm: Int,
+        /** Android 内置字体引擎真正能渲染的彩色字体；SVG 彩表不算，避免把 SVG 字体误报成“彩色可显示”。 */
         val color: Boolean,
+        /** 实际检测到的彩色相关表：COLR/CPAL/CBDT/CBLC/sbix/SVG。 */
+        val colorTables: List<String>,
         val variable: Boolean,
         val axes: List<Axis>,
         val hasCff: Boolean,
@@ -151,7 +154,11 @@ object FontMeta {
         val glyphs = if (maxp.size >= 6) u16(maxp, 4) else 0
         val weight = if (os2.size >= 6) u16(os2, 4) else 400
         val width = if (os2.size >= 8) u16(os2, 6) else 5
-        val color = listOf("COLR", "CPAL", "CBDT", "CBLC", "sbix", "SVG ").any { it in tables }
+        val colorTables = listOf("COLR", "CPAL", "CBDT", "CBLC", "sbix", "SVG ")
+            .filter { it in tables }
+        // COLR 必须有 CPAL 调色板；CBDT 必须有 CBLC 索引；sbix 自带位图。SVG 彩表 Android 不认。
+        val color = ("COLR" in colorTables && "CPAL" in colorTables) ||
+            ("CBDT" in colorTables && "CBLC" in colorTables) || "sbix" in colorTables
         val axes = parseFvar(fvar, nameRecs)
         val charCount = parseCmapCount(cmap)
 
@@ -192,6 +199,7 @@ object FontMeta {
             chars = charCount,
             unitsPerEm = units,
             color = color,
+            colorTables = colorTables,
             variable = axes.isNotEmpty(),
             axes = axes,
             hasCff = "CFF " in tables,

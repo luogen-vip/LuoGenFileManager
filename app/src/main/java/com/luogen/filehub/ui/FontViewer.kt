@@ -230,13 +230,7 @@ fun FontViewerScreen(nav: NavStack, path: String) {
                             Spacer(Modifier.height(8.dp))
                             PreviewBox(tf, testText.ifBlank { "输入的文字会显示在这里" }, 30f)
                             PreviewBox(tf, testText.ifBlank { "小字号" }, 15f)
-                            if (m?.color == true) {
-                                Spacer(Modifier.height(4.dp))
-                                Text("彩色字形测试：🌈 😀 👍 ★", color = Color(0xFFE9ECF3),
-                                    fontSize = 24.sp, fontFamily = FontFamily(tf), lineHeight = 34.sp,
-                                    modifier = Modifier.fillMaxWidth().background(Color(0xFF191D26), RoundedCornerShape(12.dp))
-                                        .padding(12.dp))
-                            }
+                            ColorGlyphCard(m)
                         } else {
                             Spacer(Modifier.height(8.dp))
                             Text("系统字体引擎没有渲染出这张字体。", color = Color(0xFFFFB74D), fontSize = 12.sp)
@@ -297,6 +291,35 @@ fun FontViewerScreen(nav: NavStack, path: String) {
     }
 }
 
+@Composable
+private fun ColorGlyphCard(m: FontMeta.Data?) {
+    if (m == null || m.colorTables.isEmpty()) return
+    val tables = m.colorTables.joinToString("、")
+    val supported = when {
+        m.color -> "是"
+        "SVG " in m.colorTables -> "否（Android 内置字体引擎不读取 SVG 彩色字形）"
+        "CPAL" in m.colorTables && "COLR" !in m.colorTables -> "否（只有 CPAL 调色板，没有 COLR 彩色字形层）"
+        else -> "否（彩色表不完整）"
+    }
+    Spacer(Modifier.height(6.dp))
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .background(Color(0xFF191D26)).padding(12.dp)
+    ) {
+        Text("彩色字形检测", color = Color(0xFFE9ECF3), fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(4.dp))
+        Text("检测到的表：$tables", color = Color(0xFFB8BECC), fontSize = 11.sp)
+        Text("Android 可渲染：$supported", color = Color(0xFF7FB2FF), fontSize = 11.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "彩色层只作用于字体自己的字形。系统表情（如 🌈 😀 👍）会由系统 Emoji 字体接管，" +
+                "不是这张字体的彩色效果；这里不再拿表情符号冒充彩色测试。",
+            color = Color(0xFF8C93A8), fontSize = 11.sp, lineHeight = 17.sp
+        )
+    }
+}
+
 private fun sampleTextFor(m: FontMeta.Data?): String {
     val own = m?.sampleText?.trim().orEmpty()
     if (own.isNotBlank()) return own.take(512)
@@ -351,7 +374,11 @@ private fun MetaCard(m: FontMeta.Data, pack: FontPack.Pack, face: FontPack.Face)
         InfoRow("字符覆盖", if (m.chars > 0) "${m.chars} 个 Unicode 码位" else "未读到 cmap")
         InfoRow("字形数", if (m.glyphs > 0) "${m.glyphs} 个" else "未读到 maxp")
         InfoRow("每 em 单位", if (m.unitsPerEm > 0) m.unitsPerEm.toString() else "")
-        InfoRow("颜色字体", if (m.color) "是（COLR/CPAL、CBDT、sbix 或 SVG）" else "否")
+        InfoRow("颜色字体", when {
+            m.color -> "是（Android 可渲染：${m.colorTables.joinToString(" + ")}）"
+            m.colorTables.isNotEmpty() -> "检测到 ${m.colorTables.joinToString("、")}，但 Android 内置引擎不能直接渲染"
+            else -> "否"
+        })
         InfoRow("可变字体", if (m.variable) "是" else "否")
         if (m.variable) InfoRow("可变轴", m.axesText)
         InfoRow("字表", m.tables.joinToString("、"))
