@@ -854,8 +854,8 @@ private fun itemIconFor(name: String) = when (extOf(name)) {
     in TypeDetect.IMAGE_EXT -> Icons.Filled.Photo
     in TypeDetect.VIDEO_EXT -> Icons.Filled.Videocam
     in TypeDetect.AUDIO_EXT -> Icons.Filled.Audiotrack
-    in TypeDetect.DOC_EXT -> Icons.Filled.Article
+    in TypeDetect.DOC_EXT -> docIcon(extOf(name))
     in TypeDetect.ARCHIVE_EXT -> Icons.Filled.FolderZip
     "apk" -> Icons.Filled.Apps
-    else -> Icons.Filled.Description
+    else -> certKeyIconFor(name) ?: Icons.Filled.Description
 }

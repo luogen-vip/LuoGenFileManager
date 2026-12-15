@@ -92,6 +92,14 @@ fun catColor(cat: Cat): Color = when (cat) {
 
 fun itemCat(item: FileItem): Cat {
     if (item.isDir) return Cat.FILE
+    // .cache/.dat/.bin/.tmp 这类后缀本身没有稳定类型；先看文件头再按名称，
+    // 否则 .thumbnails 里的 PNG 缩略图会被 MIME 表误判成“分子结构/普通文件”。
+    if (item.ext in com.luogen.filehub.data.TypeDetect.CONTENT_PROBE_EXT && item.path.isNotEmpty()) {
+        try {
+            val f = java.io.File(item.path)
+            if (f.isFile) return com.luogen.filehub.data.TypeDetect.catOfFile(f, item.mime)
+        } catch (_: Throwable) {}
+    }
     // 已安装应用（有包名）或 apk 文件都算“应用”
     if (item.packageName.isNotEmpty() || item.ext == "apk") return Cat.APP
     if (item.ext.isEmpty() && item.path.isNotEmpty()) {
@@ -135,6 +143,28 @@ fun itemIcon(item: FileItem): ImageVector {
     }
 }
 
+/**
+ * 证书/密钥库专属图标，列表、下载、搜索、压缩包、保险箱和选择器都共用这一处。
+ * 形状比默认绿色文档图标更直观：密钥库用钥匙，证书用带对勾的盾牌。
+ */
+private val KEYSTORE_ICON_EXT = setOf(
+    "p12", "pfx", "jks", "jceks", "keystore", "truststore", "bks", "ubr", "bcfks",
+    "p8", "pvk", "snk", "keychain", "kdb", "opvault", "psafe3"
+)
+
+private val CERT_ICON_EXT = setOf(
+    "cer", "crt", "pem", "der", "p7b", "p7c", "csr", "crl", "spc", "asc", "sig"
+)
+
+fun certKeyIconFor(name: String): ImageVector? {
+    val ext = name.substringAfterLast('.', "").lowercase()
+    return when (ext) {
+        in KEYSTORE_ICON_EXT -> Icons.Filled.VpnKey
+        in CERT_ICON_EXT -> Icons.Filled.VerifiedUser
+        else -> null
+    }
+}
+
 /** “我的文件”里各种叫得上名的格式也给个直观图标，不再一律灰色方块 */
 private fun fileIcon(ext: String): ImageVector = when (ext.lowercase()) {
     "exe", "com", "scr", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "wsf", "msi", "msix", "msixbundle",
@@ -150,7 +180,7 @@ private fun fileIcon(ext: String): ImageVector = when (ext.lowercase()) {
     "afdesign", "afphoto", "afpub", "blend", "stl", "obj", "fbx", "3ds", "dae", "glb", "gltf",
     "dwg", "dxf", "step", "stp", "iges", "igs", "skp", "max", "c4d", "ma", "mb" -> Icons.Filled.Brush
     "cer", "crt", "pem", "der", "csr", "asc", "sig" -> Icons.Filled.VerifiedUser
-    "p12", "pfx", "jks", "jceks", "bks", "ubr", "bcfks", "keystore", "truststore", "pvk", "snk", "spc" -> Icons.Filled.VpnKey
+    "p12", "pfx", "jks", "jceks", "bks", "ubr", "bcfks", "keystore", "truststore", "pvk", "snk", "spc", "p8" -> Icons.Filled.VpnKey
     "gba", "gbc", "gb", "nds", "3ds", "cia", "nsp", "xci", "wad", "wbfs", "cso", "pbp",
     "vpk", "xex", "god", "rpx", "wud", "wux", "rvz", "gcm", "nes", "snes", "smc", "sfc",
     "n64", "z64", "v64", "md", "gen", "sms", "gg", "pce", "sgx", "32x", "a26", "a52", "a78",
@@ -182,7 +212,7 @@ private fun fileIcon(ext: String): ImageVector = when (ext.lowercase()) {
     "psd", "psb", "ai", "indd", "sketch", "fig", "xd", "cdr", "eps", "kra", "clip", "sai", "afdesign", "afphoto", "afpub" -> Icons.Filled.Brush
     "stl", "obj", "fbx", "3ds", "dae", "glb", "gltf", "dwg", "dxf", "step", "stp", "iges", "igs", "skp", "max", "c4d", "ma", "mb", "blend" -> Icons.Filled.Brush
     "cer", "crt", "pem", "der", "csr", "asc", "sig" -> Icons.Filled.VerifiedUser
-    "p12", "pfx", "jks", "jceks", "bks", "ubr", "bcfks", "keystore", "truststore", "pvk", "snk", "spc" -> Icons.Filled.VpnKey
+    "p12", "pfx", "jks", "jceks", "bks", "ubr", "bcfks", "keystore", "truststore", "pvk", "snk", "spc", "p8" -> Icons.Filled.VpnKey
     "gba", "gbc", "gb", "nds", "3ds", "cia", "nsp", "xci", "wad", "wbfs", "cso", "pbp",
     "vpk", "xex", "god", "rpx", "wud", "wux", "rvz", "gcm", "nes", "snes", "smc", "sfc",
     "n64", "z64", "v64", "md", "gen", "sms", "gg", "pce", "sgx", "32x", "a26", "a52", "a78",
@@ -213,6 +243,10 @@ private fun fileIcon(ext: String): ImageVector = when (ext.lowercase()) {
 
 /** 文档按具体格式给小图标，一眼能看出 PDF / 表格 / 幻灯片 / 代码 / 文本 */
 fun docIcon(ext: String): ImageVector = when (ext.lowercase()) {
+    // 证书/密钥库在“文档”分类里也要一眼看出，不能被统一的文章图标盖掉
+    "p12", "pfx", "jks", "jceks", "keystore", "truststore", "bks", "ubr", "bcfks",
+    "p8", "pvk", "snk", "keychain", "kdb", "opvault", "psafe3" -> Icons.Filled.VpnKey
+    "cer", "crt", "pem", "der", "p7b", "p7c", "csr", "crl", "spc", "asc", "sig" -> Icons.Filled.VerifiedUser
     "pdf" -> Icons.Filled.PictureAsPdf
     "doc", "docx", "odt", "rtf", "pages", "dot", "dotx", "dotm", "docm", "wpd", "sxw" -> Icons.Filled.Description
     "xls", "xlsx", "xlsm", "xlsb", "csv", "tsv", "ods", "numbers", "xlt", "xltx", "xltm", "sxc", "odc" -> Icons.Filled.TableChart
