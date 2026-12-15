@@ -460,7 +460,7 @@ fun BrowseScreen(
                             selected = emptySet()
                         },
                         ActionSpec(
-                            if (selItems.size == 1 && isArchiveFile(selItems[0])) "解压 / 压缩" else "压缩",
+                            if (selItems.size == 1 && isArchiveFile(selItems[0])) "查看 / 解压 / 压缩" else "压缩",
                             Icons.Filled.FolderZip
                         ) {
                             if (selItems.size == 1 && isArchiveFile(selItems[0])) archiveChoice = selItems[0]
