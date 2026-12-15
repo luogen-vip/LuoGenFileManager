@@ -292,12 +292,13 @@ object FormatMore6 {
                         val flagsType = peekLe32(raf, inner)
                         if (flagsType == 6L) {
                             inner += 8 + 8
-                            // 维度（类型 5）
+                            // 维度（类型 5）：tag 头 8 字节，长度在 tag+4，数据在 tag+8；
+                            // 以前把长度当成数据首 4 字节，变量名整体错位 4 字节
                             val dimType = peekLe32(raf, inner)
                             if (dimType == 5L) {
-                                inner += 8
-                                val dimBytes = peekLe32(raf, inner)
-                                inner += 4 + dimBytes
+                                val dimBytes = peekLe32(raf, inner + 4)
+                                inner += 8 + dimBytes
+                                inner = (inner + 7L) and -8L
                                 // 名字（类型 1，小数据元素）
                                 val nameType = peekLe32(raf, inner)
                                 if (nameType == 1L) {
