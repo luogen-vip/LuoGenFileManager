@@ -849,7 +849,7 @@ private fun VaultContent(ctx: Context, nav: NavStack, repo: FileRepo, key: Secre
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    when (com.luogen.filehub.data.TypeDetect.catOf(e.name, e.mime)) {
+                                    certKeyIconFor(e.name) ?: when (com.luogen.filehub.data.TypeDetect.catOf(e.name, e.mime)) {
                                         Cat.IMAGE -> Icons.Filled.Image
                                         Cat.VIDEO -> Icons.Filled.Movie
                                         Cat.AUDIO -> Icons.Filled.MusicNote

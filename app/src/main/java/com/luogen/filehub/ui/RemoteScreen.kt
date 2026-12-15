@@ -673,7 +673,7 @@ fun RemoteScreen(ctx: Context, nav: NavStack, prefill: String? = null) {
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                if (n.dir) Icons.Filled.Folder else Icons.Filled.InsertDriveFile, null,
+                                if (n.dir) Icons.Filled.Folder else (certKeyIconFor(n.name) ?: Icons.Filled.InsertDriveFile), null,
                                 tint = if (n.dir) BrandBlue else TextDim, modifier = Modifier.size(26.dp)
                             )
                             Spacer(Modifier.width(12.dp))

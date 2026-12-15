@@ -184,9 +184,21 @@ object TypeDetect {
         "dat" to "数据文件 · DAT", "db" to "数据库文件", "sqlite" to "SQLite 数据库"
     )
 
+    /**
+     * 这些后缀没有稳定、唯一的“格式”含义，必须看文件头/目录上下文，不能只信 MIME 表。
+     * .cache 最典型：Apache 的旧 MIME 表把它当成 chemical/x-cache，于是详情会误写成
+     * “分子结构”，但安卓 .thumbnails 下它通常就是 PNG/JPEG 缩略图缓存。
+     */
+    val CONTENT_PROBE_EXT = setOf(
+        "cache", "cac", "dat", "bin", "tmp", "temp", "part", "crdownload", "download",
+        "bak", "old", "orig", "thumb", "thumbnail", "thumbnails"
+    )
+
     fun catOf(fileName: String, mime: String = "", isDir: Boolean = false): Cat {
         if (isDir) return Cat.FILE
         val e = extOf(fileName)
+        // .cache 不是化学格式；没有文件可探时只当普通缓存文件，绝不显示“分子结构”。
+        if (e == "cache" || e == "cac") return Cat.FILE
         // 精准文件名：go.mod 的扩展名是 mod、Cargo.lock 是 lock，只按后缀会误进音频/未知
         if (fileName.trim().lowercase() in CODE_FILE_NAMES) return Cat.DOC
         // 没有后缀但一看名字就知道：Makefile / CMakeLists.txt / Dockerfile / debian/control …
@@ -1472,6 +1484,11 @@ object TypeDetect {
         if (file != null && e !in FontPack.SINGLE_EXT && FontMeta.isSfnt(file)) {
             return "字体文件（按内容识别 · 原后缀 .${e.ifBlank { "无" }}）"
         }
+        // .cache/.cac 的 MIME 表条目是 chemical/x-cache，不能拿它当“分子结构”；
+        // 先看目录和文件头：.thumbnails 下通常是 PNG/JPEG 缩略图，其它位置是通用缓存。
+        if (e == "cache" || e == "cac") {
+            return cacheLabel(e, file)
+        }
         // 主题/字体包优先给出真实叫法；.itz 还要看包内是不是真有字体，别把音轨误标成字体包
         if (e == "hwt") return "华为主题/字体包 · HWT"
         if (e == "mtz") return "小米主题/字体包 · MTZ"
@@ -1603,6 +1620,28 @@ object TypeDetect {
         return if (e.isEmpty()) "无后缀 · 未知类型" else "文件 · ${e.uppercase()}"
     }
 
+    /**
+     * .cache/.cac 不是化学格式。优先看文件头与所在目录：
+     * - .thumbnails / thumb / cache 目录里的 PNG/JPEG，是缩略图缓存；
+     * - 其它位置的 PNG/JPEG 是图片缓存；
+     * - 认不出内容就老老实实叫“缓存文件”，绝不叫“分子结构”。
+     */
+    private fun cacheLabel(ext: String, file: File?): String {
+        val magic = if (file != null) {
+            try { detectByMagic(file) } catch (_: Throwable) { null }
+        } else null
+        val path = file?.absolutePath?.lowercase().orEmpty()
+        val thumbDir = path.contains("/.thumbnails/") || path.contains("/thumbnails/") ||
+            path.contains("/thumb/") || path.contains("/.thumb/")
+        val image = magic != null && magic in IMAGE_EXT
+        return when {
+            image && thumbDir -> "缩略图缓存 · ${ext.uppercase()}（内容为 ${magic!!.uppercase()} 图片）"
+            image -> "图片缓存 · ${ext.uppercase()}（内容为 ${magic!!.uppercase()} 图片）"
+            magic != null -> "缓存文件 · ${ext.uppercase()}（内容为 ${magic.uppercase()}）"
+            else -> "缓存文件 · ${ext.uppercase()}（未识别出内容类型，不是分子结构）"
+        }
+    }
+
     private val CODE_FILE_NAMES = setOf(
         "go.mod", "go.sum", "go.work", "package.json", "package-lock.json", "cargo.toml", "cargo.lock",
         "androidmanifest.xml", "pubspec.yaml", "pubspec.lock", "build.gradle", "build.gradle.kts",
@@ -1630,6 +1669,8 @@ object TypeDetect {
         val m = magic.lowercase()
         val e = ext.lowercase()
         if (m == e) return true
+        // .cache/.cac 是缓存容器，内容本来就可能是 PNG/JPEG/ZIP/文本，不算“改过后缀”。
+        if (e == "cache" || e == "cac") return true
         return when (m) {
             "zip" -> e in ZIP_FAMILY
             // ESD/SWM 就是 WIM 容器，不能提示“扩展名与实际内容不符”
@@ -1682,6 +1723,14 @@ object TypeDetect {
             sig(0xFD, 0x37, 0x7A, 0x58, 0x5A) -> "xz"
             else -> null
         } ?: return null
+        // .cache/.cac 的定位就是缓存容器：内容为 PNG/JPEG 是缩略图缓存，与扩展名并不冲突。
+        if (e == "cache" || e == "cac") {
+            val p = f.absolutePath.lowercase()
+            val thumb = p.contains("/.thumbnails/") || p.contains("/thumbnails/") ||
+                p.contains("/thumb/") || p.contains("/.thumb/")
+            val kind = if (thumb) "缩略图缓存" else "缓存文件"
+            return "说明：这是 $kind，内部内容是 ${real.uppercase()}，属于正常缓存，不是把后缀改坏了。"
+        }
         val same = when (real) {
             "zip" -> e in ZIP_FAMILY
             "7z" -> e == "7z" || e == "cb7"

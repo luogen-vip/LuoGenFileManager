@@ -278,7 +278,7 @@ fun PathJumpBar(nav: NavStack, query: String, cat: Cat, modifier: Modifier = Mod
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
-                if (target.isDirectory) Icons.Filled.FolderOpen else Icons.Filled.InsertDriveFile,
+                if (target.isDirectory) Icons.Filled.FolderOpen else (certKeyIconFor(target.name) ?: Icons.Filled.InsertDriveFile),
                 null, tint = BrandBlue, modifier = Modifier.size(22.dp)
             )
             Spacer(Modifier.width(10.dp))
