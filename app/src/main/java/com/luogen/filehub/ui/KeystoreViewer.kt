@@ -72,13 +72,21 @@ fun KeystoreViewerScreen(nav: NavStack, path: String) {
     }
 
     LaunchedEffect(path) {
-        if (isDebugKeystore) {
-            // 标准 debug.keystore 的默认口令就是 android；先自动试一次，
-            // 自定义密码的 debug 库仍会落到下面的密码面板。
-            storePass = "android"
-            load("android", "")
-        } else {
-            load("", "")
+        // 还没输入密码时只静默试一次：标准 debug.keystore 试默认口令 android，
+        // 其它密钥库试空密码。空密码/默认口令能打开就直接显示；打不开也只显示密码面板，
+        // 不能在用户还没输入前就红字报“密码不正确”，那会让人以为自己刚输错了。
+        val auto = if (isDebugKeystore) "android" else ""
+        if (isDebugKeystore) storePass = auto
+        loading = true
+        error = null
+        scope.launch {
+            val r = withContext(Dispatchers.IO) {
+                try { KeystoreView.parse(f, auto, "") }
+                catch (_: Throwable) { null }
+            }
+            if (r is KeystoreView.ParseResult.Ok) result = r.data
+            else { result = null; error = null }
+            loading = false
         }
     }
     BackHandler { nav.pop() }

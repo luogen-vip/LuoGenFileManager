@@ -100,7 +100,21 @@ fun itemCat(item: FileItem): Cat {
             if (f.isFile) return com.luogen.filehub.data.TypeDetect.catOfFile(f, item.mime)
         } catch (_: Throwable) {}
     }
-    return TypeDetect.catOf(item.name, item.mime)
+    // vivo .itz：zip 外壳才是主题/字体包（没字体也是主题包），IMPM 音轨不是 zip，仍按音频
+    if (item.ext == "itz" && item.path.isNotEmpty()) {
+        try {
+            val f = java.io.File(item.path)
+            if (f.isFile) return if (com.luogen.filehub.data.FontPack.looksLikeZip(f)) Cat.DOC else Cat.AUDIO
+        } catch (_: Throwable) {}
+    }
+    val byName = TypeDetect.catOf(item.name, item.mime)
+    // 后缀被改掉、但文件头是 sfnt：列表也直接显示字体，而不是“文件”
+    if (byName == Cat.FILE && item.path.isNotEmpty() && item.ext !in com.luogen.filehub.data.FontPack.PACK_EXT) {
+        try {
+            if (com.luogen.filehub.data.FontMeta.isSfnt(java.io.File(item.path))) return Cat.DOC
+        } catch (_: Throwable) {}
+    }
+    return byName
 }
 
 fun itemIcon(item: FileItem): ImageVector {
@@ -130,11 +144,13 @@ private fun fileIcon(ext: String): ImageVector = when (ext.lowercase()) {
     "iso", "esd", "wim", "img", "dmg", "toast", "vhd", "vhdx", "vmdk", "qcow2", "ova", "ovf",
     "nrg", "mdf", "mds", "cue", "vcd", "bwi", "ccd" -> Icons.Filled.Album
     "deb", "rpm", "appimage", "flatpak", "snap", "ipa", "apkg" -> Icons.Filled.Apps
-    "ttf", "otf", "woff", "woff2", "ttc", "fon", "pfb" -> Icons.Filled.TextFields
+    "ttf", "otf", "woff", "woff2", "ttc", "otc", "fon", "pfb", "pfm", "bdf", "pcf",
+    "hwt", "mtz", "itz", "theme", "hwt2", "ztheme" -> Icons.Filled.TextFields
     "psd", "psb", "ai", "indd", "sketch", "fig", "xd", "cdr", "eps", "kra", "clip", "sai",
     "afdesign", "afphoto", "afpub", "blend", "stl", "obj", "fbx", "3ds", "dae", "glb", "gltf",
     "dwg", "dxf", "step", "stp", "iges", "igs", "skp", "max", "c4d", "ma", "mb" -> Icons.Filled.Brush
-    "cer", "crt", "pem", "p12", "pfx", "der", "csr", "asc", "sig" -> Icons.Filled.Security
+    "cer", "crt", "pem", "der", "csr", "asc", "sig" -> Icons.Filled.VerifiedUser
+    "p12", "pfx", "jks", "jceks", "bks", "ubr", "bcfks", "keystore", "truststore", "pvk", "snk", "spc" -> Icons.Filled.VpnKey
     "gba", "gbc", "gb", "nds", "3ds", "cia", "nsp", "xci", "wad", "wbfs", "cso", "pbp",
     "vpk", "xex", "god", "rpx", "wud", "wux", "rvz", "gcm", "nes", "snes", "smc", "sfc",
     "n64", "z64", "v64", "md", "gen", "sms", "gg", "pce", "sgx", "32x", "a26", "a52", "a78",
@@ -161,10 +177,12 @@ private fun fileIcon(ext: String): ImageVector = when (ext.lowercase()) {
     "aep", "prproj", "drp", "veg", "fcpxml", "aup", "flp", "als", "cpr", "logicx", "band" -> Icons.Filled.Movie
     "mobileprovision", "provisioningprofile", "mobileconfig", "ipsw", "car" -> Icons.Filled.Security
     "azw", "azw3", "azw4", "prc", "tcr", "fb2", "lit", "epub", "mobi", "cbz", "cbr", "cb7", "kepub" -> Icons.Filled.MenuBook
-    "ttf", "otf", "woff", "woff2", "ttc", "fon", "pfb" -> Icons.Filled.TextFields
+    "ttf", "otf", "woff", "woff2", "ttc", "otc", "fon", "pfb", "pfm", "bdf", "pcf",
+    "hwt", "mtz", "itz", "theme", "hwt2", "ztheme" -> Icons.Filled.TextFields
     "psd", "psb", "ai", "indd", "sketch", "fig", "xd", "cdr", "eps", "kra", "clip", "sai", "afdesign", "afphoto", "afpub" -> Icons.Filled.Brush
     "stl", "obj", "fbx", "3ds", "dae", "glb", "gltf", "dwg", "dxf", "step", "stp", "iges", "igs", "skp", "max", "c4d", "ma", "mb", "blend" -> Icons.Filled.Brush
-    "cer", "crt", "pem", "p12", "pfx", "der", "csr", "asc", "sig" -> Icons.Filled.Security
+    "cer", "crt", "pem", "der", "csr", "asc", "sig" -> Icons.Filled.VerifiedUser
+    "p12", "pfx", "jks", "jceks", "bks", "ubr", "bcfks", "keystore", "truststore", "pvk", "snk", "spc" -> Icons.Filled.VpnKey
     "gba", "gbc", "gb", "nds", "3ds", "cia", "nsp", "xci", "wad", "wbfs", "cso", "pbp",
     "vpk", "xex", "god", "rpx", "wud", "wux", "rvz", "gcm", "nes", "snes", "smc", "sfc",
     "n64", "z64", "v64", "md", "gen", "sms", "gg", "pce", "sgx", "32x", "a26", "a52", "a78",
@@ -204,6 +222,7 @@ fun docIcon(ext: String): ImageVector = when (ext.lowercase()) {
     "html", "htm", "xml", "json", "yaml", "yml", "toml", "ini", "conf", "cfg" -> Icons.Filled.Code
     "epub", "mobi", "azw", "azw3", "fb2", "cbz", "cbr", "cb7", "djvu", "lit" -> Icons.Filled.MenuBook
     "hwp", "hwpx", "wps", "ofd", "xps", "oxps", "one", "onetoc2", "docxf" -> Icons.Filled.Description
+    "hwt", "mtz", "itz", "theme", "hwt2", "ztheme" -> Icons.Filled.TextFields
     "tex", "ltx", "bib", "typ", "cls", "sty", "d.ts", "min.js", "min.css", "user.js", "user.css", "schema.json" -> Icons.Filled.Code
     "java", "kt", "kts", "py", "js", "ts", "css", "sh", "bat", "c", "cpp", "h", "go", "rs", "php", "sql" -> Icons.Filled.Terminal
     else -> Icons.Filled.Article

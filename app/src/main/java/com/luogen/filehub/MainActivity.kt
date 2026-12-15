@@ -709,7 +709,7 @@ sealed class Screen {
     data class SplitInstall(val path: String) : Screen()
 }
 
-private val FONT_EXT = setOf("ttf", "otf", "ttc", "otc", "dfont", "pfb", "pfm")
+private val FONT_EXT = setOf("ttf", "otf", "ttc", "otc", "dfont", "pfb", "pfm", "woff", "woff2", "eot", "hwt", "mtz", "theme", "hwt2", "ztheme")
 
 /** 直接进 ROM 页的主机格式（zip/7z 这类仍走压缩包浏览） */
 private val ROM_DIRECT_EXT = setOf(
@@ -1338,8 +1338,10 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 nav.push(Screen.CodeView(item.path))
                 return
             }
-            // 字体文件：直接渲染样张（TTF / OTF / TTC / OTC）
-            if (ext in FONT_EXT) {
+            // 字体文件/字体包：直接渲染样张（TTF / OTF / TTC / OTC / WOFF / HWT / MTZ / ITZ…）；
+            // 后缀被改成别的（比如 .bin / .dat），文件头是 sfnt 也照样按字体打开
+            // .itz 不直接进字体页：先看 ZIP 里有没有字体，音轨仍走音频播放器
+            if (ext in FONT_EXT || com.luogen.filehub.data.FontPack.shouldPreview(file)) {
                 nav.push(Screen.FontView(item.path))
                 return
             }

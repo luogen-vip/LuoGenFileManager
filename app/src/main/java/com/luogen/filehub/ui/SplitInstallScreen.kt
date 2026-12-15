@@ -1,6 +1,12 @@
 package com.luogen.filehub.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -47,7 +53,56 @@ fun SplitInstallScreen(nav: NavStack, path: String) {
     var installing by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     var icon by remember { mutableStateOf<ImageBitmap?>(null) }
+    var pendingInstall by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+
+    fun canInstallUnknown(): Boolean =
+        Build.VERSION.SDK_INT < 26 || runCatching { ctx.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+
+    fun installNow(p: SplitApk.Plan) {
+        if (installing) return
+        installing = true
+        notice = null
+        scope.launch {
+            val err = withContext(Dispatchers.IO) { SplitApk.install(ctx, p, p.selected) }
+            installing = false
+            if (err != null) {
+                notice = err
+            } else {
+                notice = "已交给系统安装器：请在弹出的安装页确认。装完后回到这里即可。"
+            }
+        }
+    }
+
+    val settingsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (!pendingInstall) return@rememberLauncherForActivityResult
+        pendingInstall = false
+        val p = plan
+        if (p == null) return@rememberLauncherForActivityResult
+        if (canInstallUnknown()) {
+            notice = "已允许「安装未知应用」，继续安装…"
+            installNow(p)
+        } else {
+            notice = "还没允许「安装未知应用」。可以再点安装按钮，会重新打开这个授权页。"
+        }
+    }
+
+    fun requestInstall(p: SplitApk.Plan) {
+        if (installing) return
+        if (Build.VERSION.SDK_INT >= 26 && !canInstallUnknown()) {
+            pendingInstall = true
+            notice = "需要「安装未知应用」权限，正在打开系统设置；允许后会自动继续安装。"
+            val i = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + ctx.packageName))
+            try {
+                settingsLauncher.launch(i)
+            } catch (_: Throwable) {
+                pendingInstall = false
+                notice = "打不开系统设置：请在 设置 → 应用 → 罗根文件管家 → 安装未知应用 里手动允许"
+            }
+            return
+        }
+        installNow(p)
+    }
 
     LaunchedEffect(path) {
         loading = true
@@ -267,20 +322,7 @@ fun SplitInstallScreen(nav: NavStack, path: String) {
                     val block = p.blockedReason
                     val count = p.selected.size
                     Button(
-                        onClick = {
-                            if (installing) return@Button
-                            installing = true
-                            notice = null
-                            scope.launch {
-                                val err = withContext(Dispatchers.IO) { SplitApk.install(ctx, p, p.selected) }
-                                installing = false
-                                if (err != null) {
-                                    notice = err
-                                } else {
-                                    notice = "已交给系统安装器：请在弹出的安装页确认。装完后回到这里即可。"
-                                }
-                            }
-                        },
+                        onClick = { if (!installing && block == null && count > 0) requestInstall(p) },
                         enabled = !installing && block == null && count > 0,
                         modifier = Modifier.fillMaxWidth().height(46.dp),
                         shape = RoundedCornerShape(12.dp)
@@ -291,7 +333,14 @@ fun SplitInstallScreen(nav: NavStack, path: String) {
                     val n = notice
                     if (n != null) {
                         Spacer(Modifier.height(8.dp))
-                        Text(n, fontSize = 12.sp, color = if (n.contains("已交给")) GoodGreen else DangerRed)
+                        Text(
+                            n, fontSize = 12.sp,
+                            color = when {
+                                n.contains("已交给") || n.contains("已允许") -> GoodGreen
+                                n.contains("正在打开") || n.contains("继续安装") -> BrandBlue
+                                else -> DangerRed
+                            }
+                        )
                     }
                 }
             }

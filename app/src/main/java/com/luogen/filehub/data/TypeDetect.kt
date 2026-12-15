@@ -199,6 +199,10 @@ object TypeDetect {
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
             e == "apk" || e == "xapk" || e == "apks" || e == "apkm" ||
                 mime == "application/vnd.android.package-archive" -> Cat.APP
+            // 华为 HWT / 小米 MTZ 是主题包外壳，vivo ITZ 里既可能是字体包也可能是音轨；
+            // 不能一律丢进压缩包或音频，列表先按字体/主题包展示，打开时再按包内结构判断
+            e == "hwt" || e == "mtz" -> Cat.DOC
+            e == "itz" -> Cat.DOC
             e in IMAGE_EXT || e in TypeDetectExtra.IMAGE_EXT || e in TypeDetectWide.IMAGE_EXT || e in TypeDetectUltra.IMAGE_EXT || e in TypeDetectUltra3.U3_IMAGE || e in TypeDetectUltra4.U4_IMAGE || mime.startsWith("image/") -> Cat.IMAGE
             // 播放列表 / 字幕清单 / SYLK 表格本质上都是文本，别丢给播放器或压缩包
             e in setOf("m3u", "m3u8", "pls", "wpl", "asx", "xspf", "slk", "mpd", "smi", "srt", "ass", "ssa", "vtt") -> Cat.DOC
@@ -250,6 +254,13 @@ object TypeDetect {
         if (f.name.substringAfterLast('.', "").lowercase() in Lgx.EXTS || Lgx.isLgx(f)) {
             if (Lgx.isLgx(f)) return Lgx.catOfFile(f)
         }
+        // 后缀被改过、但文件头确实是 sfnt（TTF/OTF/TTC）：不管叫什么，都按字体打开。
+        // 只读 12 字节，列表滚动也不会因为嗅探字体而变慢。
+        if (FontMeta.isSfnt(f)) return Cat.DOC
+        val extName0 = f.name.substringAfterLast('.', "").lowercase()
+        // vivo 的 .itz 主题/字体包是 zip；真正的 Impulse Tracker 音轨不是 zip，仍按音频。
+        // ZIP 里没找到字体也只是“主题包没字体”，不能误判成音频。
+        if (extName0 == "itz") return if (FontPack.looksLikeZip(f)) Cat.DOC else Cat.AUDIO
         val byName = catOf(f.name, mime)
         // .md 先看文件头：0x100 有 SEGA 才是世嘉 ROM，否则才是 Markdown
         if (f.name.substringAfterLast('.', "").equals("md", true) && GameRom.looksSegaRom(f)) return Cat.FILE
@@ -1457,6 +1468,20 @@ object TypeDetect {
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
         val lname = name.trim().lowercase()
+        // 后缀被改过的字体：内容就是 sfnt，标签直接按字体说，不再叫“文件”
+        if (file != null && e !in FontPack.SINGLE_EXT && FontMeta.isSfnt(file)) {
+            return "字体文件（按内容识别 · 原后缀 .${e.ifBlank { "无" }}）"
+        }
+        // 主题/字体包优先给出真实叫法；.itz 还要看包内是不是真有字体，别把音轨误标成字体包
+        if (e == "hwt") return "华为主题/字体包 · HWT"
+        if (e == "mtz") return "小米主题/字体包 · MTZ"
+        if (e == "itz") {
+            if (file != null && FontPack.looksLikeZip(file)) {
+                return if (FontPack.zipHasFontEntries(file)) "vivo 主题/字体包 · ITZ"
+                else "vivo 主题包 · ITZ（包内没有可读字体）"
+            }
+            return "IT 压缩音轨 · ITZ"
+        }
         // 精准文件名（go.mod / package.json / AndroidManifest.xml…）先查，否则这些键永远查不到
         COMPOUND_LABEL[lname]?.let { return it }
         COMPOUND_LABEL[name.trim()]?.let { return it }
@@ -1590,6 +1615,7 @@ object TypeDetect {
         "odt", "ods", "odp", "whl", "crx", "zipx", "egg", "vsix", "nupkg", "xpi", "oxt",
         "sb3", "love", "rpa", "hap", "hsp", "cba",
         "ipa", "aab", "apkm", "kmz", "3mf", "epub3", "cb7", "ora", "krz", "sketch",
+        "hwt", "mtz", "itz",
         // 带宏/模板的 Office、OpenDocument 模板、Visio、思维导图、漫画包同样是 ZIP 外壳：
         // 不列进来会在详情里误报“扩展名与实际内容不符”
         "docm", "dotm", "docxf", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam",

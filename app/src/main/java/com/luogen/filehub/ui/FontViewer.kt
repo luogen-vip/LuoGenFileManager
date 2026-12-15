@@ -1,17 +1,19 @@
 package com.luogen.filehub.ui
 
 import android.graphics.Typeface
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -20,130 +22,360 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.luogen.filehub.data.FontConvert
+import com.luogen.filehub.data.FontMeta
+import com.luogen.filehub.data.FontPack
 import com.luogen.filehub.data.TypeDetect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 字体文件预览：直接用系统字体引擎把 TTF / OTF / TTC / OTC 渲染出来，
- * 看得见字形、字号、中英文和数字，不用再丢给别的应用。
+ * 字体预览：
+ * - 普通字体、字体集合、字体包（HWT/MTZ/ITZ）都走同一页；
+ * - 多字体逐张切换，不是只看系统选的第一张；
+ * - 名称、版本、版权、厂商、字重、字符覆盖、字形数、可变轴、彩色字体都从 sfnt 表里读；
+ * - 输入文字直接用当前字体渲染，可变字体可以拖轴实时变化。
  */
 @Composable
 fun FontViewerScreen(nav: NavStack, path: String) {
     val ctx = LocalContext.current
     val f = remember(path) { File(path) }
+    var pack by remember(path) { mutableStateOf<FontPack.Pack?>(null) }
+    var loading by remember(path) { mutableStateOf(true) }
+    var selected by remember(path) { mutableStateOf(0) }
     var typeface by remember(path) { mutableStateOf<Typeface?>(null) }
-    var failed by remember(path) { mutableStateOf(false) }
-    var note by remember(path) { mutableStateOf("") }
+    var testText by remember(path) { mutableStateOf("罗根文件管家 · 字体预览\nAa 123 · 你好，世界") }
+    var axes by remember(path) { mutableStateOf<Map<String, Float>>(emptyMap()) }
+    var showNames by remember(path) { mutableStateOf(false) }
 
     LaunchedEffect(path) {
-        var target: File? = if (f.exists() && f.isFile) f else null
-        if (target != null && FontConvert.supports(target.name)) {
-            val prep = FontConvert.prepare(ctx, target)
-            note = prep.note
-            target = prep.path?.let { File(it) }
-            if (target == null) {
-                failed = true
-                return@LaunchedEffect
+        loading = true
+        pack = null
+        typeface = null
+        selected = 0
+        pack = withContext(Dispatchers.IO) {
+            try { FontPack.prepare(ctx, f) } catch (t: Throwable) {
+                FontPack.Pack(f, emptyList(), "读取失败：${t.message ?: t.javaClass.simpleName}", failed = true)
             }
         }
-        typeface = try {
-            target?.let { Typeface.createFromFile(it) }
-        } catch (_: Throwable) {
-            null
-        }
-        failed = typeface == null
+        selected = 0
+        axes = pack?.faces?.getOrNull(0)?.meta?.axes?.associate { it.tag to it.default }.orEmpty()
+        loading = false
+    }
+
+    val face = pack?.faces?.getOrNull(selected)
+    LaunchedEffect(face?.file?.absolutePath, axes) {
+        val target = face?.file
+        if (target == null) { typeface = null; return@LaunchedEffect }
+        delay(60)
+        typeface = withContext(Dispatchers.IO) { buildTypeface(target, axes) }
+    }
+
+    // 切换字体时把轴值恢复到这张字体自己的默认值
+    LaunchedEffect(selected, pack) {
+        val m = pack?.faces?.getOrNull(selected)?.meta ?: return@LaunchedEffect
+        axes = m.axes.associate { it.tag to it.default }
     }
 
     BackHandler { nav.pop() }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(Color(0xFF12141A))
-    ) {
+    Column(Modifier.fillMaxSize().background(Color(0xFF12141A))) {
         Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = { nav.pop() }) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = Color(0xFFE6E8EE))
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color(0xFFE6E8EE))
             }
             Column(Modifier.weight(1f)) {
+                Text(f.name, color = Color(0xFFE6E8EE), fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    f.name,
-                    color = Color(0xFFE6E8EE),
-                    fontSize = 15.sp,
-                    maxLines = 1
+                    "${TypeDetect.labelOf(f.name, "", f)} · ${sizeText(f.length())}" +
+                        if (pack?.isPackage == true) " · ${pack?.faces?.size ?: 0} 张字体" else "",
+                    color = Color(0xFF8C93A8), fontSize = 12.sp, maxLines = 2
                 )
-                Text(
-                    "${TypeDetect.labelOf(f.name)} · ${sizeText(f.length())}",
-                    color = Color(0xFF8C93A8),
-                    fontSize = 12.sp
-                )
-                if (note.isNotBlank()) {
-                    Text(note, color = Color(0xFF7FB2FF), fontSize = 11.sp, maxLines = 2)
+            }
+        }
+
+        when {
+            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(10.dp))
+                    Text("正在读取字体表和包内字体…", color = Color(0xFF8C93A8), fontSize = 12.sp)
                 }
             }
-        }
-
-        if (failed) {
-            Column(Modifier.padding(20.dp)) {
-                Text("这个字体打不开", color = Color(0xFFFF8A80), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    if (note.isNotBlank()) note
-                    else "可能是字体文件不完整或用了私有加密，也可能是 .fon 这类 Windows 点阵字体（Android 字体引擎不认）。\n" +
-                        "TTF、OTF、TTC、OTC、WOFF、未压缩 EOT 一般都能直接预览。",
-                    color = Color(0xFFB8BECC),
-                    fontSize = 13.sp
-                )
+            pack == null || pack!!.faces.isEmpty() -> {
+                Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp)) {
+                    Text("这个字体打不开", color = Color(0xFFFF8A80), fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        pack?.note?.ifBlank { "没有读到可用的字体数据。" }
+                            ?: "读取失败：文件可能被删除、没有权限，或不是字体。",
+                        color = Color(0xFFB8BECC), fontSize = 13.sp, lineHeight = 20.sp
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "支持 TTF、OTF、TTC、OTC、WOFF、WOFF2、EOT，以及华为 HWT、小米 MTZ、vivo ITZ 这类主题/字体包。\n" +
+                            "包内的字体如果被加密、改坏，或只有壁纸/图标，就不会假装能预览。",
+                        color = Color(0xFF6F7890), fontSize = 11.5.sp, lineHeight = 18.sp
+                    )
+                }
             }
-            return
-        }
+            else -> {
+                val p = pack!!
+                val m = face?.meta
+                Column(Modifier.fillMaxSize()) {
+                    if (p.faces.size > 1) {
+                        LazyRow(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(p.faces.indices.toList(), key = { it }) { i ->
+                                FilterChip(
+                                    selected = i == selected,
+                                    onClick = { selected = i },
+                                    label = { Text(p.faces[i].displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                )
+                            }
+                        }
+                    }
 
-        val tf = typeface ?: return
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
-            Block(tf, "正文示例", "罗根文件管家 · 字体预览", 20.sp)
-            Block(tf, "小字号", "这是一段 14 号字，用来看小字是否清晰、字重是否合适。", 14.sp)
-            Block(tf, "大标题", "永和九年 岁在癸丑", 34.sp)
-            Block(tf, "中英文混排", "FileHub 2.8 · 文件管理 · 1234567890", 18.sp)
-            Block(tf, "完整字符集", "ABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\n0123456789 !@#\$%^&*()[]{}<>/?", 16.sp)
-            Block(tf, "汉字样例", "的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处理世车重件式", 15.sp)
-            Spacer(Modifier.height(24.dp))
+                    Column(
+                        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        if (p.note.isNotBlank()) {
+                            Text(p.note, color = Color(0xFF7FB2FF), fontSize = 11.sp, lineHeight = 18.sp)
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        face?.note?.takeIf { it.isNotBlank() }?.let {
+                            Text(it, color = Color(0xFFFFB74D), fontSize = 11.sp, lineHeight = 18.sp)
+                            Spacer(Modifier.height(6.dp))
+                        }
+
+                        if (m != null && face != null) {
+                            val fm = m
+                            val ff = face
+                            MetaCard(fm, p, ff)
+                        } else {
+                            Card(Modifier.fillMaxWidth()) {
+                                Text("字体能读出来，但名称/度量表不完整；下面仍然可以直接预览。", Modifier.padding(12.dp),
+                                    color = Color(0xFF8C93A8), fontSize = 12.sp)
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = testText,
+                            onValueChange = { if (it.length <= 512) testText = it },
+                            label = { Text("输入要测试的文字（最多 512 字）") },
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2,
+                            maxLines = 4,
+                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { testText = "罗根文件管家 · 字体预览\nAa 123 · 你好，世界" }) {
+                                Text("恢复示例")
+                            }
+                            OutlinedButton(onClick = { testText = "" }) { Text("清空") }
+                        }
+
+                        val tf = typeface
+                        if (tf != null) {
+                            Spacer(Modifier.height(8.dp))
+                            PreviewBox(tf, testText.ifBlank { "输入的文字会显示在这里" }, 30f)
+                            PreviewBox(tf, testText.ifBlank { "小字号" }, 15f)
+                            if (m?.color == true) {
+                                Spacer(Modifier.height(4.dp))
+                                Text("彩色字形测试：🌈 😀 👍 ★", color = Color(0xFFE9ECF3),
+                                    fontSize = 24.sp, fontFamily = FontFamily(tf), lineHeight = 34.sp,
+                                    modifier = Modifier.fillMaxWidth().background(Color(0xFF191D26), RoundedCornerShape(12.dp))
+                                        .padding(12.dp))
+                            }
+                        } else {
+                            Spacer(Modifier.height(8.dp))
+                            Text("系统字体引擎没有渲染出这张字体。", color = Color(0xFFFFB74D), fontSize = 12.sp)
+                        }
+
+                        val axesNow = m?.axes.orEmpty()
+                        if (axesNow.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            Text("可变字体轴", color = Color(0xFF8C93A8), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            axesNow.forEach { a ->
+                                val v = axes[a.tag] ?: a.default
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(a.name, color = Color(0xFFE9ECF3), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                                    Text(v.toInt().toString(), color = Color(0xFF7FB2FF), fontSize = 12.sp)
+                                }
+                                Slider(
+                                    value = v.coerceIn(a.min, a.max),
+                                    onValueChange = { axes = axes + (a.tag to it) },
+                                    valueRange = a.min..a.max
+                                )
+                            }
+                        }
+
+                        if (m != null && m.names.isNotEmpty()) {
+                            Spacer(Modifier.height(8.dp))
+                            TextButton(onClick = { showNames = !showNames }) {
+                                Text(if (showNames) "收起全部语言名称" else "展开全部语言名称（${m.names.size} 条）")
+                            }
+                            if (showNames) {
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(Modifier.padding(10.dp)) {
+                                        m.names.forEach { n ->
+                                            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                                                Text(nameIdLabel(n.id), color = Color(0xFF8C93A8), fontSize = 10.sp,
+                                                    modifier = Modifier.width(88.dp))
+                                                Text(n.language, color = Color(0xFF6F7890), fontSize = 10.sp,
+                                                    modifier = Modifier.width(82.dp))
+                                                SelectionContainer(Modifier.weight(1f)) {
+                                                    Text(n.value, color = Color(0xFFE9ECF3), fontSize = 11.sp)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(24.dp))
+                    }
+                }
+            }
         }
     }
 }
 
+private fun buildTypeface(file: File, axes: Map<String, Float>): Typeface? {
+    return try {
+        if (axes.isEmpty() || Build.VERSION.SDK_INT < 26) {
+            Typeface.createFromFile(file)
+        } else {
+            val settings = axes.entries.joinToString(",") { (tag, value) -> "'${tag}' ${value}" }
+            Typeface.Builder(file).setFontVariationSettings(settings).build()
+        }
+    } catch (_: Throwable) {
+        try { Typeface.createFromFile(file) } catch (_: Throwable) { null }
+    }
+}
+
 @Composable
-private fun Block(tf: Typeface, title: String, sample: String, size: androidx.compose.ui.unit.TextUnit) {
+private fun MetaCard(m: FontMeta.Data, pack: FontPack.Pack, face: FontPack.Face) {
     Column(
-        Modifier
-            .fillMaxWidth()
-            .padding(vertical = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(Color(0xFF191D26))
-            .padding(14.dp)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xFF191D26)).padding(13.dp)
     ) {
-        Text(title, color = Color(0xFF8C93A8), fontSize = 11.sp)
-        Spacer(Modifier.height(6.dp))
         Text(
-            sample,
+            m.typographicFamily.ifBlank { m.family }.ifBlank { face.displayName },
+            color = Color(0xFFE9ECF3), fontSize = 18.sp, fontWeight = FontWeight.SemiBold
+        )
+        Text(
+            listOfNotNull(
+                m.subfamily.takeIf { it.isNotBlank() },
+                m.variable.takeIf { it }?.let { "可变" },
+                m.color.takeIf { it }?.let { "彩色" },
+                m.format
+            ).joinToString(" · "),
+            color = Color(0xFF7FB2FF), fontSize = 11.sp
+        )
+        Spacer(Modifier.height(8.dp))
+        InfoRow("完整名称", m.fullName)
+        InfoRow("PostScript 名", m.postScript, mono = true)
+        InfoRow("字体家族", m.family)
+        InfoRow("子家族", m.subfamily)
+        InfoRow("排版家族", m.typographicFamily)
+        InfoRow("排版子家族", m.typographicSubfamily)
+        InfoRow("WWS 家族", m.wwsFamily)
+        InfoRow("WWS 子家族", m.wwsSubfamily)
+        InfoRow("版本", m.version)
+        InfoRow("字重", "${m.weight} · ${m.weightName}")
+        InfoRow("字宽", "${m.width} · ${m.widthName}")
+        InfoRow("字符覆盖", if (m.chars > 0) "${m.chars} 个 Unicode 码位" else "未读到 cmap")
+        InfoRow("字形数", if (m.glyphs > 0) "${m.glyphs} 个" else "未读到 maxp")
+        InfoRow("每 em 单位", if (m.unitsPerEm > 0) m.unitsPerEm.toString() else "")
+        InfoRow("颜色字体", if (m.color) "是（COLR/CPAL、CBDT、sbix 或 SVG）" else "否")
+        InfoRow("可变字体", if (m.variable) "是" else "否")
+        if (m.variable) InfoRow("可变轴", m.axesText)
+        InfoRow("字表", m.tables.joinToString("、"))
+        InfoRow("版权", m.copyright)
+        InfoRow("设计师", m.designer)
+        InfoRow("字体厂商 / 铸造厂", m.manufacturer)
+        InfoRow("商标", m.trademark)
+        InfoRow("描述", m.description)
+        InfoRow("供应商 URL", m.vendorUrl)
+        InfoRow("设计师 URL", m.designerUrl)
+        InfoRow("许可证", m.license)
+        InfoRow("许可证 URL", m.licenseUrl)
+        InfoRow("唯一标识", m.uniqueId, mono = true)
+        InfoRow("样例文字", m.sampleText)
+        InfoRow("来源包", pack.source.name)
+        InfoRow("内部文件", face.file.name)
+        if (m.faceCount > 1) InfoRow("集合序号", "${m.faceIndex + 1} / ${m.faceCount}")
+    }
+}
+
+@Composable
+private fun PreviewBox(tf: Typeface, text: String, size: Float) {
+    Box(
+        Modifier.fillMaxWidth().padding(top = 6.dp)
+            .clip(RoundedCornerShape(12.dp)).background(Color(0xFF191D26)).padding(13.dp)
+    ) {
+        Text(
+            text,
             color = Color(0xFFE9ECF3),
-            fontSize = size,
+            fontSize = size.sp,
             fontFamily = FontFamily(tf),
-            lineHeight = (size.value * 1.45f).sp
+            lineHeight = (size * 1.45f).sp
         )
     }
+}
+
+@Composable
+private fun InfoRow(label: String, value: String, mono: Boolean = false) {
+    if (value.isBlank()) return
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.Top) {
+        Text(label, color = Color(0xFF8C93A8), fontSize = 11.sp, modifier = Modifier.width(100.dp))
+        SelectionContainer(Modifier.weight(1f)) {
+            Text(
+                value,
+                color = Color(0xFFE9ECF3),
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default
+            )
+        }
+    }
+}
+
+private fun nameIdLabel(id: Int): String = when (id) {
+    0 -> "版权"
+    1 -> "家族"
+    2 -> "子家族"
+    3 -> "唯一标识"
+    4 -> "完整名称"
+    5 -> "版本"
+    6 -> "PostScript"
+    7 -> "商标"
+    8 -> "厂商"
+    9 -> "设计师"
+    10 -> "描述"
+    11 -> "供应商 URL"
+    12 -> "设计师 URL"
+    13 -> "许可证"
+    14 -> "许可证 URL"
+    16 -> "排版家族"
+    17 -> "排版子家族"
+    18 -> "兼容完整名"
+    19 -> "样例文字"
+    21 -> "WWS 家族"
+    22 -> "WWS 子家族"
+    else -> "名称 $id"
 }
 
 private fun sizeText(n: Long): String = when {
