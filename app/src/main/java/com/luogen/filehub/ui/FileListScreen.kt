@@ -59,12 +59,46 @@ import java.io.File
 
 data class Prog(val title: String, val progress: Float?, val msg: String)
 
-internal fun isArchiveFile(item: FileItem): Boolean =
-    item.path.substringAfterLast('.', "").lowercase() in setOf(
-        "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "xz", "txz", "zst", "tzst",
-        "lz4", "tlz4", "br", "tbr", "iso", "img", "udf", "cue", "nrg", "toast", "cdr", "dmg",
-        "cab", "jar", "apk", "xapk", "apks", "apkm", "wim", "esd", "cpio", "ar", "lzma", "z"
-    )
+/**
+ * 压缩包/字体包/其它容器：看后缀不够，还要看真实文件头。
+ * 只对“确实能列内容”的格式返回 true：普通 TTF/OTF 不改、DOCX/EPUB 这类“只是内部用了 ZIP”的文档不改。
+ * 单选用它决定底部是否显示「查看 / 解压 / 压缩」；多选仍然只走「压缩」。
+ */
+private val ARCHIVE_APK_EXT = setOf("apk", "xapk", "apks", "apkm")
+private val ARCHIVE_SEMANTIC_ZIP = setOf(
+    "docx", "docm", "dotx", "dotm", "xlsx", "xlsm", "xltx", "xltm",
+    "pptx", "pptm", "potx", "potm", "ppsx", "ppsm",
+    "odt", "ods", "odp", "odg", "odf", "odc", "odi", "odm", "odb", "ott", "ots", "otp", "otg",
+    "epub", "epub3", "kepub", "cbz", "cbr", "cb7", "cbt", "cba", "ibooks"
+)
+private val ARCHIVE_BY_NAME = setOf(
+    "zip", "7z", "rar", "tar", "gz", "tgz", "bz2", "tbz", "tbz2", "xz", "txz",
+    "zst", "tzst", "zstd", "lz4", "tlz4", "br", "tbr", "lzma", "tlz", "z",
+    "iso", "img", "cpio", "ar", "deb",
+    "jar", "war", "ear", "aar", "whl", "crx", "vsix", "nupkg", "xpi", "oxt",
+    "sb3", "love", "rpa", "hap", "hsp", "obb", "aab", "ipa", "apkg",
+    "001", "r00", "z00"
+)
+private val ARCHIVE_MAGIC = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz")
+
+internal fun isArchiveFile(item: FileItem): Boolean {
+    val e = item.path.substringAfterLast('.', "").lowercase()
+    // APK 已经有「查看包内」，不再和通用压缩入口重复
+    if (e in ARCHIVE_APK_EXT) return false
+    if (e in ARCHIVE_SEMANTIC_ZIP) return false
+    if (e in com.luogen.filehub.data.FontPack.PACK_EXT) {
+        val f = File(item.path)
+        // 列表里的真实文件必须真是 ZIP；压缩包内部条目只有名字时按后缀放行
+        return !f.isFile || com.luogen.filehub.data.TypeDetect.detectByMagic(f) == "zip"
+    }
+    if (e in ARCHIVE_BY_NAME) return true
+    val f = File(item.path)
+    if (!f.isFile) return false
+    // 后缀不认识、或像 .ttf/.otf 这种本来是字体但实际是 ZIP 的，
+    // 只有文件头确实是可浏览的归档格式才显示查看/解压入口。
+    if (com.luogen.filehub.data.FontMeta.isSfnt(f)) return false
+    return com.luogen.filehub.data.TypeDetect.detectByMagic(f) in ARCHIVE_MAGIC
+}
 
 internal val APK_EXT = setOf("apk", "apks", "xapk", "apkm")
 internal fun isApkContainer(path: String): Boolean =
@@ -833,7 +867,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             selected = emptySet()
                         },
                         ActionSpec(
-                            if (selItems.size == 1 && isArchiveFile(selItems[0])) "解压 / 压缩" else "压缩",
+                            if (selItems.size == 1 && isArchiveFile(selItems[0])) "查看 / 解压 / 压缩" else "压缩",
                             Icons.Filled.FolderZip
                         ) {
                             // 只选了一个压缩包（不管在哪个分类、哪个文件夹）：先问是查看内容还是再压一层
