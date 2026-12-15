@@ -48,7 +48,7 @@ fun FontViewerScreen(nav: NavStack, path: String) {
     var loading by remember(path) { mutableStateOf(true) }
     var selected by remember(path) { mutableStateOf(0) }
     var typeface by remember(path) { mutableStateOf<Typeface?>(null) }
-    var testText by remember(path) { mutableStateOf("罗根文件管家 · 字体预览\nAa 123 · 你好，世界") }
+    var testText by remember(path) { mutableStateOf("") }
     var axes by remember(path) { mutableStateOf<Map<String, Float>>(emptyMap()) }
     var showNames by remember(path) { mutableStateOf(false) }
 
@@ -63,7 +63,9 @@ fun FontViewerScreen(nav: NavStack, path: String) {
             }
         }
         selected = 0
-        axes = pack?.faces?.getOrNull(0)?.meta?.axes?.associate { it.tag to it.default }.orEmpty()
+        val firstMeta = pack?.faces?.getOrNull(0)?.meta
+        axes = firstMeta?.axes?.associate { it.tag to it.default }.orEmpty()
+        testText = sampleTextFor(firstMeta)
         loading = false
     }
 
@@ -79,6 +81,8 @@ fun FontViewerScreen(nav: NavStack, path: String) {
     LaunchedEffect(selected, pack) {
         val m = pack?.faces?.getOrNull(selected)?.meta ?: return@LaunchedEffect
         axes = m.axes.associate { it.tag to it.default }
+        // 换一张字体时用这张字体自己的样例文字，而不是永远拿“罗根文件管家”当样张
+        testText = sampleTextFor(m)
     }
 
     BackHandler { nav.pop() }
@@ -162,7 +166,13 @@ fun FontViewerScreen(nav: NavStack, path: String) {
                             val ff = face
                             MetaCard(fm, p, ff)
                         } else {
-                            Card(Modifier.fillMaxWidth()) {
+                            Card(
+                                Modifier.fillMaxWidth(),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = Color(0xFF191D26),
+                                    contentColor = Color(0xFFE9ECF3)
+                                )
+                            ) {
                                 Text("字体能读出来，但名称/度量表不完整；下面仍然可以直接预览。", Modifier.padding(12.dp),
                                     color = Color(0xFF8C93A8), fontSize = 12.sp)
                             }
@@ -177,14 +187,42 @@ fun FontViewerScreen(nav: NavStack, path: String) {
                             modifier = Modifier.fillMaxWidth(),
                             minLines = 2,
                             maxLines = 4,
-                            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp)
+                            textStyle = androidx.compose.ui.text.TextStyle(
+                                fontSize = 13.sp,
+                                color = Color(0xFFE9ECF3)
+                            ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color(0xFFE9ECF3),
+                                unfocusedTextColor = Color(0xFFE9ECF3),
+                                cursorColor = Color(0xFF7FB2FF),
+                                focusedBorderColor = Color(0xFF6E9BFF),
+                                unfocusedBorderColor = Color(0xFF3A4054),
+                                focusedLabelColor = Color(0xFF8FB4FF),
+                                unfocusedLabelColor = Color(0xFF8C93A8),
+                                focusedContainerColor = Color(0xFF191D26),
+                                unfocusedContainerColor = Color(0xFF191D26)
+                            )
                         )
                         Spacer(Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(onClick = { testText = "罗根文件管家 · 字体预览\nAa 123 · 你好，世界" }) {
-                                Text("恢复示例")
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { testText = sampleTextFor(face?.meta) }) {
+                                    Text("字体样例")
+                                }
+                                OutlinedButton(onClick = {
+                                    testText = "Aa Bb Cc 123 456\nABCDEFGHIJKLMNOPQRSTUVWXYZ\nabcdefghijklmnopqrstuvwxyz\n0123456789 · .,:;!?@#%&*()[]{}<>/\\|-_=+"
+                                }) {
+                                    Text("拉丁/符号")
+                                }
                             }
-                            OutlinedButton(onClick = { testText = "" }) { Text("清空") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = {
+                                    testText = "你好，世界\n中文常用字：的一是不了人我在有他这为之大来以个中上们\n标点：，。！？、；：“”‘’（）《》〈〉【】…—"
+                                }) {
+                                    Text("中文")
+                                }
+                                OutlinedButton(onClick = { testText = "" }) { Text("清空") }
+                            }
                         }
 
                         val tf = typeface
@@ -228,7 +266,13 @@ fun FontViewerScreen(nav: NavStack, path: String) {
                                 Text(if (showNames) "收起全部语言名称" else "展开全部语言名称（${m.names.size} 条）")
                             }
                             if (showNames) {
-                                Card(Modifier.fillMaxWidth()) {
+                                Card(
+                                    Modifier.fillMaxWidth(),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = Color(0xFF191D26),
+                                        contentColor = Color(0xFFE9ECF3)
+                                    )
+                                ) {
                                     Column(Modifier.padding(10.dp)) {
                                         m.names.forEach { n ->
                                             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
@@ -251,6 +295,14 @@ fun FontViewerScreen(nav: NavStack, path: String) {
             }
         }
     }
+}
+
+private fun sampleTextFor(m: FontMeta.Data?): String {
+    val own = m?.sampleText?.trim().orEmpty()
+    if (own.isNotBlank()) return own.take(512)
+    val family = m?.typographicFamily?.ifBlank { m.family }?.trim().orEmpty()
+    val title = family.ifBlank { "字体样例" }
+    return "$title\nAa Bb Cc 123 · 你好，世界"
 }
 
 private fun buildTypeface(file: File, axes: Map<String, Float>): Typeface? {
