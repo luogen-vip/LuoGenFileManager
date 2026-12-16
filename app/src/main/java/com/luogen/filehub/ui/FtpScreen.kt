@@ -15,7 +15,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -26,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,6 +47,8 @@ fun FtpScreen(ctx: Context, nav: NavStack) {
     var portText by remember { mutableStateOf(cfg.port.toString()) }
     var user by remember { mutableStateOf(cfg.user) }
     var pass by remember { mutableStateOf(cfg.pass) }
+    // 这个密码是本地 FTP 用的一次性口令，默认明文显示；看得见、能复制，才不会出现“随机 12 位却完全不知道是什么”。
+    var showPass by remember { mutableStateOf(true) }
     var anon by remember { mutableStateOf(cfg.anonymous) }
     var readOnly by remember { mutableStateOf(cfg.readOnly) }
     var rootWhole by remember { mutableStateOf(cfg.root != Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath) }
@@ -51,6 +57,16 @@ fun FtpScreen(ctx: Context, nav: NavStack) {
     val running = FtpManager.running
     val address = FtpManager.address
     val clients = FtpManager.clients
+
+    fun copyFtpText(label: String, value: String) {
+        try {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText(label, value))
+            toast = "$label 已复制"
+        } catch (_: Throwable) {
+            toast = "复制失败，请长按输入框手动复制"
+        }
+    }
 
     // 开着 FTP 时每 2 秒校一次地址：换 Wi‑Fi/热点后 IP 变了，界面要和电脑实际能连的地址一致
     LaunchedEffect(running) {
@@ -177,9 +193,42 @@ fun FtpScreen(ctx: Context, nav: NavStack) {
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = pass, onValueChange = { pass = it }, label = { Text("密码") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    value = pass, onValueChange = { pass = it }, label = { Text("密码（随机生成，可修改）") },
+                    singleLine = true,
+                    visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showPass = !showPass }) {
+                            Icon(
+                                if (showPass) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                if (showPass) "隐藏密码" else "显示密码",
+                                tint = TextDim
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(), enabled = !running && !anon
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { copyFtpText("FTP 密码", pass) }, enabled = pass.isNotBlank()) {
+                        Icon(Icons.Filled.ContentCopy, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("复制密码", fontSize = 12.sp)
+                    }
+                    TextButton(
+                        onClick = {
+                            pass = Prefs.newFtpPassword()
+                            showPass = true
+                            toast = "已生成新的 12 位随机密码；开启 FTP 后电脑端使用这个密码"
+                        },
+                        enabled = !running && !anon
+                    ) {
+                        Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("重新生成", fontSize = 12.sp)
+                    }
+                }
+                Text(
+                    "密码默认明文显示，方便在同一 WiFi 的电脑上输入；也可以直接删掉，改成你自己的密码。",
+                    fontSize = 10.sp, color = TextDim
                 )
                 Spacer(Modifier.height(6.dp))
                 SwitchRow("允许匿名访问（anonymous，不输密码）", anon, enabled = !running) { anon = it }
