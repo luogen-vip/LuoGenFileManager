@@ -500,6 +500,10 @@ object AudioHub {
         pushState()
 
         scope.launch {
+            // 队列提示按“用户点的这一整个列表”去重，而不是按过滤/重排后的 effective：
+            // 同一列表点正常歌、点坏歌，都不能反复弹“队列里有 N 首打不开”。
+            val queueKeyBase = display.map { com.luogen.filehub.data.Lgx.containerOf(it) }
+                .toSortedSet().joinToString("\u0000")
             var first: String? = resolveOne(clicked, app)
             var effective = display
             if (gen != playGen) return@launch
@@ -555,10 +559,8 @@ object AudioHub {
                 applyRepeat(p)
                 if (broken > 0) {
                     // 同一个列表点来点去只提示一次；列表里加了新歌、换了列表才重新提示
-                    val key = effective.map { com.luogen.filehub.data.Lgx.containerOf(it) }
-                        .toSortedSet().joinToString("\u0000")
-                    if (key != lastQueueWarnKey) {
-                        lastQueueWarnKey = key
+                    if (queueKeyBase != lastQueueWarnKey) {
+                        lastQueueWarnKey = queueKeyBase
                         toastMain("队列里有 $broken 首打不开（格式不支持或文件损坏），已跳过")
                     }
                 }
