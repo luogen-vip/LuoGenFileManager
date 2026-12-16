@@ -70,6 +70,23 @@ object Prefs {
         }
     }
 
+    /**
+     * 设置页边输入边保存的草稿：账号密码必须同步落盘。
+     * 用户输入完直接上滑清理后台时，apply 的异步写盘可能还没完成；这里用 commit，
+     * 保证重新打开 App 读到的是刚输入的密码，而不是上一次的随机密码。
+     */
+    fun saveFtpDraft(c: Context, s: FtpSettings) {
+        commit {
+            putInt("ftp_port", s.port)
+            putString("ftp_user", s.user)
+            putString("ftp_pass", s.pass)
+            putBoolean("ftp_pass_migrated", true)
+            putBoolean("ftp_anon", s.anonymous)
+            putBoolean("ftp_ro", s.readOnly)
+            putString("ftp_root", s.root)
+        }
+    }
+
     fun init(c: Context) {
         appCtx = c.applicationContext
         if (!::sp.isInitialized) {
