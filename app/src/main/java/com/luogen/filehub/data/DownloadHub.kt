@@ -42,7 +42,9 @@ data class DlItem(
     /** 需要登录/防盗链的下载：Cookie 和 UA 必须跟着条目一起存，
      *  否则点「重试」时丢了 Cookie，必然 403（以前就是这样，重试等于必失败） */
     val cookie: String? = null,
-    val ua: String? = null
+    val ua: String? = null,
+    /** 防盗链 CDN 会检查 Referer；不带就返回 200 + 0 字节，看起来“下载完成”其实是空文件 */
+    val referer: String? = null
 ) {
     companion object {
         const val WAIT = 0
@@ -100,7 +102,13 @@ object DownloadHub {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val st = o.optInt("status", DlItem.DONE)
-                val fixed = if (st == DlItem.RUN || st == DlItem.WAIT) DlItem.FAIL else st
+                var fixed = if (st == DlItem.RUN || st == DlItem.WAIT) DlItem.FAIL else st
+                // 旧版本会把 0 字节的防盗链响应记成“已完成 0 B”。升级后把这些坏记录改成失败，
+                // 用户能直接看到原因并点重试，而不是误以为图片已经存下来了。
+                val oldPath = o.optString("path").ifBlank { null }
+                val oldDone = o.optLong("done", 0L)
+                val zeroOnDisk = oldPath != null && File(oldPath).let { it.exists() && it.length() <= 0L }
+                if (fixed == DlItem.DONE && (oldDone <= 0L || zeroOnDisk)) fixed = DlItem.FAIL
                 out += DlItem(
                     id = o.optLong("id"),
                     url = o.optString("url"),
@@ -110,11 +118,16 @@ object DownloadHub {
                     done = o.optLong("done", 0L),
                     status = fixed,
                     path = o.optString("path").ifBlank { null },
-                    err = if (fixed == DlItem.FAIL) "上次没下完（点重试接着下）" else null,
+                    err = when {
+                        fixed == DlItem.FAIL && (oldDone <= 0L || zeroOnDisk) -> "上次是 0 字节的空文件（防盗链/链接失效），请点重试"
+                        fixed == DlItem.FAIL -> "上次没下完（点重试接着下）"
+                        else -> null
+                    },
                     viaMirror = o.optString("mirror").ifBlank { null },
                     threads = o.optInt("threads", 1),
                     cookie = SecretBox.decrypt(o.optString("cookie")).ifBlank { null },
-                    ua = o.optString("ua").ifBlank { null }
+                    ua = o.optString("ua").ifBlank { null },
+                    referer = o.optString("referer").ifBlank { null }
                 )
             }
             val apply: () -> Unit = {
@@ -141,6 +154,7 @@ object DownloadHub {
                     put("path", d.path ?: ""); put("err", d.err ?: "")
                     put("mirror", d.viaMirror ?: ""); put("threads", d.threads)
                     put("cookie", SecretBox.encrypt(d.cookie ?: "")); put("ua", d.ua ?: "")
+                    put("referer", d.referer ?: "")
                 })
             }
                 if (!AtomicWrite.text(manifest(ctx), arr.toString())) {
@@ -195,7 +209,8 @@ object DownloadHub {
         name: String,
         mime: String,
         cookie: String? = null,
-        ua: String? = null
+        ua: String? = null,
+        referer: String? = null
     ): DlItem {
         ensureLoaded(ctx)
         val id = System.currentTimeMillis() * 10 + (seq++ % 10)
@@ -206,9 +221,26 @@ object DownloadHub {
         } catch (_: Throwable) {
             name
         }
+        // 图片 CDN 经常把文件名给成一串 MD5（没有后缀），下载记录里看不出是什么；
+        // 按 MIME 补一个后缀，保存后能直接被相册/查看器识别。
+        var finalName = shown
+        if (finalName.substringAfterLast('.', "").length !in 1..8) {
+            val add = when {
+                mime.contains("jpeg", true) || mime.contains("jpg", true) -> ".jpg"
+                mime.contains("png", true) -> ".png"
+                mime.contains("webp", true) -> ".webp"
+                mime.contains("gif", true) -> ".gif"
+                mime.contains("mp4", true) -> ".mp4"
+                mime.contains("pdf", true) -> ".pdf"
+                mime.contains("zip", true) || mime.contains("octet-stream", true) -> ""
+                else -> ""
+            }
+            if (add.isNotEmpty()) finalName += add
+        }
         val item = DlItem(
-            id = id, url = url, name = shown, mime = mime, status = DlItem.WAIT,
-            cookie = cookie?.takeIf { it.isNotBlank() }, ua = ua
+            id = id, url = url, name = finalName, mime = mime, status = DlItem.WAIT,
+            cookie = cookie?.takeIf { it.isNotBlank() }, ua = ua,
+            referer = referer?.takeIf { it.isNotBlank() }
         )
         val addAndStart = {
             if (list.none { it.id == item.id }) list.add(0, item)
@@ -252,7 +284,7 @@ object DownloadHub {
         DownloadNotify.cancelled(ctx, id)
     }
 
-    private fun open(base: String, cookie: String?, ua: String?, range: String?): HttpURLConnection {
+    private fun open(base: String, cookie: String?, ua: String?, range: String?, referer: String? = null): HttpURLConnection {
         val c = (URL(base).openConnection() as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT
             readTimeout = READ_TIMEOUT
@@ -261,6 +293,7 @@ object DownloadHub {
             setRequestProperty("Accept", "*/*")
             setRequestProperty("Accept-Encoding", "identity")
             if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+            if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
             if (range != null) setRequestProperty("Range", range)
         }
         c.connect()
@@ -268,10 +301,10 @@ object DownloadHub {
     }
 
     /** 探一下：能不能下、多大、支不支持分段 */
-    private fun probe(base: String, cookie: String?, ua: String?): Triple<Long, Boolean, String>? {
+    private fun probe(base: String, cookie: String?, ua: String?, referer: String? = null): Triple<Long, Boolean, String>? {
         var conn: HttpURLConnection? = null
         return try {
-            conn = open(base, cookie, ua, "bytes=0-0")
+            conn = open(base, cookie, ua, "bytes=0-0", referer)
             val code = conn.responseCode
             if (code !in 200..299) return null
             val len = conn.contentLengthLong
@@ -322,7 +355,7 @@ object DownloadHub {
                 var ranges = false
                 for (cand in DownloadMirror.candidates(item.url)) {
                     if (!isActive) return@launch
-                    val p = probe(cand, if (cand == item.url) cookie else null, ua) ?: continue
+                    val p = probe(cand, if (cand == item.url) cookie else null, ua, if (cand == item.url) item.referer else null) ?: continue
                     bases.add(cand)
                     if (total <= 0) total = p.first
                     if (p.second) ranges = true
@@ -429,7 +462,7 @@ object DownloadHub {
                             var conn: HttpURLConnection? = null
                             var got = 0L
                             try {
-                                conn = open(base, if (base == item.url) cookie else null, ua, "bytes=$start-$end")
+                                conn = open(base, if (base == item.url) cookie else null, ua, "bytes=$start-$end", if (base == item.url) item.referer else null)
                                 val code = conn.responseCode
                                 if (code != 206) throw IllegalStateException("分段请求返回 HTTP $code")
                                 conn.inputStream.use { input ->
@@ -516,12 +549,12 @@ object DownloadHub {
             var conn: HttpURLConnection? = null
             var existing = if (part.exists()) part.length() else 0L
             try {
-                conn = open(base, if (base == item.url) cookie else null, ua, if (existing > 0) "bytes=$existing-" else null)
+                conn = open(base, if (base == item.url) cookie else null, ua, if (existing > 0) "bytes=$existing-" else null, if (base == item.url) item.referer else null)
                 var code = conn.responseCode
                 if (code == 416) {
                     part.delete(); existing = 0
                     conn.disconnect()
-                    conn = open(base, if (base == item.url) cookie else null, ua, null)
+                    conn = open(base, if (base == item.url) cookie else null, ua, null, if (base == item.url) item.referer else null)
                     code = conn.responseCode
                 }
                 if (code !in 200..299) {
@@ -562,6 +595,13 @@ object DownloadHub {
                             }
                         }
                     }
+                }
+                if (done <= 0) {
+                    // 防盗链 CDN 常见：HTTP 200 + Content-Length 0，没有任何异常。
+                    // 以前这种会直接记“已完成 0 B”，用户以为存下了，打开却是空文件。
+                    lastReason = "服务器返回 0 字节（多半是防盗链、需要登录或链接已失效）"
+                    try { part.delete() } catch (_: Throwable) {}
+                    continue
                 }
                 if (total > 0 && done < total) {
                     lastReason = "只下到 $done/$total 字节就断了"
@@ -608,6 +648,11 @@ object DownloadHub {
 
     /** 网页 JS 现场生成的文件（blob:) 已经落盘，补一条“已完成”记录 */
     fun addLocalFile(ctx: Context, file: File, mime: String, fromUrl: String = "") {
+        // 0 字节不可能是能用的图片/文件；别把它记成“已完成”
+        if (!file.exists() || file.length() <= 0L) {
+            try { file.delete() } catch (_: Throwable) {}
+            return
+        }
         ensureLoaded(ctx)
         val id = System.currentTimeMillis() * 10 + (seq++ % 10)
         val item = DlItem(

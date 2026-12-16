@@ -178,6 +178,7 @@ private class BlobBridge(
             val base = out.nameWithoutExtension
             val ext = out.extension.let { if (it.isEmpty()) "" else ".$it" }
             while (target.exists()) target = File(dir, "$base(${n++})$ext")
+            if (bytes.isEmpty()) throw java.io.IOException("页面返回了 0 字节，没有可保存的内容")
             if (!com.luogen.filehub.data.AtomicWrite.bytes(target, bytes)) throw java.io.IOException("写入失败")
             try { onFile(target, mime) } catch (_: Throwable) {}
             onDone("已保存：${target.name}（下载记录里也能看到）")
@@ -1170,7 +1171,9 @@ fun WebViewerScreen(
                         DownloadHub.enqueue(
                             ctx, u, p.name, p.mime,
                             CookieManager.getInstance().getCookie(u),
-                            webRef?.settings?.userAgentString ?: ""
+                            webRef?.settings?.userAgentString ?: "",
+                            // 防盗链图片必须带上“你从哪个页面点的”，否则 CDN 返回 0 字节
+                            webRef?.url
                         )
                         showDownloads = true
                         dlHint = "已加入下载：${p.name}"
