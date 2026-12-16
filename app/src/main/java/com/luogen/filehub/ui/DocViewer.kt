@@ -513,7 +513,7 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                     }
                     IconButton(onClick = {
                         val txt = runCatching { OfficeText.cacheText(ctx, file) }.getOrNull()
-                        if (txt != null) nav.push(Screen.TextView(txt.absolutePath))
+                        if (txt != null) nav.push(Screen.TextView(txt.absolutePath, readOnly = true))
                         else toast = "这个文档抽不出纯文字（可能全是图片）"
                     }) { Icon(Icons.Filled.Article, "纯文本", tint = TextMain) }
                     if (canEdit) IconButton(onClick = {

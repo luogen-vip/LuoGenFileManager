@@ -538,15 +538,28 @@ fun WebViewerScreen(
     nav: NavStack,
     path: String,
     startUrl: String? = null,
-    entryKeyOverride: String? = null
+    entryKeyOverride: String? = null,
+    sourcePath: String? = null
 ) {
     val isUrl = startUrl != null
     val ctx = androidx.compose.ui.platform.LocalContext.current
     SystemBars(dark = false)
     val file = remember(path) { File(path) }
+    // 预览页是缓存 HTML，真正要保存的源码是 sourcePath（如 .eml / .srt / .ics）。
+    // 只有原文件本身是文本时才允许“编辑网页源码”，二进制源文件就隐藏这个入口，绝不改缓存。
+    val editFile = remember(path, sourcePath) {
+        val src = sourcePath?.let { File(it) }
+        when {
+            src == null -> file
+            src.exists() && src.isFile && runCatching {
+                com.luogen.filehub.data.TypeDetect.looksText(src)
+            }.getOrDefault(false) -> src
+            else -> null
+        }
+    }
     var progress by remember { mutableStateOf(0) }
     var webRef by remember { mutableStateOf<WebView?>(null) }
-    var title by remember { mutableStateOf(file.name) }
+    var title by remember(path, sourcePath) { mutableStateOf(sourcePath?.let { File(it).name } ?: file.name) }
     var toast by remember { mutableStateOf<String?>(null) }
     var dlHint by remember { mutableStateOf<String?>(null) }
     var engineDlg by remember { mutableStateOf(false) }
@@ -759,6 +772,24 @@ fun WebViewerScreen(
     var openUrlForPick by remember { mutableStateOf("") }
     // 网页渲染进程崩过一次就 +1，用 key() 整块重建，不让整个 APP 跟着一起死
     var renderTick by remember { mutableIntStateOf(0) }
+    // 编辑保存原文件后（EML 改写、本地 HTML 直接编辑），当前预览不能还停在旧缓存上。
+    // 监听全局文件版本：重建 EML 预览页后 reload；普通本地 HTML 直接 reload。
+    var seenSourceVersion by remember { mutableIntStateOf(AppState.fileVersion) }
+    LaunchedEffect(AppState.fileVersion) {
+        if (AppState.fileVersion == seenSourceVersion) return@LaunchedEffect
+        seenSourceVersion = AppState.fileVersion
+        if (isUrl) return@LaunchedEffect
+        val src = sourcePath?.let { File(it) } ?: file
+        if (!src.exists()) return@LaunchedEffect
+        if (sourcePath != null && com.luogen.filehub.data.MailView.supports(src.name)) {
+            withContext(kotlinx.coroutines.Dispatchers.IO) {
+                try { com.luogen.filehub.data.MailView.refresh(ctx, src) } catch (_: Throwable) {}
+            }
+            try { webRef?.reload() } catch (_: Throwable) {}
+        } else if (sourcePath == null && editFile != null) {
+            try { webRef?.reload() } catch (_: Throwable) {}
+        }
+    }
     // 顶部的地址/搜索框：不用退回文件列表也能接着搜、接着开新网址
     val entryKey = remember(startUrl, path, entryKeyOverride) { entryKeyOverride ?: startUrl ?: path }
     var addr by remember { mutableStateOf(AppState.webLastUrl[entryKey] ?: startUrl ?: "") }
@@ -1895,8 +1926,9 @@ fun WebViewerScreen(
                                         }
                                     }
                                 } else {
+                                    val target = sourcePath ?: path
                                     val ok = try {
-                                        FileOps.openWithOther(ctx, path, "text/html")
+                                        FileOps.openWithOther(ctx, target, com.luogen.filehub.data.TypeDetect.mimeOf(File(target).name))
                                     } catch (_: Throwable) { false }
                                     toast = if (ok) null else "没有找到能打开这个文件的应用"
                                 }
@@ -1912,24 +1944,29 @@ fun WebViewerScreen(
                                     toast = "链接已复制"
                                 }
                             })
-                            if (!isUrl) DropdownMenuItem(text = { Text("看网页源码") }, onClick = {
-                                showMore = false
-                                if (com.luogen.filehub.data.CodeLang.of(com.luogen.filehub.model.extOf(path)) != null) {
-                                    nav.push(Screen.CodeView(path))
-                                } else {
-                                    nav.push(Screen.TextView(path))
-                                }
-                            })
-                            // HTML 不是普通只读文本：给一个直接编辑入口，保存仍走 TextView 的编码/BOM 保护
-                            if (!isUrl && file.length() <= 2L * 1024 * 1024) {
-                                DropdownMenuItem(text = { Text("编辑网页源码") }, onClick = {
+                            if (!isUrl) {
+                                val viewTarget = editFile?.absolutePath ?: path
+                                DropdownMenuItem(text = { Text(if (sourcePath != null) "看原文件源码" else "看网页源码") }, onClick = {
                                     showMore = false
-                                    nav.push(Screen.TextView(path))
+                                    if (com.luogen.filehub.data.CodeLang.of(com.luogen.filehub.model.extOf(viewTarget)) != null) {
+                                        nav.push(Screen.CodeView(viewTarget))
+                                    } else {
+                                        nav.push(Screen.TextView(viewTarget))
+                                    }
+                                })
+                            }
+                            // HTML/EML 等文本源文件：给一个直接编辑入口，保存仍走 TextView 的编码/BOM 保护。
+                            // 生成的缓存页不在这里编辑，否则重开原文件时又会被原文件覆盖。
+                            if (!isUrl && editFile != null && editFile.length() <= 2L * 1024 * 1024) {
+                                DropdownMenuItem(text = { Text(if (sourcePath != null) "编辑原文件源码" else "编辑网页源码") }, onClick = {
+                                    showMore = false
+                                    nav.push(Screen.TextView(editFile.absolutePath))
                                 })
                             }
                             if (!isUrl) DropdownMenuItem(text = { Text("分享这个文件") }, onClick = {
                                 showMore = false
-                                FileOps.share(ctx, listOf(FileItem(path = path, name = file.name, mime = "text/html")))
+                                val share = sourcePath ?: path
+                                FileOps.share(ctx, listOf(FileItem(path = share, name = File(share).name, mime = com.luogen.filehub.data.TypeDetect.mimeOf(File(share).name))))
                             })
                         }
                     }

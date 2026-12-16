@@ -47,7 +47,37 @@ object MailView {
         sb.append("<div class=\"k\">正文</div><div class=\"body\">")
         sb.append(sanitize(m.bodyHtml))
         sb.append("</div></body></html>")
-        val out = File(File(ctx.cacheDir, "mailview").apply { mkdirs() }, f.name.hashCode().toString() + ".html")
+        val out = cacheOut(ctx, f)
+        AtomicWrite.text(out, sb.toString())
+        return out.absolutePath
+    }
+
+    private fun cacheOut(ctx: android.content.Context, f: File): File =
+        File(File(ctx.cacheDir, "mailview").apply { mkdirs() }, f.name.hashCode().toString() + ".html")
+
+    /**
+     * 编辑过原 .eml 之后重新生成预览。
+     * 如果文件已经不是合法邮件（用户把内容整段替换成普通文字），就退化成“原文”页，
+     * 绝不继续显示上一次的旧邮件缓存。
+     */
+    fun refresh(ctx: android.content.Context, f: File): String? {
+        // .msg 是二进制复合文档，预览页是结构说明而不是缓存 HTML，绝不重写成原文。
+        if (f.name.substringAfterLast('.', "").lowercase() == "msg") return null
+        val fresh = page(ctx, f)
+        if (fresh != null) return fresh
+        val raw = try {
+            if (f.length() > 64L * 1024 * 1024) return null
+            String(f.readBytes(), Charsets.UTF_8)
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        val sb = StringBuilder()
+        sb.append(htmlHead(f.name))
+        sb.append("<h1>").append(esc(f.name)).append("</h1>")
+        sb.append("<div class=\"k\">原文（当前内容不是标准邮件格式）</div>")
+        sb.append("<pre class=\"body\" style=\"white-space:pre-wrap\">").append(esc(raw)).append("</pre>")
+        sb.append("</body></html>")
+        val out = cacheOut(ctx, f)
         AtomicWrite.text(out, sb.toString())
         return out.absolutePath
     }

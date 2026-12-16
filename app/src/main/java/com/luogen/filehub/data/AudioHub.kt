@@ -195,6 +195,9 @@ object AudioHub {
     private var lastSkipPath = ""
     private var lastSkipAt = 0L
 
+    /** 同一个播放列表只提醒一次“队列里有 N 首打不开”；点了别的歌不再反复弹 */
+    private var lastQueueWarnKey = ""
+
     private fun skipToast(path: String, msg: String) {
         val now = System.currentTimeMillis()
         if (path == lastSkipPath && now - lastSkipAt < 3500) return
@@ -320,30 +323,14 @@ object AudioHub {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY) {
-                    duration = p.duration.coerceAtLeast(0)
-                    // 几字节/几十 KB 的假音频能被容器识别成 READY，但时长是 0:00，会一直干等。
-                    // 这种只在文件极小且时长 0 时跳过，正常短音频大于 64KB 不受影响。
                     val cur = currentPath()
-                    // prepare() 后即使 playWhenReady=false 也会进 READY；这时绝不能自动跳下一首，
-                    // 更不能再 p.play()，否则用户一进 App 首页就会看到“正在播”和“播放失败，已跳过”。
-                    if (p.playWhenReady && duration <= 0L && cur != null && File(cur).length() < 65536L) {
-                        val canNext = try { p.mediaItemCount > 1 && p.hasNextMediaItem() } catch (_: Throwable) { false }
-                        if (canNext) {
-                            skipToast(cur, "《${titleOf(cur)}》时长 0:00，可能不是有效音频，已跳过")
-                            try {
-                                p.seekToNextMediaItem()
-                                playing = true
-                                revive(p)
-                                p.play()
-                            } catch (_: Throwable) {}
-                        } else {
-                            playing = false
-                            pausedAt = cur
-                            position = 0
-                            duration = 0
-                            toastMain("《${titleOf(cur)}》时长 0:00，文件可能已损坏，播放不了")
-                        }
-                    }
+                    val pd = p.duration.coerceAtLeast(0)
+                    // AMR/部分短音频在 READY 这一刻 duration 还是 TIME_UNSET，几十毫秒后才会补上。
+                    // 这里只做“补时长”，绝不再拿 duration=0 去判断文件坏了：
+                    // 真的坏文件会走 onPlayerError 自动跳过，正常能播的文件不能误报成 0:00/损坏。
+                    duration = if (pd > 0L) pd
+                    else if (cur != null) com.luogen.filehub.data.AudioBridge.durationMs(File(cur))
+                    else 0L
                 }
                 pushState()
                 refreshNotification()
@@ -363,17 +350,8 @@ object AudioHub {
                     refreshNotification()
                     return
                 }
-                val canNext = try { p.mediaItemCount > 1 && p.hasNextMediaItem() } catch (_: Throwable) { false }
-                if (canNext) {
-                    skipToast(cur, if (isLocked) "《${titleOf(cur)}》是加密音频，已跳过"
-                    else "《${titleOf(cur)}》播放失败，已跳过")
-                    try {
-                        p.seekToNextMediaItem()
-                        playing = true
-                        revive(p)
-                        p.play()
-                    } catch (_: Throwable) {}
-                } else {
+
+                fun stopOnFailure() {
                     playing = false
                     pausedAt = cur
                     position = 0
@@ -383,6 +361,36 @@ object AudioHub {
                     toastMain(if (isLocked) "《${titleOf(cur)}》是加密音频，播不了"
                     else "《${titleOf(cur)}》播放失败：文件可能损坏或不是真正的音频")
                 }
+
+                fun skipNow() {
+                    skipToast(cur, if (isLocked) "《${titleOf(cur)}》是加密音频，已跳过"
+                    else "《${titleOf(cur)}》播放失败，已跳过")
+                    try {
+                        p.seekToNextMediaItem()
+                        playing = true
+                        revive(p)
+                        p.play()
+                    } catch (_: Throwable) {}
+                }
+
+                fun trySkip(attempt: Int) {
+                    val canNext = try { p.mediaItemCount > 1 && p.hasNextMediaItem() } catch (_: Throwable) { false }
+                    if (canNext) {
+                        skipNow()
+                        return
+                    }
+                    // 队列是“先出声、后台再补”的：第一首刚报错时，后面的条目可能还没 add 完。
+                    // 等一下再判断，别因为这一瞬间只有 1 个 item 就停在坏文件上不动。
+                    if (attempt < 2 && p.mediaItemCount <= 1 && playlist.size > 1) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                            if (!p.playWhenReady || currentPath() != cur) return@postDelayed
+                            trySkip(attempt + 1)
+                        }, 600L * (attempt + 1))
+                        return
+                    }
+                    stopOnFailure()
+                }
+                trySkip(0)
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -413,7 +421,8 @@ object AudioHub {
                     return
                 }
                 index = p.currentMediaItemIndex.coerceAtLeast(0)
-                duration = p.duration.coerceAtLeast(0)
+                val pd = p.duration.coerceAtLeast(0)
+                duration = if (pd > 0L) pd else nowPath?.let { com.luogen.filehub.data.AudioBridge.durationMs(File(it)) } ?: 0L
                 position = 0
                 saveState()
                 pushState()
@@ -544,7 +553,15 @@ object AudioHub {
                     p.addMediaItems(newPlay.drop(1).map { MediaItem.fromUri(Uri.fromFile(File(it))) })
                 }
                 applyRepeat(p)
-                if (broken > 0) toastMain("队列里有 $broken 首打不开（格式不支持或文件损坏），已跳过")
+                if (broken > 0) {
+                    // 同一个列表点来点去只提示一次；列表里加了新歌、换了列表才重新提示
+                    val key = effective.map { com.luogen.filehub.data.Lgx.containerOf(it) }
+                        .toSortedSet().joinToString("\u0000")
+                    if (key != lastQueueWarnKey) {
+                        lastQueueWarnKey = key
+                        toastMain("队列里有 $broken 首打不开（格式不支持或文件损坏），已跳过")
+                    }
+                }
                 saveState(); pushState(); refreshNotification()
             }
         }

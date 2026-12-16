@@ -71,8 +71,8 @@ private fun ScreenBody(ctx: Context, nav: NavStack, repo: FileRepo, s: Screen) {
         is Screen.VideoView -> VideoViewerScreen(nav, s.paths, s.start, s.scope)
         is Screen.AudioView -> AudioViewerScreen(nav, s.paths, s.start, s.autoPlay)
         is Screen.ExternalVideo -> ExternalVideoScreen(nav, s.uri, s.name)
-        is Screen.TextView -> TextViewerScreen(nav, s.path)
-        is Screen.WebView -> WebViewerScreen(nav, s.path)
+        is Screen.TextView -> TextViewerScreen(nav, s.path, readOnly = s.readOnly)
+        is Screen.WebView -> WebViewerScreen(nav, s.path, sourcePath = s.sourcePath)
         // 外部链接再次送进来时，用 id 重新建一个 WebViewer，避免旧页面被复用后
         // 只弹“正在打开网页”但内容不刷新
         is Screen.WebUrl -> androidx.compose.runtime.key(s.id) {
