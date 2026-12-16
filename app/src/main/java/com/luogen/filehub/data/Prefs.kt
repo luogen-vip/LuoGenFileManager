@@ -30,12 +30,23 @@ object Prefs {
         return buildString { repeat(12) { append(chars[rnd.nextInt(chars.length)]) } }
     }
 
+    /** 给设置页的“重新生成”按钮用；生成的 12 位密码只保存在本机。 */
+    fun newFtpPassword(): String = randomPassword()
+
     fun ftpSettings(c: Context): FtpSettings {
         val defRoot = android.os.Environment.getExternalStorageDirectory().absolutePath
         val savedPass = sp.getString("ftp_pass", null)
-        // 旧版的固定默认密码 123456 等同于公开可读，首次升级自动换成随机密码
-        val pass = if (!savedPass.isNullOrBlank() && savedPass != "123456") savedPass else {
-            randomPassword().also { sp.edit().putString("ftp_pass", it).apply() }
+        val migrated = sp.getBoolean("ftp_pass_migrated", false)
+        // 只迁移一次：旧版固定默认密码 123456 等同于公开可读。
+        // 用户后来主动把密码改成 123456 时不能再偷偷换掉，否则下次打开界面密码就“变了”。
+        val pass = when {
+            savedPass.isNullOrBlank() -> randomPassword().also {
+                sp.edit().putString("ftp_pass", it).putBoolean("ftp_pass_migrated", true).apply()
+            }
+            !migrated && savedPass == "123456" -> randomPassword().also {
+                sp.edit().putString("ftp_pass", it).putBoolean("ftp_pass_migrated", true).apply()
+            }
+            else -> savedPass
         }
         return FtpSettings(
             port = sp.getInt("ftp_port", 2121),
@@ -52,6 +63,7 @@ object Prefs {
             putInt("ftp_port", s.port)
             putString("ftp_user", s.user)
             putString("ftp_pass", s.pass)
+            putBoolean("ftp_pass_migrated", true)
             putBoolean("ftp_anon", s.anonymous)
             putBoolean("ftp_ro", s.readOnly)
             putString("ftp_root", s.root)
