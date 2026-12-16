@@ -47,7 +47,7 @@ import java.io.File
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun TextViewerScreen(nav: NavStack, path: String) {
+fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
     val ctx = LocalContext.current
     val file = remember(path) { File(path) }
     // 大文件走分块编辑器：能看也能改，不会因为字数多把主线程卡死
@@ -107,7 +107,7 @@ fun TextViewerScreen(nav: NavStack, path: String) {
             // 超过 128 KB 就不给编辑了：几十万字的输入框一样会卡主线程，只读预览更稳
             val big = file.length() > 128L * 1024
             withContext(Dispatchers.Main) {
-                editable = !big && !cut
+                editable = !big && !cut && !readOnly
                 binary = !ok
                 truncated = cut
                 bigFile = big
@@ -149,6 +149,7 @@ fun TextViewerScreen(nav: NavStack, path: String) {
                         Text(
                             "${file.length().toSizeText()} · " + when {
                                 editing -> "编辑中（未保存）"
+                                readOnly -> "预览缓存 · 只读（改动不会写回原文件）"
                                 bigFile || truncated -> "大文件 · 只读预览"
                                 binary -> "乱码/二进制 · 可编辑"
                                 else -> "可编辑文本"
@@ -218,7 +219,9 @@ fun TextViewerScreen(nav: NavStack, path: String) {
                 !editable -> Column(Modifier.fillMaxSize()) {
                     Surface(color = WarnAmber.copy(alpha = 0.12f)) {
                         Text(
-                            if (bigFile || truncated)
+                            if (readOnly)
+                                "这是从原文件生成的预览缓存，只读显示；这里保存不会写回原文件，要改内容请打开原文件。"
+                            else if (bigFile || truncated)
                                 "文件较大（${file.length().toSizeText()}），已切换为只读预览，只显示前 2 MB。大文件逐段渲染，不会卡住；需要完整编辑请用电脑端或其他编辑器。"
                             else
                                 "这个文件可能是二进制或特殊编码，下面是按文本方式直接显示的内容，出现乱码是正常的；不能在这里编辑。",
@@ -485,37 +488,9 @@ fun PdfViewerScreen(nav: NavStack, path: String) {
 private fun PdfPages(renderer: PdfRenderer, pageCount: Int, lock: Any) {
     // 限制单页渲染宽度：一页 3000px 的 ARGB 位图就要 50 MB，翻两页就容易被系统杀掉
     val widthPx = with(LocalDensity.current) { 1000.dp.roundToPx() }.coerceAtMost(1600)
-    // 双指缩放 + 放大后拖动；缩小时仍然是正常上下翻页
-    var scale by remember { mutableStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
-    var size by remember { mutableStateOf(IntSize.Zero) }
-    val ts = rememberTransformableState { zoomChange, panChange, _ ->
-        val ns = (scale * zoomChange).coerceIn(1f, 4f)
-        val mx = (size.width * (ns - 1f) / 2f).coerceAtLeast(0f)
-        val my = (size.height * (ns - 1f) / 2f).coerceAtLeast(0f)
-        offset = if (ns <= 1.01f) {
-            Offset.Zero
-        } else {
-            Offset(
-                (offset.x + panChange.x).coerceIn(-mx, mx),
-                (offset.y + panChange.y).coerceIn(-my, my)
-            )
-        }
-        scale = ns
-    }
-    Box(
-        Modifier.fillMaxSize().clipToBounds().onSizeChanged { size = it }
-    ) {
+    Box(Modifier.fillMaxSize()) {
         LazyColumn(
-            Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = offset.x
-                    translationY = offset.y
-                }
-                .transformable(ts, canPan = { scale > 1.01f }),
+            Modifier.fillMaxSize(),
             contentPadding = PaddingValues(10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -526,10 +501,26 @@ private fun PdfPages(renderer: PdfRenderer, pageCount: Int, lock: Any) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PdfPage(renderer: PdfRenderer, index: Int, widthPx: Int, lock: Any) {
     var bmp by remember(index) { mutableStateOf<Bitmap?>(null) }
     var failed by remember(index) { mutableStateOf(false) }
+    // 每一页自己缩放：缩小时单指仍然翻页；放大后单指拖动就是移动这一页，
+    // 不会再和外面列表的上下滑动抢手势（以前整列一起放大，移动范围只有半个屏幕，很难用）。
+    var scale by remember(index) { mutableStateOf(1f) }
+    var offset by remember(index) { mutableStateOf(Offset.Zero) }
+    var boxSize by remember(index) { mutableStateOf(IntSize.Zero) }
+    val ts = rememberTransformableState { zoomChange, panChange, _ ->
+        val ns = (scale * zoomChange).coerceIn(1f, 5f)
+        val mx = (boxSize.width * (ns - 1f) / 2f).coerceAtLeast(0f)
+        val my = (boxSize.height * (ns - 1f) / 2f).coerceAtLeast(0f)
+        offset = if (ns <= 1.01f) Offset.Zero else Offset(
+            (offset.x + panChange.x).coerceIn(-mx, mx),
+            (offset.y + panChange.y).coerceIn(-my, my)
+        )
+        scale = ns
+    }
     LaunchedEffect(index, widthPx) {
         val page1: Bitmap? = withContext(Dispatchers.IO) {
             try {
@@ -550,10 +541,20 @@ private fun PdfPage(renderer: PdfRenderer, index: Int, widthPx: Int, lock: Any) 
         if (page1 != null) bmp = page1 else failed = true
     }
     Column(Modifier.fillMaxWidth()) {
-        Text("第 ${index + 1} 页", color = TextDim, fontSize = 11.sp)
+        Text("第 ${index + 1} 页" + (if (scale > 1.01f) " · 双指缩放，单指拖动查看" else ""), color = TextDim, fontSize = 11.sp)
         Spacer(Modifier.height(4.dp))
         Box(
-            Modifier.fillMaxWidth().background(SurfaceDark, RoundedCornerShape(6.dp)),
+            Modifier.fillMaxWidth()
+                .clipToBounds()
+                .onSizeChanged { boxSize = it }
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                }
+                .transformable(ts, canPan = { scale > 1.01f })
+                .background(SurfaceDark, RoundedCornerShape(6.dp)),
             contentAlignment = Alignment.Center
         ) {
             val b = bmp
@@ -564,5 +565,4 @@ private fun PdfPage(renderer: PdfRenderer, index: Int, widthPx: Int, lock: Any) 
             }
         }
     }
-
 }

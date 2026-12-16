@@ -669,9 +669,10 @@ sealed class Screen {
     data class AudioView(val paths: List<String>, val start: Int, val autoPlay: Boolean = true) : Screen()
     /** 视频直接播放外部传来的 content:// 地址，不复制、不占空间 */
     data class ExternalVideo(val uri: String, val name: String) : Screen()
-    data class TextView(val path: String) : Screen()
+    data class TextView(val path: String, val readOnly: Boolean = false) : Screen()
     // 本地网页：用内置 WebView 真渲染（可切源码、可外部浏览器打开、可分享）
-    data class WebView(val path: String) : Screen()
+    // sourcePath：由 EML/字幕等原文件生成的缓存网页；源码编辑必须写回原文件，不能改缓存
+    data class WebView(val path: String, val sourcePath: String? = null) : Screen()
     /** 直接看一个网址（搜索、粘贴链接用），不落地文件 */
     data class WebUrl(val url: String, val id: Long = System.nanoTime()) : Screen()
     // 文档：docx/xlsx/pptx/odt/rtf/doc 还原排版后用 WebView 渲染，可富文本编辑另存
@@ -732,8 +733,8 @@ private fun Screen.route(): String = when (this) {
     is Screen.VideoView -> "video|" + scope + "|" + enc(paths.getOrNull(start) ?: paths.firstOrNull().orEmpty())
     is Screen.AudioView -> "audio|" + start
     is Screen.ExternalVideo -> "extvideo|" + enc(uri) + "|" + enc(name)
-    is Screen.TextView -> "text|" + enc(path)
-    is Screen.WebView -> "web|" + enc(path)
+    is Screen.TextView -> "text|" + enc(path) + (if (readOnly) "|ro" else "")
+    is Screen.WebView -> "web|" + enc(path) + "|" + enc(sourcePath ?: "")
     is Screen.WebUrl -> "weburl|" + enc(url)
     is Screen.DocView -> "doc|" + enc(path)
     is Screen.PdfView -> "pdf|" + enc(path)
@@ -794,8 +795,13 @@ private fun routeToScreen(route: String): Screen? {
             if (hub.playlist.isEmpty()) null else Screen.AudioView(hub.playlist, hub.index.coerceIn(0, hub.playlist.size - 1), autoPlay = false)
         }
         "appclean" -> path(1)?.let { Screen.AppClean(it) }
-        "text" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.TextView(it.absolutePath) }
-        "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.WebView(it.absolutePath) }
+        "text" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let {
+            Screen.TextView(it.absolutePath, path(2) == "ro")
+        }
+        "web" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let {
+            val src = path(2)?.takeIf { p -> p.isNotBlank() }?.let { p -> File(dec(p)) }?.absolutePath
+            Screen.WebView(it.absolutePath, src)
+        }
         "weburl" -> path(1)?.let { Screen.WebUrl(it) }
         "splitinstall" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.SplitInstall(it.absolutePath) }
         "doc" -> path(1)?.let { File(it) }?.takeIf { it.exists() && it.isFile }?.let { Screen.DocView(it.absolutePath) }
@@ -974,7 +980,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.MailView.supports(item.name)) {
         val page = try { com.luogen.filehub.data.MailView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -982,7 +988,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.EbookView.supports(item.name)) {
         val page = try { com.luogen.filehub.data.EbookView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -999,7 +1005,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                     val diag = try {
                         com.luogen.filehub.data.ComicView.diagnose(ctx.applicationContext, file)
                     } catch (_: Throwable) { null }
-                    if (diag != null) nav.push(Screen.WebView(diag))
+                    if (diag != null) nav.push(Screen.WebView(diag, file.absolutePath))
                     else android.widget.Toast.makeText(ctx, "这个漫画包解不开，也没读出目录", android.widget.Toast.LENGTH_LONG).show()
                 }
             }
@@ -1016,7 +1022,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.CertView.supports(item.name)) {
         val page = try { com.luogen.filehub.data.CertView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -1024,7 +1030,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.LinkView.supports(item.name)) {
         val page = try { com.luogen.filehub.data.LinkView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -1032,7 +1038,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.SubtitleView.supports(item.name)) {
         val page = try { com.luogen.filehub.data.SubtitleView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -1040,7 +1046,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.NetCapture.supports(item.name)) {
         val page = try { com.luogen.filehub.data.NetCapture.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -1048,7 +1054,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.GeoView.supports(item.name)) {
         val page = try { com.luogen.filehub.data.GeoView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -1061,7 +1067,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.MobiText.supports(item.name)) {
         val page = try { com.luogen.filehub.data.MobiText.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -1073,7 +1079,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         val drm = if (com.luogen.filehub.data.Lgx.isLgx(file)) null else
             try { com.luogen.filehub.data.DrmAudio.probe(item.name, file) } catch (_: Throwable) { null }
         if (drm != null && drm.locked) {
-            nav.push(Screen.WebView(com.luogen.filehub.data.DrmAudio.page(ctx, file.absolutePath, drm)))
+            nav.push(Screen.WebView(com.luogen.filehub.data.DrmAudio.page(ctx, file.absolutePath, drm), file.absolutePath))
             return
         }
         // 先按真实内容判断：WMA/SPX/ALAC、压缩的 AIFC/CAF 直接讲原因，不塞给播放器
@@ -1096,7 +1102,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
         // 系统解码器放不了的（ape/wv/wma/aiff/au…）：给波形或标签，并写清为什么没直接播
         val page = try { com.luogen.filehub.data.AudioView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -1117,7 +1123,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.XcfView.supports(item.name)) {
         val page = try { com.luogen.filehub.data.XcfView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -1125,14 +1131,14 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.DjvuView.supports(item.name)) {
         val page = try { com.luogen.filehub.data.DjvuView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
     // 日历 .ics / 通讯录 .vcf
     val cardPage = try { com.luogen.filehub.data.TextExtra.cardPage(ctx, file) } catch (_: Throwable) { null }
     if (cardPage != null) {
-        nav.push(Screen.WebView(cardPage))
+        nav.push(Screen.WebView(cardPage, file.absolutePath))
         return
     }
     // 3D 模型：可旋转缩放查看（必须排在结构说明前面，否则 dae/3mf 会被结构页截走）
@@ -1144,7 +1150,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.BinaryInfo.supports(item.name)) {
         val page = try { com.luogen.filehub.data.BinaryInfo.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page))
+            nav.push(Screen.WebView(page, file.absolutePath))
             return
         }
     }
@@ -1161,7 +1167,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.FormatMore.supports(item.name)) {
         val page = try { com.luogen.filehub.data.FormatMore.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page.absolutePath))
+            nav.push(Screen.WebView(page.absolutePath, file.absolutePath))
             return
         }
     }
@@ -1184,7 +1190,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.SqliteView.supports(file, item.name)) {
         val page = try { com.luogen.filehub.data.SqliteView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page.absolutePath))
+            nav.push(Screen.WebView(page.absolutePath, file.absolutePath))
             return
         }
     }
@@ -1192,7 +1198,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
     if (com.luogen.filehub.data.DeepView.supports(item.name)) {
         val page = try { com.luogen.filehub.data.DeepView.page(ctx, file) } catch (_: Throwable) { null }
         if (page != null) {
-            nav.push(Screen.WebView(page.absolutePath))
+            nav.push(Screen.WebView(page.absolutePath, file.absolutePath))
             return
         }
     }
@@ -1226,7 +1232,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                 // 不要硬塞给播放器显示 0:00，能出波形/标签就给页面，不能就明说
                 val page = try { com.luogen.filehub.data.AudioView.page(ctx, file) } catch (_: Throwable) { null }
                 if (page != null) {
-                    nav.push(Screen.WebView(page))
+                    nav.push(Screen.WebView(page, file.absolutePath))
                 } else {
                     android.widget.Toast.makeText(ctx, "这个音频格式内置播放器放不了：${item.name}", android.widget.Toast.LENGTH_LONG).show()
                 }
@@ -1293,7 +1299,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             if (com.luogen.filehub.data.OfficeText.supports(probeName)) {
                 val txt = com.luogen.filehub.data.OfficeText.cacheText(ctx, file)
                 if (txt != null) {
-                    nav.push(Screen.TextView(txt.absolutePath))
+                    nav.push(Screen.TextView(txt.absolutePath, readOnly = true))
                     return
                 }
                 android.widget.Toast.makeText(
@@ -1349,7 +1355,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             if (com.luogen.filehub.data.CsvHtml.supports(probeName) && file.length() in 1..(16L * 1024 * 1024)) {
                 val page = try { com.luogen.filehub.data.CsvHtml.page(ctx, file) } catch (_: Throwable) { null }
                 if (page != null) {
-                    nav.push(Screen.WebView(page.absolutePath))
+                    nav.push(Screen.WebView(page.absolutePath, file.absolutePath))
                     return
                 }
             }
@@ -1367,7 +1373,7 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
                     val page = try {
                         com.luogen.filehub.data.FileIntro.page(ctx, file)
                     } catch (_: Throwable) { null }
-                    if (page != null) nav.push(Screen.WebView(page.absolutePath))
+                    if (page != null) nav.push(Screen.WebView(page.absolutePath, file.absolutePath))
                     else android.widget.Toast.makeText(
                         ctx, "这个文件读不出来：可能被删除、没有权限，或存储卡已拔出", android.widget.Toast.LENGTH_LONG
                     ).show()

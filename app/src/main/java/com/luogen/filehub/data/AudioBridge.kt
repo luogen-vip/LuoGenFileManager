@@ -3,6 +3,7 @@ package com.luogen.filehub.data
 import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import java.io.File
 
 /**
@@ -81,6 +82,49 @@ object AudioBridge {
         } finally {
             try { ex?.release() } catch (_: Throwable) {}
         }
+    }
+
+
+    // 播放器 READY 时 duration 偶尔还是 TIME_UNSET（AMR、部分短视频/录音常见）。
+    // 这里用系统读取器补一个真实时长，只用于显示，绝不拿它判断文件损坏。
+    private val durationCache = HashMap<String, Long>()
+    private val durationLock = Any()
+
+    fun durationMs(f: File): Long = synchronized(durationLock) {
+        val key = f.absolutePath + "|" + f.length() + "|" + f.lastModified()
+        durationCache[key]?.let { return it }
+        var ms = 0L
+        try {
+            val ex = MediaExtractor()
+            try {
+                ex.setDataSource(f.absolutePath)
+                for (i in 0 until ex.trackCount) {
+                    val fmt = ex.getTrackFormat(i)
+                    val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (!mime.startsWith("audio/")) continue
+                    if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                        ms = fmt.getLong(MediaFormat.KEY_DURATION) / 1000L
+                    }
+                    break
+                }
+            } finally {
+                try { ex.release() } catch (_: Throwable) {}
+            }
+            if (ms <= 0L) {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(f.absolutePath)
+                    ms = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                } finally {
+                    try { mmr.release() } catch (_: Throwable) {}
+                }
+            }
+        } catch (_: Throwable) {
+            ms = 0L
+        }
+        if (durationCache.size > 200) durationCache.clear()
+        durationCache[key] = ms.coerceAtLeast(0L)
+        ms.coerceAtLeast(0L)
     }
 
     /** 准备可播放路径：PCM 容器先桥接成 WAV，其余原样返回 */
