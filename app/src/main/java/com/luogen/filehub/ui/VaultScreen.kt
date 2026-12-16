@@ -61,10 +61,8 @@ import kotlin.math.sqrt
 
 @Composable
 fun VaultScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
-    // 退出保险箱时清掉解密预览留下的明文缓存
-    DisposableEffect(Unit) {
-        onDispose { runCatching { File(ctx.cacheDir, "vault_preview").deleteRecursively() } }
-    }
+    // 不能在 VaultScreen 一离开组合就删明文：解密预览会 push 到文本/视频/PDF 查看页，
+    // VaultScreen 立刻 dispose，查看器异步读取时文件已经没了。清理改到“锁定/退出保险箱”回调。
     var key by remember { mutableStateOf<SecretKey?>(AppState.vaultKey) }
     val k = key
     if (k == null) {
@@ -83,6 +81,8 @@ fun VaultScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
         VaultContent(ctx, nav, repo, k) {
             key = null
             AppState.vaultKey = null
+            runCatching { File(ctx.cacheDir, "vault_preview").deleteRecursively() }
+            runCatching { File(ctx.cacheDir, "decrypted").deleteRecursively() }
         }
     }
 }

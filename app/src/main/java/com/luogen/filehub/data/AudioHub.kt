@@ -197,6 +197,8 @@ object AudioHub {
 
     /** 同一个播放列表只提醒一次“队列里有 N 首打不开”；点了别的歌不再反复弹 */
     private var lastQueueWarnKey = ""
+    /** 连续跳过的坏文件数：达到队列长度说明整队都坏了，必须停，不能在循环模式里无限重试 */
+    private var skipFailStreak = 0
 
     private fun skipToast(path: String, msg: String) {
         val now = System.currentTimeMillis()
@@ -294,6 +296,8 @@ object AudioHub {
         appCtx = ctx.applicationContext
         player?.let { return it }
         val p = ExoPlayer.Builder(ctx.applicationContext).build()
+        // 拔耳机/蓝牙断开时应自动暂停，而不是突然外放
+        try { p.setHandleAudioBecomingNoisy(true) } catch (_: Throwable) {}
         // 正确处理音频焦点：别的应用抢声音时暂停，回来点播放能重新拿到焦点继续
         try {
             p.setAudioAttributes(
@@ -323,6 +327,8 @@ object AudioHub {
 
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY) {
+                    // 有文件真正进入 READY，说明队列里还有能播的，连续失败计数归零
+                    skipFailStreak = 0
                     val cur = currentPath()
                     val pd = p.duration.coerceAtLeast(0)
                     // AMR/部分短音频在 READY 这一刻 duration 还是 TIME_UNSET，几十毫秒后才会补上。
@@ -362,23 +368,33 @@ object AudioHub {
                     else "《${titleOf(cur)}》播放失败：文件可能损坏或不是真正的音频")
                 }
 
-                fun skipNow() {
+                fun skipNow(): Boolean {
+                    val n = try { p.mediaItemCount } catch (_: Throwable) { 0 }
+                    val ci = try { p.currentMediaItemIndex } catch (_: Throwable) { 0 }
+                    val repeatAll = try {
+                        p.repeatMode == Player.REPEAT_MODE_ALL || repeatMode == 2
+                    } catch (_: Throwable) { repeatMode == 2 }
+                    // hasNextMediaItem 在单曲循环/列表循环时也会返回 true，可能又指回当前坏条目。
+                    // 这里显式算目标索引，确保每次跳过都真的往前走。
+                    val hasNext = n > 1 && (ci < n - 1 || repeatAll)
+                    if (!hasNext) return false
+                    skipFailStreak++
+                    if (skipFailStreak >= n) return false
+                    val target = if (ci < n - 1) ci + 1 else 0
                     skipToast(cur, if (isLocked) "《${titleOf(cur)}》是加密音频，已跳过"
                     else "《${titleOf(cur)}》播放失败，已跳过")
                     try {
-                        p.seekToNextMediaItem()
+                        p.seekTo(target, 0)
                         playing = true
                         revive(p)
                         p.play()
                     } catch (_: Throwable) {}
+                    return true
                 }
 
                 fun trySkip(attempt: Int) {
-                    val canNext = try { p.mediaItemCount > 1 && p.hasNextMediaItem() } catch (_: Throwable) { false }
-                    if (canNext) {
-                        skipNow()
-                        return
-                    }
+                    // 先真的尝试前进；单曲循环/列表循环不会再原地重试同一个坏条目。
+                    if (skipNow()) return
                     // 队列是“先出声、后台再补”的：第一首刚报错时，后面的条目可能还没 add 完。
                     // 等一下再判断，别因为这一瞬间只有 1 个 item 就停在坏文件上不动。
                     if (attempt < 2 && p.mediaItemCount <= 1 && playlist.size > 1) {
@@ -485,6 +501,7 @@ object AudioHub {
      * 3) 其余条目后台解析后按顺序追加到播放器，不打断正在响的这一首。
      */
     fun play(rawList: List<String>, i: Int, ctx: Context) {
+        skipFailStreak = 0
         if (rawList.isEmpty()) return
         val app = ctx.applicationContext
         val gen = ++playGen

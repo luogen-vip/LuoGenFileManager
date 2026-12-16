@@ -225,6 +225,9 @@ object DownloadHub {
         ensureLoaded(ctx)
         val d = list.firstOrNull { it.id == id } ?: return
         if (d.status == DlItem.RUN) return
+        // 连点两次重试时，第一次的协程可能还没来得及把状态写成 RUN；
+        // 用 jobs 里是否还有活任务兜底，避免两个协程同时写同一个 .part。
+        if (jobs[id]?.isActive == true) return
         update(id) { it.copy(status = DlItem.WAIT, err = null) }
         // 重试必须带上原来那份 Cookie/UA，登录才能下的文件才下得动
         start(ctx, d.copy(status = DlItem.WAIT, err = null), d.cookie, d.ua)
@@ -299,7 +302,8 @@ object DownloadHub {
         n = n.map { c -> if (c.code < 32 || c in "\u0000:*?\"<>|") '_' else c }.joinToString("")
         n = n.trim().trimEnd('.')
         if (n.isEmpty() || n == "." || n == "..") n = "文件_$id"
-        return n.take(180)
+        // Android 名字上限是 255 字节，不是 180 个字符：180 个汉字会直接超长失败。
+        return NameSanitizer.file(n, "文件_$id", 180)
     }
 
     private fun start(ctx: Context, item: DlItem, cookie: String?, ua: String?) {

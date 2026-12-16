@@ -459,13 +459,20 @@ object RemoteHub {
             val c = if (secure) org.apache.commons.net.ftp.FTPSClient(implicitTls) else org.apache.commons.net.ftp.FTPClient()
             c.connectTimeout = 12000
             c.defaultTimeout = 20000
+            // commons-net 在 connect() 内部就按当时的 controlEncoding 创建控制通道 Reader/Writer；
+            // 连接后再改对本条连接不生效，必须放到 connect 前面。
+            c.controlEncoding = "UTF-8"
             c.connect(reachableAddress(e.host, port), port)
             if (secure) {
                 try { (c as org.apache.commons.net.ftp.FTPSClient).execPBSZ(0L); c.execPROT("P") } catch (_: Throwable) {}
             }
-            c.controlEncoding = "UTF-8"
             val ok = c.login(e.user.ifBlank { "anonymous" }, e.pass.ifBlank { if (e.user.isBlank()) "anonymous@" else "" })
-            if (!ok) throw RuntimeException("login failed ${c.replyString}")
+            if (!ok) {
+                // 登录失败也必须断开控制连接；否则每次输错密码都留一个 socket/线程在后台。
+                try { c.logout() } catch (_: Throwable) {}
+                try { c.disconnect() } catch (_: Throwable) {}
+                throw RuntimeException("login failed " + c.replyString)
+            }
             // 登录后再开被动模式（有些服务器在登录前改模式会被重置）
             c.enterLocalPassiveMode()
             c.setDataTimeout(20000)

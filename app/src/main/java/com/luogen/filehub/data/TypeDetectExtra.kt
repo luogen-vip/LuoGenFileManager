@@ -46,7 +46,9 @@ object TypeDetectExtra {
         "taz", "lzop", "lzo", "sz", "arc", "ark", "bh", "paq", "zpaq", "lrz", "lzip",
         "msi", "msp", "msm", "appx", "appxbundle", "msix", "msixbundle", "vsix", "nupkg",
         "xpi", "gem", "ipa", "hap", "hsp", "apkl", "xap", "appxupload", "mpkg", "run",
-        "ima", "vfd", "dsk", "adf", "d64", "d71", "d81", "st", "msa", "atr", "cas",
+        // 软盘/磁盘镜像是“镜像”，不是压缩包；放这里会被解压器当压缩包打开并报错。
+        // adf/d64/d71/d81/atr 等由下面的镜像扩展名表接管。
+
         "tap", "tzx", "cpr", "rpm2", "pk3", "pk4", "wad", "pak", "vpk", "bsa", "ba2",
         "love2", "nut2", "rpa2", "sb3", "oxt", "odc", "odf", "odg", "odi", "odm",
         "sdc", "sxc", "sfc", "tz2", "txz2", "tlz2", "tzst2"

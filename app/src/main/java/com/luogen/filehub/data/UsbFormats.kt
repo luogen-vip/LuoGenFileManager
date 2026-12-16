@@ -166,7 +166,7 @@ object UsbFormats {
         var clusters: Long
         while (true) {
             val t1 = vol - reserved
-            val t2 = ((bs / 4L) * spc + nFats) / 2
+            val t2 = ((bs / 4L) * spc + nFats)
             fatSz = (t1 + t2 - 1) / t2
             clusters = (vol - reserved - nFats * fatSz) / spc
             if (clusters >= 65525 || spc == 1) break

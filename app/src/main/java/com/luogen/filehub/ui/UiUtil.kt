@@ -278,7 +278,7 @@ object Thumbs {
         override fun sizeOf(key: String, value: ImageBitmap): Int =
             (value.width * value.height * 4L / 1024L).toInt().coerceAtLeast(1)
     }
-    private val failed = HashSet<String>()
+    private val failed: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     // 同时只解 4 张：以前一次滑一屏几十张一起解，CPU 被吃满，整页点半天没反应
     private val gate = kotlinx.coroutines.sync.Semaphore(4)
 
@@ -301,10 +301,7 @@ object Thumbs {
             val snap = cache.snapshot()
             for (k in snap.keys) if (k.contains(path)) cache.remove(k)
         } catch (_: Throwable) {}
-        try {
-            val it = failed.iterator()
-            while (it.hasNext()) if (it.next().contains(path)) it.remove()
-        } catch (_: Throwable) {}
+        try { for (k in failed.toList()) if (k.contains(path)) failed.remove(k) } catch (_: Throwable) {}
     }
 
     /** 内存紧的时候把缩略图全丢掉，比被系统直接杀掉好 */
@@ -582,7 +579,7 @@ fun ThumbBox(
     val cat = itemCat(item)
     val coverTick = if (cat == Cat.AUDIO) com.luogen.filehub.data.AudioHub.coverTick else 0
     var bmp by remember(item.path, coverTick) {
-        mutableStateOf(if (cat == Cat.APP) AppIcons.peek(item) else Thumbs.peek("320|${item.path}"))
+        mutableStateOf(if (cat == Cat.APP) AppIcons.peek(item) else Thumbs.peek("320|${item.path}|${item.modified}|${item.size}"))
     }
     LaunchedEffect(item.path, coverTick) {
         if (bmp == null) {

@@ -80,6 +80,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -440,10 +442,16 @@ private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): P
 private fun isOAuthReturn(raw: String): Boolean {
     val uri = try { Uri.parse(raw) } catch (_: Throwable) { return false }
     val scheme = uri.scheme?.lowercase().orEmpty()
-    val query = uri.query.orEmpty()
-    val hasCode = query.contains("code=", true) || query.contains("authorization_code", true)
-    val hasState = query.contains("state=", true)
-    val hasError = query.contains("error=", true) || query.contains("error_description=", true)
+    // 不能拿整串 query 做 contains：第三方页面只要参数值里出现 xcode= 就会被误当成
+    // OAuth 回调，把会话直接交回 App。必须按参数名精确匹配且值非空。
+    val names = try { uri.queryParameterNames } catch (_: Throwable) { null }
+    val hasCode = names != null && names.any {
+        (it.equals("code", true) || it.equals("authorization_code", true)) &&
+            !uri.getQueryParameter(it).isNullOrBlank()
+    }
+    val hasState = names != null && names.any { it.equals("state", true) } &&
+        !uri.getQueryParameter("state").isNullOrBlank()
+    val hasError = names != null && names.any { it.equals("error", true) || it.equals("error_description", true) }
     val looksLikeCallback = try {
         val host = uri.host.orEmpty().lowercase()
         val path = uri.path.orEmpty().lowercase()
@@ -579,6 +587,18 @@ fun WebViewerScreen(
     val sslHandlers = remember { mutableListOf<SslErrorHandler>() }
     var pendingLaunch by remember { mutableStateOf<PendingLaunch?>(null) }
     var jsDialog by remember { mutableStateOf<JsDialogState?>(null) }
+    // 网页视频全屏：WebChromeClient 给的 SurfaceView 必须真正挂到一个全屏容器里，
+    // 不然 onShowCustomView 收下后没地方显示，视频会“点全屏没反应”。
+    var webFullView by remember { mutableStateOf<View?>(null) }
+    var webFullCb by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    fun hideFullView(notify: Boolean) {
+        val v = webFullView
+        webFullView = null
+        try { (v?.parent as? ViewGroup)?.removeView(v) } catch (_: Throwable) {}
+        val cb = webFullCb
+        webFullCb = null
+        if (notify) try { cb?.onCustomViewHidden() } catch (_: Throwable) {}
+    }
     var httpAuthAsk by remember { mutableStateOf<HttpAuthAsk?>(null) }
     var webError by remember { mutableStateOf<WebErrorInfo?>(null) }
     // 网页内最近一次真实点击：isTrusted=true 才算用户点的；
@@ -1128,12 +1148,13 @@ fun WebViewerScreen(
                 dlHint = "正在读取网页生成的文件…"
                 val token = jsQuote(newBlobToken())
                 val js = "(function(){var u=" + jsQuote(u) + ";" +
-                    "if(u.indexOf('data:')===0){var p=u.split(',');" +
-                    "if(u.indexOf(';base64,')>=0){AndroidBridge.saveBase64(" + token + ", '', '', p[1]||'');}" +
-                    "else{try{AndroidBridge.saveTextData(" + token + ", '', '', decodeURIComponent(p.slice(1).join(',')))}catch(_){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败')}}return;}" +
+                    "if(u.indexOf('data:')===0){var p=u.split(',');var mm=u.substring(5,u.indexOf(';'));if(mm.indexOf(';')>=0)mm='';" +
+                    "if(u.indexOf(';base64,')>=0){AndroidBridge.saveBase64(" + token + ", '', mm, p[1]||'');}" +
+                    "else{try{AndroidBridge.saveTextData(" + token + ", '', mm, decodeURIComponent(p.slice(1).join(',')))}catch(_){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败')}}return;}" +
                     "fetch(u).then(function(r){return r.blob();}).then(function(b){" +
                     "var fr=new FileReader();fr.onload=function(){var d=fr.result;" +
-                    "AndroidBridge.saveBase64(" + token + ",''+b.type,d.substring(d.indexOf(',')+1));};" +
+                    "try{AndroidBridge.saveBase64(" + token + ",'',b.type,d.substring(d.indexOf(',')+1));}catch(_){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败');}};" +
+                    "fr.onerror=function(){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败');};" +
                     "fr.readAsDataURL(b);}).catch(function(e){AndroidBridge.fail(" + token + ",'页面生成的文件读取失败');});})()"
                 try { webRef?.evaluateJavascript(js, null) } catch (_: Throwable) {
                     dlHint = "页面生成的文件读取失败"
@@ -1409,6 +1430,14 @@ fun WebViewerScreen(
         val t = toast ?: return@LaunchedEffect
         kotlinx.coroutines.delay(2200)
         if (toast == t) toast = null
+    }
+    webFullView?.let { v ->
+        Dialog(
+            onDismissRequest = { hideFullView(true) },
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        ) {
+            AndroidView(factory = { v }, modifier = Modifier.fillMaxSize())
+        }
     }
     if (engineDlg) EngineSettingsDialog { engineDlg = false }
     if (showDownloads) DownloadPanelDialog { showDownloads = false }
@@ -2196,6 +2225,18 @@ fun WebViewerScreen(
                                 ) {
                                     val why = sslReasonText(error)
                                     val u = error?.url ?: v?.url
+                                    // 子资源（图片/脚本/CDN）证书错误不能把已经能正常显示的整页藏掉并拦截；
+                                    // 只取消这一个子资源，主页面证书错误才进入风险确认流程。
+                                    val mainFrame = try {
+                                        // SSL 错误回调没有 isForMainFrame 标记；按“同源 + 同路径”识别主页面，
+                                        // 子资源（CDN 图片/脚本）只取消它自己，不把整页藏掉。
+                                        val a = Uri.parse(u.orEmpty()); val b = Uri.parse(v?.url.orEmpty())
+                                        a.scheme == b.scheme && a.host == b.host && (a.path ?: "") == (b.path ?: "")
+                                    } catch (_: Throwable) { true }
+                                    if (!mainFrame) {
+                                        try { handler?.cancel() } catch (_: Throwable) {}
+                                        return
+                                    }
                                     markSslBad(u, why)
                                     // 先藏 WebView，避免证书错误时系统默认错误页先闪出来
                                     try { v?.visibility = View.INVISIBLE } catch (_: Throwable) {}
@@ -2457,6 +2498,20 @@ fun WebViewerScreen(
                             )
                             addJavascriptInterface(notifyBridge, "LuogenNotify")
                             webChromeClient = object : WebChromeClient() {
+                                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                    if (view == null) return
+                                    if (webFullView != null) { callback?.onCustomViewHidden(); return }
+                                    // 从原 WebView 父容器摘下来，才能挂到全屏 Dialog
+                                    try { (view.parent as? ViewGroup)?.removeView(view) } catch (_: Throwable) {}
+                                    webFullView = view
+                                    webFullCb = callback
+                                }
+
+                                override fun onHideCustomView() {
+                                    // 系统主动退出全屏时不要再回调 onCustomViewHidden，否则会重复触发
+                                    hideFullView(false)
+                                }
+
                                 // 网页要摄像头/麦克风（扫码、语音、直播）就给它，不然点了没反应
                                 override fun onPermissionRequest(request: PermissionRequest?) {
                                     if (request == null) return

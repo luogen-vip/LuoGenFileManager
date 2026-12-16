@@ -228,7 +228,17 @@ class FileHubProvider : DocumentsProvider() {
 
     // ---------------- 新建 / 删除 / 改名（完整的提供方能力） ----------------
 
+    private fun safeDisplayName(displayName: String): String {
+        // DocumentsProvider 的 displayName 由外部应用传入；带 / 或 .. 会直接拼到路径里，
+        // 必须拒绝，否则别的 App 能借本 Provider 在任意目录创建/改名文件。
+        if (displayName.isBlank() || displayName.contains('/') || displayName.contains('\\') ||
+            displayName.contains("..") || displayName.contains('\u0000')
+        ) throw IllegalArgumentException("非法的文件名")
+        return displayName
+    }
+
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
+        val displayName = safeDisplayName(displayName)
         val parent = fileOf(parentDocumentId)
         if (!parent.isDirectory) throw FileNotFoundException("不是文件夹")
         val target = File(parent, displayName)

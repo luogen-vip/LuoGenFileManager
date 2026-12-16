@@ -207,13 +207,15 @@ object AppState {
     }
 
     // ---------- 列表数据缓存 ----------
-    private val lists = HashMap<String, List<FileItem>>()
-    private val listsAt = HashMap<String, Long>()
+    // DownloadHub 在 IO 线程完成下载时也会调用 markDataChanged；这里必须线程安全，
+    // 否则和主线程的 put/patchFile 并发会 CME 或结构损坏。
+    private val lists = java.util.concurrent.ConcurrentHashMap<String, List<FileItem>>()
+    private val listsAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     fun cached(key: String): List<FileItem>? = lists[key]
     fun cachedAge(key: String): Long = System.currentTimeMillis() - (listsAt[key] ?: 0L)
     /** 过期但还留着旧数据的 key：界面继续显示旧内容，后台拿到新数据再替换，不闪空 */
-    private val staleKeys = HashSet<String>()
+    private val staleKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     fun put(key: String, data: List<FileItem>) {
         lists[key] = data

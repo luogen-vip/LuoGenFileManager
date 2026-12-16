@@ -189,7 +189,7 @@ internal object DocxConv {
                 "w:sz" -> if (inRPr && !closing) szPt = (attr(tag, "w:val")?.toFloatOrNull() ?: 0f) / 2f
                 "w:color" -> if (inRPr && !closing) {
                     val v = attr(tag, "w:val")
-                    if (v != null && v != "auto") color = v
+                    if (v != null && v != "auto") color = if (v.length == 8) v.takeLast(6) else v
                 }
 
                 "w:t" -> inT = !closing && !selfClose

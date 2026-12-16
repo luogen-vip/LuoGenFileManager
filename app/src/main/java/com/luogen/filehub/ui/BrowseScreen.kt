@@ -674,8 +674,11 @@ fun BrowseScreen(
     showRename?.let { item ->
         RenameDialog(initial = item.name, onDismiss = { showRename = null }, onConfirm = { nn ->
             showRename = null
-            toast = FileOps.rename(item, nn) ?: "已重命名"
-            AppState.markDataChanged()
+            scope.launch {
+                val err = withContext(Dispatchers.IO) { FileOps.rename(item, nn) }
+                toast = err ?: "已重命名"
+                AppState.markDataChanged()
+            }
         })
     }
 

@@ -161,9 +161,9 @@ object IcoDecoder {
             }
             // 32bpp 之外的图标没 alpha，用 AND 掩码补透明
             val maskStart = pixelStart + need24
-            if (bpp == 24 && bytes.size >= maskStart + need16) {
+            val rowBytes = ((width + 31) / 32) * 4
+            if (bpp == 24 && bytes.size >= maskStart + rowBytes * height) {
                 var q = maskStart
-                val rowBytes = ((width + 31) / 32) * 4
                 for (y in height - 1 downTo 0) {
                     for (x in 0 until width) {
                         val bit = (bytes[q + x / 8].toInt() shr (7 - (x % 8))) and 1
@@ -189,7 +189,9 @@ object IcoDecoder {
                     val type = ByteArray(4).also { raf.readFully(it) }
                     val len = readIntBE(raf)
                     // 长度字段坏了就别继续按它分配内存
-                    if (len < 8 || len.toLong() > raf.length() - raf.filePointer) break
+                    // len 含 8 字节块头；这里 remaining 是读完块头后的剩余，最后一个块
+                    // len-8 == remaining，不能误判成越界而跳过最大图。
+                    if (len < 8 || len - 8L > raf.length() - raf.filePointer) break
                     val payloadLen = len - 8
                     if (payloadLen <= 0) break
                     val data = ByteArray(payloadLen)

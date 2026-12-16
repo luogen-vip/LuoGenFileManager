@@ -96,7 +96,9 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
     var scrub by remember { mutableStateOf(0L) }
     val scope = rememberCoroutineScope()
 
-    val player = remember { ExoPlayer.Builder(ctx).build() }
+    val player = remember {
+        ExoPlayer.Builder(ctx).build().also { runCatching { it.setHandleAudioBecomingNoisy(true) } }
+    }
 
     LaunchedEffect(Unit) { AudioHub.pauseForVideo() }
 
@@ -306,7 +308,10 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                 horizontalArrangement = Arrangement.spacedBy(22.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { player.seekTo((player.currentPosition - 10000).coerceAtLeast(0)); position = player.currentPosition }) {
+                IconButton(onClick = {
+                    if (duration <= 0) { toast = "视频还在准备，稍等一下再快退"; return@IconButton }
+                    player.seekTo((player.currentPosition - 10000).coerceAtLeast(0)); position = player.currentPosition
+                }) {
                     Icon(Icons.Filled.Replay10, null, tint = Color.White, modifier = Modifier.size(30.dp))
                 }
                 Box(
@@ -318,7 +323,11 @@ fun VideoViewerScreen(nav: NavStack, paths: List<String>, start: Int, listScope:
                         tint = Color.White, modifier = Modifier.size(34.dp)
                     )
                 }
-                IconButton(onClick = { player.seekTo((player.currentPosition + 10000).coerceAtMost(player.duration.coerceAtLeast(0))); position = player.currentPosition }) {
+                IconButton(onClick = {
+                    val dur = if (duration > 0) duration else player.duration
+                    if (dur <= 0) { toast = "视频还在准备，稍等一下再快进"; return@IconButton }
+                    player.seekTo((player.currentPosition + 10000).coerceAtMost(dur)); position = player.currentPosition
+                }) {
                     Icon(Icons.Filled.Forward10, null, tint = Color.White, modifier = Modifier.size(30.dp))
                 }
             }
@@ -966,7 +975,9 @@ fun ExternalVideoScreen(nav: NavStack, uriString: String, name: String) {
     var chrome by remember { mutableStateOf(true) }
     val scope = rememberCoroutineScope()
 
-    val player = remember { ExoPlayer.Builder(ctx).build() }
+    val player = remember {
+        ExoPlayer.Builder(ctx).build().also { runCatching { it.setHandleAudioBecomingNoisy(true) } }
+    }
 
     DisposableEffect(Unit) {
         val l = object : Player.Listener {

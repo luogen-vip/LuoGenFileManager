@@ -46,17 +46,24 @@ object BrowseHistory {
         }
     }
 
+    private val saveExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+
     private fun save(ctx: Context) {
+        // record 在 onPageStarted 主线程调用；原来的 AtomicWrite 带 fsync，会把主线程卡住。
+        // 先在主线程拷一份快照，真正写盘丢到单独线程，按顺序落盘，不并发写坏文件。
+        val snap = list.take(MAX).map { Triple(it.url, it.title, it.time) }
+        val app = ctx.applicationContext
         try {
-            val arr = JSONArray()
-            list.take(MAX).forEach { h ->
-                arr.put(JSONObject().apply {
-                    put("url", h.url); put("title", h.title); put("time", h.time)
-                })
+            saveExec.execute {
+                try {
+                    val arr = JSONArray()
+                    snap.forEach { (u, t, tm) ->
+                        arr.put(JSONObject().apply { put("url", u); put("title", t); put("time", tm) })
+                    }
+                    AtomicWrite.text(file(app), arr.toString())
+                } catch (_: Throwable) {}
             }
-            AtomicWrite.text(file(ctx), arr.toString())
-        } catch (_: Throwable) {
-        }
+        } catch (_: Throwable) {}
     }
 
     /** 打开一个页面就记一条；同一个地址不重复堆，改成提到最前面并更新时间 */

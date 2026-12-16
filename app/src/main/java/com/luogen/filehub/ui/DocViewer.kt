@@ -384,7 +384,8 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                 TextButton(onClick = {
                     if (!url.startsWith("http")) { toast = "网址要以 http:// 或 https:// 开头"; return@TextButton }
                     showLink = false
-                    run("window.insertLink('${url.replace("'", "")}','${text.replace("'", "")}')")
+                    fun jsq(v: String) = v.replace("\\", "\\\\").replace("'", "\\'")
+                    run("window.insertLink('${jsq(url)}','${jsq(text)}')")
                 }) { Text("插入", color = BrandBlue) }
             },
             dismissButton = { TextButton(onClick = { showLink = false }) { Text("取消", color = TextDim) } }

@@ -11,7 +11,7 @@ import java.io.File
 object TrashStore {
 
     fun dir(ctx: Context): File {
-        val d = File(ctx.getExternalFilesDir(null), ".trash")
+        val d = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, ".trash")
         if (!d.exists()) d.mkdirs()
         return d
     }
@@ -84,8 +84,15 @@ object TrashStore {
         if (PathGuardCheck.locked(path)) return PathGuardCheck.reason(path)
         if (!src.exists()) return "文件已经不在了（可能刚被别处删掉）"
         val list = list(ctx).toMutableList()
-        val id = "t_" + System.currentTimeMillis() + "_" + (Math.random() * 1000).toInt() + (if (src.isDirectory) ".dir" else ".bin")
-        val target = File(dir(ctx), id)
+        // 毫秒+随机数在批量删除时可能撞 ID，renameTo 会直接覆盖前一个文件（数据丢失）。
+        // 用 UUID 保证唯一，落盘前再防一次已存在。
+        var id = "t_" + java.util.UUID.randomUUID().toString()
+        var target = File(dir(ctx), id)
+        var guard = 0
+        while (target.exists() && guard++ < 5) {
+            id = "t_" + java.util.UUID.randomUUID().toString()
+            target = File(dir(ctx), id)
+        }
         val wasDir = src.isDirectory
         val dirStats = if (wasDir) treeStats(src) else null
         // 文件夹也要记真实占用：以前记 0，清理页显示“可释放 0 B”
@@ -234,6 +241,9 @@ object TrashStore {
             return "还原失败：写入后没找到该文件（可能没有该位置写入权限）"
         }
         if (ok && target.exists()) {
+            // 复制回公共目录时 mtime 会变成“现在”；还原应保留删除前的时间，
+            // 否则相册/排序里这个文件会突然跳到最前。
+            try { if (!target.isDirectory && entry.time > 0) target.setLastModified(entry.time) } catch (_: Throwable) {}
             // 文件已经回到原位了，不能因为回收站副本没删干净就报“还原失败”，否则用户会重复还原出两份
             if (!src.exists()) {
                 if (!removeMeta(ctx, entry.id)) return "文件已还原，但回收站记录没更新；请重试"

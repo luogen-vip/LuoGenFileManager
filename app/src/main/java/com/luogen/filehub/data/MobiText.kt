@@ -60,10 +60,18 @@ object MobiText {
         if (textLen in 1 until text.length) text = text.substring(0, textLen)
         // 编码
         val codec = if (r0.size > 32) be32(r0, 28) else 65001
+        val raw = text.toByteArray(Charsets.ISO_8859_1)
         val decoded = when (codec) {
-            65001 -> String(text.toByteArray(Charsets.ISO_8859_1), Charsets.UTF_8)
-            1252, 0 -> String(text.toByteArray(Charsets.ISO_8859_1), Charsets.ISO_8859_1)
-            else -> String(text.toByteArray(Charsets.ISO_8859_1), Charsets.ISO_8859_1)
+            65001 -> String(raw, Charsets.UTF_8)
+            1252, 0 -> String(raw, Charsets.ISO_8859_1)
+            // 中文 MOBI 常用 936(GBK)，俄文 1251，日文 932，韩文 949，繁体 950。
+            // 以前全部按 ISO-8859-1 解，中文书正文整篇乱码。
+            936 -> try { String(raw, java.nio.charset.Charset.forName("GB18030")) } catch (_: Throwable) { String(raw, Charsets.ISO_8859_1) }
+            1251 -> try { String(raw, java.nio.charset.Charset.forName("windows-1251")) } catch (_: Throwable) { String(raw, Charsets.ISO_8859_1) }
+            932 -> try { String(raw, java.nio.charset.Charset.forName("Shift_JIS")) } catch (_: Throwable) { String(raw, Charsets.ISO_8859_1) }
+            949 -> try { String(raw, java.nio.charset.Charset.forName("EUC-KR")) } catch (_: Throwable) { String(raw, Charsets.ISO_8859_1) }
+            950 -> try { String(raw, java.nio.charset.Charset.forName("Big5")) } catch (_: Throwable) { String(raw, Charsets.ISO_8859_1) }
+            else -> String(raw, Charsets.ISO_8859_1)
         }
         val meta = meta(f, r0, bytes)
         val readable = htmlToText(decoded)

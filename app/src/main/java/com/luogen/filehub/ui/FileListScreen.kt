@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.luogen.filehub.data.ArchivePasswordRequired
 import com.luogen.filehub.data.ArchiveUtil
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.data.FileRepo
@@ -226,7 +227,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             }
         }
         // 媒体库偶尔把新文件记成 0 字节：列表里遇到就按磁盘真实大小补上
-        items = carryOver(withContext(Dispatchers.IO) {
+        val fresh = withContext(Dispatchers.IO) {
             pair.first.map { it2 ->
                 if (!it2.isDir && (it2.size <= 0L || it2.modified <= 0L)) {
                     val f = File(it2.path)
@@ -236,7 +237,9 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     ) else it2
                 } else it2
             }
-        })
+        }
+        // carryOver 里要对旧条目逐个 File.isFile，必须在 IO 线程做，不能回到主线程再执行
+        items = withContext(Dispatchers.IO) { carryOver(fresh) }
         loading = false
     }
 
@@ -1656,7 +1659,15 @@ private fun ListCell(
                                     android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS),
                                     item.name.substringBeforeLast('.').ifEmpty { item.name }
                                 )
-                                val r = withContext(Dispatchers.IO) { ArchiveUtil.extract(File(item.path), dest) }
+                                val r = try {
+                                    withContext(Dispatchers.IO) { ArchiveUtil.extract(File(item.path), dest) }
+                                } catch (e: ArchivePasswordRequired) {
+                                    onMsg("这个压缩包已加密，请先进入压缩包页面输入密码后再解压")
+                                    return@launch
+                                } catch (t: Throwable) {
+                                    onMsg("解压失败：${t.message ?: "未知原因"}")
+                                    return@launch
+                                }
                                 onMsg(r.message)
                                 onRefresh()
                             }
@@ -1670,27 +1681,36 @@ private fun ListCell(
                         DropdownMenuItem(text = { Text("分享") }, onClick = { menu = false; FileOps.share(ctx, listOf(item)) })
                         DropdownMenuItem(text = { Text("移入回收站") }, onClick = {
                             menu = false
-                            onMsg(if (FileOps.deleteToTrash(ctx, listOf(item)) > 0) "已移入回收站" else (FileOps.lastTrashError ?: "移入失败"))
-                            onRefresh()
+                            scope.launch {
+                                val n = withContext(Dispatchers.IO) { FileOps.deleteToTrash(ctx, listOf(item)) }
+                                onMsg(if (n > 0) "已移入回收站" else (FileOps.lastTrashError ?: "移入失败"))
+                                onRefresh()
+                            }
                         })
                     }
                     if (cat == Cat.TRASH) {
                         DropdownMenuItem(text = { Text("还原") }, onClick = {
                             menu = false
-                            TrashStore.list(ctx).firstOrNull { it.id == item.id }?.let {
-                                onMsg(TrashStore.restore(ctx, it) ?: "已还原")
-                                onRefresh()
+                            scope.launch {
+                                val msg = withContext(Dispatchers.IO) {
+                                    TrashStore.list(ctx).firstOrNull { it.id == item.id }?.let {
+                                        TrashStore.restore(ctx, it) ?: "已还原"
+                                    }
+                                }
+                                msg?.let { onMsg(it); onRefresh() }
                             }
                         })
                         DropdownMenuItem(text = { Text("彻底删除") }, onClick = {
                             menu = false
-                            val e = TrashStore.list(ctx).firstOrNull { it.id == item.id }
-                            if (e == null) {
-                                onMsg("这条记录已经不在了")
-                            } else {
-                                val ok = TrashStore.deletePermanent(ctx, e)
-                                onMsg(if (ok) "已彻底删除" else "删除失败：文件被占用或没有权限")
-                                onRefresh()
+                            scope.launch {
+                                val e = withContext(Dispatchers.IO) { TrashStore.list(ctx).firstOrNull { it.id == item.id } }
+                                if (e == null) {
+                                    onMsg("这条记录已经不在了")
+                                } else {
+                                    val ok = withContext(Dispatchers.IO) { TrashStore.deletePermanent(ctx, e) }
+                                    onMsg(if (ok) "已彻底删除" else "删除失败：文件被占用或没有权限")
+                                    onRefresh()
+                                }
                             }
                         })
                     } else if (!installed) {
@@ -1704,10 +1724,14 @@ private fun ListCell(
                         DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; onRename(item) })
                         DropdownMenuItem(text = { Text("恢复默认名") }, onClick = {
                             menu = false
-                            val wasDefault = FileOps.defaultNameOf(item) == item.name
-                            val err = FileOps.restoreDefault(item)
-                            onMsg(err ?: if (wasDefault) "本来就是默认名字" else "已恢复默认名")
-                            onRefresh()
+                            scope.launch {
+                                val (err, wasDefault) = withContext(Dispatchers.IO) {
+                                    val d = FileOps.defaultNameOf(item) == item.name
+                                    FileOps.restoreDefault(item) to d
+                                }
+                                onMsg(err ?: if (wasDefault) "本来就是默认名字" else "已恢复默认名")
+                                onRefresh()
+                            }
                         })
                         DropdownMenuItem(text = { Text(if (Prefs.isFav(item.path)) "取消收藏" else "收藏") }, onClick = {
                             menu = false
@@ -1722,8 +1746,11 @@ private fun ListCell(
                         })
                         DropdownMenuItem(text = { Text("移入回收站") }, onClick = {
                             menu = false
-                            onMsg(if (FileOps.deleteToTrash(ctx, listOf(item)) > 0) "已移入回收站" else (FileOps.lastTrashError ?: "移入失败"))
-                            onRefresh()
+                            scope.launch {
+                                val n = withContext(Dispatchers.IO) { FileOps.deleteToTrash(ctx, listOf(item)) }
+                                onMsg(if (n > 0) "已移入回收站" else (FileOps.lastTrashError ?: "移入失败"))
+                                onRefresh()
+                            }
                         })
                     }
                 }
