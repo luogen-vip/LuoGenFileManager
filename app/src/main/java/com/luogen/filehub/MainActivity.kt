@@ -648,7 +648,9 @@ class NavStack {
         val out = ArrayList<Screen>()
         routes.forEach { route ->
             val s = routeToScreen(route) ?: return@forEach
-            if (s !is Screen.Home && out.none { it === s }) out.add(s)
+            // routeToScreen 每次都 new 一个实例，用引用相等永远比不出重复，恢复后会堆出
+            // 一串同路由页面，用户要连按好几次返回才能退出去。按 route 去重才对。
+            if (s !is Screen.Home && out.none { it.route() == s.route() }) out.add(s)
         }
         if (out.isEmpty()) return
         stack.clear()

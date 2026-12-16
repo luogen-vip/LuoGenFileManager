@@ -142,7 +142,15 @@ class Iso9660(private val file: File) {
             }
             return sb.toString()
         }
-        return String(buf, off, len, Charsets.US_ASCII)
+        // 非 Joliet 的 ISO 里，中文名常见是按 GBK 字节直接写进目录项；
+        // 纯 ASCII 仍按 ASCII，有高位字节才按 GB18030 试，避免把普通英文盘解坏。
+        return try {
+            val hasHigh = (0 until len).any { (buf[off + it].toInt() and 0xFF) >= 0x80 }
+            if (hasHigh) String(buf, off, len, java.nio.charset.Charset.forName("GB18030"))
+            else String(buf, off, len, Charsets.US_ASCII)
+        } catch (_: Throwable) {
+            String(buf, off, len, Charsets.US_ASCII)
+        }
     }
 
     fun listAll(): List<IsoEntry> {

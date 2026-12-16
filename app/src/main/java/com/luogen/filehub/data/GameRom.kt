@@ -280,7 +280,8 @@ object GameRom {
                 if (pvd) "标准光盘镜像（带 ISO9660 卷描述），可交给模拟器或镜像工具"
                 else {
                     // GameCube 的 magic
-                    val gc = head.size > 0x1C && head[0x18] == 0xC2.toByte() && head[0x19] == 0x33.toByte()
+                    val gc = head.size > 0x1F && head[0x1C] == 0xC2.toByte() && head[0x1D] == 0x33.toByte() &&
+                        head[0x1E] == 0x9F.toByte() && head[0x1F] == 0x3D.toByte()
                     if (gc) "GameCube 光盘镜像（已验证 magic）" else "没看到 ISO9660/GameCube 头：可能是 UDF 光盘或不是镜像"
                 }
             }

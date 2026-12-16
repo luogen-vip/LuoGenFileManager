@@ -183,7 +183,7 @@ body.editing .paper{outline:2px dashed #7aa7ff;outline-offset:4px}
             }
             e is java.io.FileNotFoundException -> "文件读不到了：可能被移动、删除，或没有存储权限。"
             e is OutOfMemoryError -> "这个文档太大，内存放不下：可以先拆小一点，或改用「其它应用打开」。"
-            else -> "内部原因：${e::class.java.simpleName}${if (msg.isBlank()) "" else "：$msg.take(120)"}"
+            else -> "内部原因：${e::class.java.simpleName}${if (msg.isBlank()) "" else "：${msg.take(120)}"}"
         }
     }
 }

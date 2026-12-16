@@ -120,11 +120,20 @@ object SearchIntent {
     // ---------- 解析 ----------
     private fun enc(s: String): String = try { URLEncoder.encode(s, "UTF-8") } catch (_: Throwable) { s }
 
+    /** 1.2.3.4、1.2.3.4:8080、localhost、localhost:8080 都是明确的主机名，不该被当关键词搜走 */
+    private fun isIpLike(host: String): Boolean {
+        val h = host.substringBefore(':').trim()
+        if (h.equals("localhost", true)) return true
+        return h.matches(Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")) &&
+            h.split('.').all { it.toIntOrNull()?.let { n -> n in 0..255 } == true }
+    }
+
     private fun looksLikeHost(s: String): Boolean {
         val t = s.trim()
         if (t.isEmpty() || t.contains(' ')) return false
         if (t.startsWith("/") || t.startsWith("file:")) return false
         val host = t.substringBefore('/').substringBefore('?')
+        if (isIpLike(host)) return true
         if (!host.contains('.')) return false
         val tld = host.substringAfterLast('.')
         return tld.length in 2..24 && tld.all { it.isLetter() }
@@ -155,7 +164,7 @@ object SearchIntent {
         if (!text.contains(' ') && looksLikeHost(text)) {
             val host = text.substringBefore('/')
             // 纯文件名形如 a.b（没有 http）也可能是文件，交给上层并列提示，这里只在有 www./路径/常见域名时认定
-            val domainLike = host.startsWith("www.", true) || text.contains('/') ||
+            val domainLike = host.startsWith("www.", true) || isIpLike(host) || text.contains('/') ||
                 host.substringAfterLast('.').lowercase() in setOf(
                     "com", "cn", "net", "org", "io", "me", "tv", "cc", "xyz", "top", "dev", "app",
                     "info", "gov", "edu", "co", "hk", "jp", "us", "uk", "de", "ru", "ai", "so"

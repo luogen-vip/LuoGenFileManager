@@ -33,7 +33,7 @@ object SqliteView {
         val n = f.name
         val base = when {
             n.endsWith(".db-wal", true) || n.endsWith(".db-shm", true) || n.endsWith(".db-journal", true) ->
-                n.substring(0, n.length - 3) // 去掉 -wal 前的点：xx.db
+                n.removeSuffix("-wal").removeSuffix("-shm").removeSuffix("-journal")
             n.endsWith("-wal", true) || n.endsWith("-shm", true) || n.endsWith("-journal", true) ->
                 n.substringBeforeLast('-')
             else -> return null

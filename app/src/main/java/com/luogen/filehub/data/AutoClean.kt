@@ -89,8 +89,12 @@ object AutoClean {
                     val len = try { f.length() } catch (_: Throwable) { 0L }
                     // 相册/视频目录里的 0 字节文件可能正在被相机/微信写入，不能当垃圾删；
                     // 其它目录的 0 字节文件也至少放 24 小时，避免误删刚创建的文件。
-                    val oldEnough = (System.currentTimeMillis() - f.lastModified()) > 24L * 3600_000L
-                    if (ext in junkExt || (len == 0L && !mediaDir && oldEnough)) safeDelete(f)
+                    val age = System.currentTimeMillis() - f.lastModified()
+                    val oldEnough = age > 24L * 3600_000L
+                    // 用户自己的 .log 也可能是排查记录，自动清理只动 7 天以上的；
+                    // 0 字节文件仍按 24 小时，避免误删刚创建的空文件。
+                    val junkOld = ext in junkExt && age > 7L * 24 * 3600_000L
+                    if (junkOld || (len == 0L && !mediaDir && oldEnough)) safeDelete(f)
                 }
             }
         }

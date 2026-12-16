@@ -277,7 +277,10 @@ object InstallCenter {
                     }
                 }
                 // 刚拉起 2~8 秒内安装页就没了、包又没装上：说明系统把安装页收回去了（不是我们按返回）
-                if (job != null && lastLaunchAt > 0 && !quicklyGoneLogged) {
+                // 没有无障碍服务时 installerVisible() 永远是 false，看门狗会把“用户还停在
+                // 系统安装页”误判成“页面被收回”。手动逐个装必须完全关掉这两个看门狗。
+                val axReady = try { UninstallService.instance != null } catch (_: Throwable) { false }
+                if (auto && axReady && job != null && lastLaunchAt > 0 && !quicklyGoneLogged) {
                     val d = now - lastLaunchAt
                     if (d in 1200..8000) {
                         val vis = try { UninstallService.instance?.installerVisible() ?: false } catch (_: Throwable) { false }
@@ -324,7 +327,7 @@ object InstallCenter {
                         fail("安装界面已经关掉了，这个包没装上（被取消或系统拦下），换下一个", cancelled = true, force = true)
                     }
                 }
-                if (job != null && !closing && job.channel != 1) {
+                if (auto && axReady && job != null && !closing && job.channel != 1) {
                     val el = now - launchedAt
                     val ctx = appCtx
                     val pkg = if (ctx != null) try { pkgOf(ctx, job.path) } catch (_: Throwable) { null } else null

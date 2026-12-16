@@ -314,7 +314,7 @@ $imgDefaults
                         val back = spStack.removeLastOrNull()
                         if (back != null) {
                             spColor = back[0]; spSz = back[1].toIntOrNull() ?: 0; spHl = back[2]; spVert = back[3]
-                            spBold = back[4] == "1"; italic = back[5] == "1" || italic
+                            spBold = back[4] == "1"; italic = back[5] == "1"
                         }
                     }
                 }

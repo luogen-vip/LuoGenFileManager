@@ -58,7 +58,12 @@ object DeepView {
                 if (raf.read(gh) < 24) return null
                 val magic = gh[0].toInt() and 0xFF
                 val be = magic == 0xA1 || magic == 0xA1.toInt()
-                val nano = (gh[2].toInt() and 0xFF) == 0x3C
+                // 纳秒 pcap 有大小端两种四字节魔数；只看 byte[2] 会把小端纳秒
+                // 4D 3C B2 A1 误判成微秒，时间戳小数显示错位。
+                val nano = if (be)
+                    gh[0].toInt() == 0xA1 && gh[1].toInt() == 0xB2 && gh[2].toInt() == 0x3C && gh[3].toInt() == 0x4D
+                else
+                    gh[0].toInt() == 0x4D && gh[1].toInt() == 0x3C && gh[2].toInt() == 0xB2 && gh[3].toInt() == 0xA1
                 fun u32(b: ByteArray, i: Int): Long = if (be)
                     ((b[i].toLong() and 0xFF) shl 24) or ((b[i + 1].toLong() and 0xFF) shl 16) or
                         ((b[i + 2].toLong() and 0xFF) shl 8) or (b[i + 3].toLong() and 0xFF)
@@ -291,7 +296,7 @@ object DeepView {
             )
             fun le16(b: ByteArray, i: Int) = ((b[i].toInt() and 0xFF)) or ((b[i + 1].toInt() and 0xFF) shl 8)
             val found = LinkedHashMap<String, String>()
-            for (i in 0 until buf.size - 8) {
+            for (i in 0 until buf.size - 12) {
                 val g = le16(buf, i)
                 val el = le16(buf, i + 2)
                 val name = meta[intArrayOf(g, el)] ?: continue

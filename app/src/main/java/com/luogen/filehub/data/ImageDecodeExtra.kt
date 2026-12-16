@@ -46,9 +46,10 @@ object ImageDecodeExtra {
                 head.size >= 2 && (head[0].toInt() and 0xFF) == 0x50 && (head[1].toInt() and 0xFF) in 0x31..0x36 -> decodePnm(f)
                 head.size >= 4 && head[0] == 'D'.code.toByte() && head[1] == 'D'.code.toByte() &&
                     head[2] == 'S'.code.toByte() && head[3] == ' '.code.toByte() -> decodeDds(f)
+                // WBMP type0 的真实文件头是 00 00（不是 PCX 的 0A）；必须在 PCX 之前认。
+                head.size >= 4 && (head[0].toInt() and 0xFF) == 0x00 && (head[1].toInt() and 0xFF) == 0x00 -> decodeWbmp(f)
                 head.size >= 128 && (head[0].toInt() and 0xFF) == 0x0A && (head[1].toInt() and 0xFF) in 0..5 &&
                     (head[2].toInt() and 0xFF) == 1 && (head[3].toInt() and 0xFF) in 1..8 -> decodePcx(f)
-                head.size >= 4 && (head[0].toInt() and 0xFF) == 0x0A && (head[1].toInt() and 0xFF) in 0..3 -> decodeWbmp(f)
                 head.size >= 18 && (head[2].toInt() and 0xFF) in intArrayOf(1, 2, 3, 9, 10, 11) &&
                     (head[1].toInt() and 0xFF) == 0 -> decodeTga(f)
                 looksLikeXbm(f) -> decodeXbm(f)
@@ -694,8 +695,12 @@ object ImageDecodeExtra {
         val colors = IntArray(4)
         var p = 128
         for (by in 0 until bh) for (bx in 0 until bw) {
-            val c0 = leShort(data, p)
-            val c1 = leShort(data, p + 2)
+            // DXT3/DXT5 的 16 字节块是「前 8 字节 alpha、后 8 字节颜色」；
+            // DXT1 没有 alpha 半块，颜色仍在 p。颜色索引紧跟 c0/c1，即颜色段 +4。
+            val colorOff = if (fourcc == "DXT1") p else p + 8
+            val alphaOff = p
+            val c0 = leShort(data, colorOff)
+            val c1 = leShort(data, colorOff + 2)
             colors[0] = rgb565(c0)
             colors[1] = rgb565(c1)
             if (fourcc == "DXT1" && c0 <= c1) {
@@ -705,8 +710,7 @@ object ImageDecodeExtra {
                 colors[2] = mix(colors[0], colors[1], 2, 1, 3, 255)
                 colors[3] = mix(colors[0], colors[1], 1, 2, 3, 255)
             }
-            val bitsOff = p + 4
-            val alphaOff = p + 8
+            val bitsOff = colorOff + 4
             for (i in 0 until 16) {
                 val x = bx * 4 + (i % 4)
                 val y = by * 4 + (i / 4)
@@ -716,7 +720,7 @@ object ImageDecodeExtra {
                     val bits = leInt(data, bitsOff)
                     color = colors[(bits shr (2 * i)) and 3]
                 } else {
-                    // DXT3/DXT5 都是：8 字节颜色块(c0,c1,4 字节索引) + 8 字节 alpha，索引在 p+4 而不是 p+12
+                    // colorOff/alphaOff 已按规范分开，颜色索引在颜色段 +4
                     val bits = leInt(data, bitsOff)
                     color = colors[(bits shr (2 * i)) and 3]
                     if (fourcc == "DXT5") {

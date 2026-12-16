@@ -11,6 +11,17 @@ object Junrar {
     data class Entry(val name: String, val size: Long, val isDir: Boolean)
 
     private fun nameOf(fh: FileHeader): String {
+        // RAR4 非 Unicode 条目名按本地代码页存；junrar 7.5 默认按 CP437 解，中文会变成 ÃÂ 之类。
+        // 原始字节还在，GB18030 能覆盖 GBK/GB2312；纯 ASCII 名解出来不变。
+        try {
+            if (!fh.isUnicode) {
+                val raw = fh.fileNameByteArray
+                if (raw != null && raw.any { it.toInt() and 0xFF >= 0x80 }) {
+                    val gb = String(raw, java.nio.charset.Charset.forName("GB18030"))
+                    if (!gb.contains('\uFFFD')) return gb.replace('\\', '/')
+                }
+            }
+        } catch (_: Throwable) {}
         val n = try { fh.fileNameString } catch (_: Throwable) { fh.fileName }
         return n ?: "unknown"
     }

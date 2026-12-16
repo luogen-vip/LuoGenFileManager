@@ -378,8 +378,11 @@ fun HomeScreen(ctx: Context, nav: NavStack, repo: FileRepo) {
         }
 
         Spacer(Modifier.height(12.dp))
+        val appVer = remember(ctx) {
+            runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
+        }
         Text(
-            "v2.17.31 · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
+            "v$appVer · 罗根 · 已支持 ${com.luogen.filehub.data.TypeDetect.knownFormatCount()} 种文件格式",
             color = TextDim,
             fontSize = 11.sp
         )

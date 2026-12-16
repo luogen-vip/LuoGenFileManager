@@ -82,10 +82,12 @@ object TypeDetectWide {
     )
 
     val TEXT_EXT = setOf(
-        "arff", "bson", "cbor", "csv2", "dif", "hl7", "ibd", "jsonl", "ldif", "msgpack", "n3",
+        // bson/cbor/msgpack/ibd 是二进制容器，不能进 TEXT_EXT（否则会按文本编辑器打开成乱码）；
+        // arff/hl7/jsonl/ldif 仍是文本。
+        "arff", "csv2", "dif", "hl7", "jsonl", "ldif", "n3",
         "ndjson", "nq", "nt", "owl", "psv", "rdf", "rss", "slk", "trig", "trix", "tsv", "ttl",
         "vcf", "vcard", "xsd", "xslt", "yaml2", "yml2", "log2", "out", "err", "dump", "trace",
-        "sqlite3", "trn", "opt", "ldbf", "h5p", "parquet2", "sum", "sha1", "sha256", "md5",
+        "trn", "opt", "ldbf", "h5p", "sum", "sha1", "sha256", "md5",
         "sig", "asc", "pem", "crt", "cer", "der", "csr", "gpg", "pgp", "kdbx2", "torrent",
         "magnet", "meta4", "ics", "vcf2", "eml", "msg2", "mbox", "emlx", "oft", "nws"
     )

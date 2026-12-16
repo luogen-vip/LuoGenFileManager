@@ -483,36 +483,57 @@ object FormatMore {
             val baseOff = le(b, pos + 16, 4)
             val netOff = le(b, pos + 20, 4)
             val sufOff = le(b, pos + 24, 4)
-            fun cstr(at: Int): String {
-                if (at < 0 || at >= liSize) return ""
-                val sb = StringBuilder()
-                var i = at
-                while (i < liSize && i + pos < b.size && b[pos + i].toInt() != 0) {
-                    sb.append((b[pos + i].toInt() and 0xFF).toChar())
-                    i++
+            fun cbytes(at: Int, unicode: Boolean): ByteArray {
+                if (at < 0 || at >= liSize) return ByteArray(0)
+                val end = minOf(pos + liSize, b.size)
+                val out = ArrayList<Byte>()
+                var i = pos + at
+                if (unicode) {
+                    while (i + 1 < end) {
+                        val c = (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8)
+                        if (c == 0) break
+                        out.add((c and 0xFF).toByte()); out.add(((c shr 8) and 0xFF).toByte())
+                        i += 2
+                    }
+                } else {
+                    while (i < end && b[i].toInt() != 0) { out.add(b[i]); i++ }
                 }
-                return sb.toString()
+                return out.toByteArray()
+            }
+            fun cstr(at: Int, unicode: Boolean = false): String {
+                val raw = cbytes(at, unicode)
+                if (raw.isEmpty()) return ""
+                return if (unicode) String(raw, Charsets.UTF_16LE)
+                else try { String(raw, java.nio.charset.Charset.forName("GB18030")) } catch (_: Throwable) { String(raw, Charsets.ISO_8859_1) }
             }
             if (baseOff > 0) {
                 val base = cstr(baseOff)
-                val vol = if (volOff > 0 && volOff + 16 < liSize) cstr(volOff + 16) else ""
+                val vol = if (volOff in 1 until liSize) {
+                    // VolumeID：size/driveType/serial 各 4 字节，VolumeLabelOffset 在 +12。
+                    // 若它等于 0x10，则 +16 处再给一个“Unicode 标签偏移”，标签从 VolumeID 起点加该偏移读。
+                    val labelOffPos = pos + volOff + 12
+                    val labelOff = if (labelOffPos + 4 <= b.size) le(b, labelOffPos, 4) else 0
+                    if (labelOff == 0x10) {
+                        val uOffPos = pos + volOff + 16
+                        val uOff = if (uOffPos + 4 <= b.size) le(b, uOffPos, 4) else 0
+                        if (uOff > 0) cstr(volOff + uOff, unicode = true) else ""
+                    } else if (labelOff > 0) cstr(volOff + labelOff) else ""
+                } else ""
                 val suf = if (sufOff > 0) cstr(sufOff) else ""
-                val baseClean = cleanAscii(base)
-                val sufClean = cleanAscii(suf)
-                if (baseClean.isNotBlank()) rows.add("目标程序" to (baseClean + sufClean))
-                val volClean = cleanAscii(vol)
-                if (volClean.isNotBlank()) rows.add("所在磁盘" to volClean)
+                if (base.isNotBlank()) rows.add("目标程序" to (base + suf))
+                if (vol.isNotBlank()) rows.add("所在磁盘" to vol)
             }
             if (netOff > 0 && netOff + 20 < liSize) {
-                val dev = cleanAscii(cstr(netOff + 20))
+                val dev = cstr(netOff + 20)
                 if (dev.isNotBlank()) rows.add("网络路径" to dev)
             }
             pos += liSize
         }
         if ((flags and 0x4) != 0 && pos + 2 <= b.size) {
             val n = le(b, pos, 2)
+            val safeN = minOf(n, 260, ((b.size - pos - 2) / 2).coerceAtLeast(0))
             val s = StringBuilder()
-            for (i in 0 until minOf(n, 260)) {
+            for (i in 0 until safeN) {
                 val c = (b[pos + 2 + i * 2].toInt() and 0xFF) or ((b[pos + 3 + i * 2].toInt() and 0xFF) shl 8)
                 if (c == 0) break
                 s.append(c.toChar())

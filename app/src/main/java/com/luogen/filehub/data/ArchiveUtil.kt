@@ -1,6 +1,7 @@
 package com.luogen.filehub.data
 
 import com.luogen.filehub.model.extOf
+import java.nio.charset.Charset
 import org.apache.commons.compress.archivers.ar.ArArchiveEntry
 import org.apache.commons.compress.archivers.ar.ArArchiveInputStream
 import org.apache.commons.compress.archivers.cpio.CpioArchiveEntry
@@ -125,7 +126,7 @@ object ArchiveUtil {
 
     fun list(rawFile: File, password: String? = null): ArchiveResult {
         val file = CrxUnwrap.unwrap(rawFile)
-        splitGroupOf(file)?.let { return listSplit(file, it) }
+        splitGroupOf(file)?.let { return listSplit(file, it, password) }
         val e = effExt(file)
         return try {
             when {
@@ -166,6 +167,9 @@ object ArchiveUtil {
 
     private fun zip4jOf(file: File, password: String?): net.lingala.zip4j.ZipFile {
         val z = net.lingala.zip4j.ZipFile(file)
+        // Windows 中文 WinRAR/7-Zip 打的 zip 常用 GBK 存非 UTF-8 文件名；zip4j 默认 CP437，
+        // 直接解出来就是乱码。GB18030 是 GBK 的超集；带 UTF-8 标志的条目 zip4j 仍按 UTF-8 解。
+        try { z.charset = Charset.forName("GB18030") } catch (_: Throwable) {}
         if (!password.isNullOrEmpty()) z.setPassword(password.toCharArray())
         return z
     }
@@ -691,14 +695,14 @@ object ArchiveUtil {
         return tmp
     }
 
-    private fun listSplit(file: File, g: SplitGroup): ArchiveResult {
+    private fun listSplit(file: File, g: SplitGroup, password: String?): ArchiveResult {
         val kind = splitKind(g)
         return try {
             when {
                 splitStreaming(kind) -> listSplitStream(g, kind)
                 splitBrowse(kind) -> {
                     val tmp = mergeGroupTemp(g, kind)
-                    try { list(tmp) } finally { try { tmp.delete() } catch (_: Throwable) {} }
+                    try { list(tmp, password) } finally { try { tmp.delete() } catch (_: Throwable) {} }
                 }
                 else -> ArchiveResult(
                     true,
@@ -708,6 +712,8 @@ object ArchiveUtil {
                 )
             }
         } catch (t: Throwable) {
+            val p = pwdError(t, !password.isNullOrEmpty())
+            if (p != null) throw p
             ArchiveResult(false, "读取分卷失败：${t.message ?: t.javaClass.simpleName}")
         }
     }
@@ -755,7 +761,8 @@ object ArchiveUtil {
 
     private fun extractSplit(
         file: File, g: SplitGroup, destDir: File,
-        onProgress: (Long, Long, String) -> Unit
+        onProgress: (Long, Long, String) -> Unit,
+        password: String? = null
     ): ArchiveResult {
         val kind = splitKind(g)
         return try {
@@ -763,7 +770,7 @@ object ArchiveUtil {
             when {
                 splitRandom(kind) -> {
                     val tmp = mergeGroupTemp(g, kind, onProgress)
-                    try { extract(tmp, destDir, onProgress = onProgress) }
+                    try { extract(tmp, destDir, onProgress = onProgress, password = password) }
                     finally { try { tmp.delete() } catch (_: Throwable) {} }
                 }
                 splitStreaming(kind) -> {
@@ -784,6 +791,8 @@ object ArchiveUtil {
                 }
             }
         } catch (t: Throwable) {
+            val p = pwdError(t, !password.isNullOrEmpty())
+            if (p != null) throw p
             ArchiveResult(false, "分卷处理失败：${t.message ?: t.javaClass.simpleName}")
         }
     }
@@ -870,7 +879,7 @@ object ArchiveUtil {
         onProgress: (doneBytes: Long, totalBytes: Long, current: String) -> Unit = { _, _, _ -> }
     ): ArchiveResult {
         val file = CrxUnwrap.unwrap(rawFile)
-        splitGroupOf(file)?.let { return extractSplit(file, it, destDir, onProgress) }
+        splitGroupOf(file)?.let { return extractSplit(file, it, destDir, onProgress, password) }
         val e = effExt(file)
         if (!destDir.exists()) destDir.mkdirs()
         val total = when {

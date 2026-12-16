@@ -13,7 +13,7 @@ import javax.crypto.spec.SecretKeySpec
 object VaultStore {
 
     fun dir(ctx: Context): File {
-        val d = File(ctx.getExternalFilesDir(null), ".vault")
+        val d = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, ".vault")
         if (!d.exists()) d.mkdirs()
         // 防止系统媒体库/相册索引到这里的加密文件
         try {

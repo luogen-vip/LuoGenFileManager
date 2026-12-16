@@ -1,6 +1,8 @@
 package com.luogen.filehub.ui
 
 import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -63,11 +65,14 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
     val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(path) {
+        // 读 2MB 文件 + 逐行高亮在主线程跑会卡死输入/返回；整段计算放到 Default。
+        val result = withContext(Dispatchers.Default) {
         val out = ArrayList<AnnotatedString>()
         var cut = false
+        var text = ""
         try {
             val maxBytes = 2L * 1024 * 1024
-            val text = if (f.length() > maxBytes) {
+            text = if (f.length() > maxBytes) {
                 java.io.FileInputStream(f).use { ins ->
                     val buf = ByteArray(maxBytes.toInt())
                     var n = 0
@@ -80,7 +85,6 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
                 }
             } else f.readText()
 
-            rawText = text
             var inBlock = false
             // split 出来多少行就是多少行：文件末尾的换行不再额外多出一个空行编号
             val raw = text.split("\n")
@@ -95,8 +99,11 @@ fun CodeViewerScreen(nav: NavStack, path: String) {
             }
         } catch (_: Throwable) {
         }
-        lines = out
-        truncated = cut
+        Triple(out, cut, text)
+        }
+        lines = result.first
+        rawText = result.third
+        truncated = result.second
         loading = false
     }
 
@@ -318,7 +325,7 @@ private fun highlight(line: String, lang: CodeLang.Lang?, inBlockIn: Boolean): P
     var inBlock = inBlockIn
     if (!inBlock) {
         val trimmed = line.trimStart()
-        if (lang.lineComment.any { it.length > 1 && trimmed.startsWith(it) }) {
+        if (lang.lineComment.any { it.isNotEmpty() && trimmed.startsWith(it) }) {
             return AnnotatedString(line, SpanStyle(color = C_COMMENT)) to false
         }
     }
@@ -348,7 +355,7 @@ private fun highlight(line: String, lang: CodeLang.Lang?, inBlockIn: Boolean): P
             }
             continue
         }
-        val lc = lang.lineComment.firstOrNull { it.length > 1 && line.startsWith(it, i) }
+        val lc = lang.lineComment.firstOrNull { it.isNotEmpty() && line.startsWith(it, i) }
         if (lc != null) {
             b.addStyle(SpanStyle(color = C_COMMENT), i, line.length)
             i = line.length

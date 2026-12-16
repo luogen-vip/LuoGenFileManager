@@ -34,8 +34,10 @@ object CsvHtml {
         } catch (_: Throwable) {
             ByteArray(0)
         }
-        var text = String(bytes, Charsets.UTF_8)
-        if (text.count { it == '\uFFFD' } > 8) text = String(bytes, Charsets.ISO_8859_1)
+        // Excel「ANSI」导出的中文 CSV 是 GBK；原实现回退 ISO_8859_1 会整篇乱码。
+        // 复用工程里的 TextSniff（含 GB18030），按真实编码解码。
+        val sniffed = TextSniff.sniff(bytes)
+        var text = String(bytes, sniffed.charset)
         text = text.removePrefix("\uFEFF")
 
         val rows = ArrayList<List<String>>()

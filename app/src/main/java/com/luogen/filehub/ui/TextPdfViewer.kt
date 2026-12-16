@@ -404,11 +404,13 @@ fun PdfViewerScreen(nav: NavStack, path: String) {
     var pageCount by remember { mutableStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
+    var pdfFd by remember { mutableStateOf<ParcelFileDescriptor?>(null) }
     val lock = remember { Any() }
 
     LaunchedEffect(path) {
         try {
             val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            pdfFd = pfd
             val r = PdfRenderer(pfd)
             renderer = r
             pageCount = r.pageCount
@@ -420,6 +422,8 @@ fun PdfViewerScreen(nav: NavStack, path: String) {
     DisposableEffect(Unit) {
         onDispose {
             try { renderer?.close() } catch (_: Throwable) {}
+            // PdfRenderer.close() 不会关闭调用方传入的 fd；不关就是每开一次 PDF 漏一个文件描述符。
+            try { pdfFd?.close() } catch (_: Throwable) {}
         }
     }
 

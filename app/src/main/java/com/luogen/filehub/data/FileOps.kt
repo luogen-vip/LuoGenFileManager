@@ -254,13 +254,16 @@ object FileOps {
     }
 
     fun deletePermanent(items: List<FileItem>, ctx: Context? = null): Int {
+        // 清理页/保险箱会省略 ctx；不能因此跳过 MediaStore 清理，否则相册分类出现幽灵条目。
+        val c = ctx ?: Prefs.appCtx
         var ok = 0
         items.forEach { item ->
             val f = File(item.path)
-            if (!f.exists()) { ctx?.let { purgeIndex(it, item.path) }; return@forEach }
+            if (!f.exists()) { c?.let { purgeIndex(it, item.path) }; return@forEach }
             if (deleteRecursive(f)) {
                 ok++
                 Prefs.removeFav(item.path)
+                c?.let { purgeIndex(it, item.path) }
             }
         }
         return ok
