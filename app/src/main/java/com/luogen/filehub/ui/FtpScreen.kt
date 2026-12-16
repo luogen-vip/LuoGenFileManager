@@ -82,7 +82,14 @@ fun FtpScreen(ctx: Context, nav: NavStack) {
         rootWhole = whole
         val root = if (whole) Environment.getExternalStorageDirectory().absolutePath
         else Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
-        val s = cfg.copy(root = root)
+        val s = FtpSettings(
+            port = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: cfg.port,
+            user = user.ifBlank { cfg.user },
+            pass = pass,
+            anonymous = anon,
+            readOnly = readOnly,
+            root = root
+        )
         cfg = s
         if (FtpManager.running) {
             busy = true
@@ -95,6 +102,21 @@ fun FtpScreen(ctx: Context, nav: NavStack) {
             toast = if (whole) "共享范围已设为整个内部存储，开启 FTP 后生效"
             else "共享范围已设为仅 Download 文件夹，开启 FTP 后生效"
         }
+    }
+
+    /** 输入即保存：手动改完密码后直接清后台/重进，也不会回到上一次的随机密码。 */
+    fun saveDraft() {
+        if (FtpManager.running) return
+        val root = if (rootWhole) Environment.getExternalStorageDirectory().absolutePath
+        else Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).absolutePath
+        Prefs.saveFtpDraft(ctx, FtpSettings(
+            port = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: cfg.port,
+            user = user,
+            pass = pass,
+            anonymous = anon,
+            readOnly = readOnly,
+            root = root
+        ))
     }
 
     Scaffold(
@@ -181,19 +203,22 @@ fun FtpScreen(ctx: Context, nav: NavStack) {
             Spacer(Modifier.height(8.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18)).background(SurfaceDark).padding(14.dp)) {
                 OutlinedTextField(
-                    value = portText, onValueChange = { portText = it.filter { c -> c.isDigit() }.take(5) },
+                    value = portText, onValueChange = {
+                        portText = it.filter { c -> c.isDigit() }.take(5)
+                        saveDraft()
+                    },
                     label = { Text("端口（默认 2121）") }, singleLine = true,
                     keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(), enabled = !running
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = user, onValueChange = { user = it }, label = { Text("用户名") },
+                    value = user, onValueChange = { user = it; saveDraft() }, label = { Text("用户名") },
                     singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !running && !anon
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
-                    value = pass, onValueChange = { pass = it }, label = { Text("密码（随机生成，可修改）") },
+                    value = pass, onValueChange = { pass = it; saveDraft() }, label = { Text("密码（随机生成，可修改）") },
                     singleLine = true,
                     visualTransformation = if (showPass) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -217,6 +242,7 @@ fun FtpScreen(ctx: Context, nav: NavStack) {
                         onClick = {
                             pass = Prefs.newFtpPassword()
                             showPass = true
+                            saveDraft()
                             toast = "已生成新的 12 位随机密码；开启 FTP 后电脑端使用这个密码"
                         },
                         enabled = !running && !anon
@@ -227,12 +253,13 @@ fun FtpScreen(ctx: Context, nav: NavStack) {
                     }
                 }
                 Text(
-                    "密码默认明文显示，方便在同一 WiFi 的电脑上输入；也可以直接删掉，改成你自己的密码。",
+                    "密码默认明文显示，方便在同一 WiFi 的电脑上输入；修改会立即自动保存。" +
+                        "FTP 运行中请先停止再改密码，重新开启后立即按新密码校验。",
                     fontSize = 10.sp, color = TextDim
                 )
                 Spacer(Modifier.height(6.dp))
-                SwitchRow("允许匿名访问（anonymous，不输密码）", anon, enabled = !running) { anon = it }
-                SwitchRow("只读模式（电脑只能下载，不能改手机文件）", readOnly, enabled = !running) { readOnly = it }
+                SwitchRow("允许匿名访问（anonymous，不输密码）", anon, enabled = !running) { anon = it; saveDraft() }
+                SwitchRow("只读模式（电脑只能下载，不能改手机文件）", readOnly, enabled = !running) { readOnly = it; saveDraft() }
                 Spacer(Modifier.height(6.dp))
                 Text("共享范围（运行中也能切换，切换后电脑需重新连接）", fontSize = 12.sp, color = TextDim)
                 Column(Modifier.fillMaxWidth()) {
