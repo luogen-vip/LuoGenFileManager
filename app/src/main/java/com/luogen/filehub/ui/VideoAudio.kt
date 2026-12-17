@@ -991,9 +991,21 @@ private fun LyricsPanel(
 
     LaunchedEffect(active, doc) {
         if (active >= 0 && System.currentTimeMillis() >= userHoldUntil) {
-            val target = (active - 3).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+            // 不用 animateScrollToItem：每唱一句都会取消上一段动画，
+            // 长距离跳转时动画永远走不完，列表就会越落越后，蓝字跑到屏幕下面。
+            // 这里直接定位到“当前句上面两句”，再用布局结果兜底确认蓝字真的在可视区。
+            val target = (active - 2).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
             try {
-                listState.animateScrollToItem(target)
+                listState.scrollToItem(target)
+                kotlinx.coroutines.delay(50)
+                val info = listState.layoutInfo
+                val item = info.visibleItemsInfo.firstOrNull { it.index == active }
+                val fullyVisible = item != null &&
+                    item.offset >= info.viewportStartOffset &&
+                    item.offset + item.size <= info.viewportEndOffset
+                if (!fullyVisible) {
+                    listState.scrollToItem((active - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0)))
+                }
             } catch (_: Throwable) {
             }
         }
