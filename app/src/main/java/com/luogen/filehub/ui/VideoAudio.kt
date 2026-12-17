@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.*
@@ -17,7 +18,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -26,6 +31,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,7 +44,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +61,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.luogen.filehub.data.AudioHub
 import com.luogen.filehub.data.FileOps
+import com.luogen.filehub.data.Lyrics
 import com.luogen.filehub.data.Prefs
 import com.luogen.filehub.data.TypeDetect
 import com.luogen.filehub.model.FileItem
@@ -504,6 +515,13 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
     var pendingSeek by remember { mutableStateOf<Long?>(null) }
     var queueOpen by remember { mutableStateOf(false) }
     var infoOpen by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
+    var lyricDoc by remember { mutableStateOf<Lyrics.Doc?>(null) }
+    var lyricTrack by remember { mutableStateOf("") }
+    var lyricLoading by remember { mutableStateOf(false) }
+    var lyricIdentity by remember { mutableStateOf("") }
+    var lyricOffset by remember { mutableStateOf(0) }
+    var lyricManual by remember { mutableStateOf(false) }
 
     val hub = AudioHub
     val startIdx = start.coerceIn(0, paths.size - 1)
@@ -525,6 +543,27 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
     val queuePaths = if (followHubQueue) hub.playlist.ifEmpty { paths } else paths
     val index = if (followHubQueue) hub.index.coerceIn(0, queuePaths.lastIndex.coerceAtLeast(0)) else startIdx
     val currentPath = queuePaths.getOrNull(index) ?: target0
+    val lyricNow = lyricDoc.takeIf { lyricTrack == currentPath }
+    BackHandler(enabled = showLyrics) { showLyrics = false }
+    // 切歌时先把上一首歌词清掉（lyricTrack 与 currentPath 不等时界面也不会拿旧歌词凑数），
+    // 再按新路径重新找内嵌/同名/手动歌词。异步加载带路径校验，慢一点的下一首歌词不会串到新歌上。
+    LaunchedEffect(currentPath) {
+        val path = currentPath
+        lyricTrack = path
+        lyricDoc = null
+        lyricLoading = true
+        val id = try { AudioHub.coverIdentity(path) } catch (_: Throwable) { path }
+        lyricIdentity = id
+        lyricOffset = Lyrics.offset(ctx, id)
+        lyricManual = Lyrics.manualFile(ctx, id).exists()
+        val loaded = withContext(Dispatchers.IO) {
+            try { Lyrics.forTrack(ctx, path) } catch (_: Throwable) { null }
+        }
+        if (lyricTrack == path) {
+            lyricDoc = loaded
+            lyricLoading = false
+        }
+    }
     // 首次进入：如果已经在播同一首就接着看，否则从当前这首开始播
     LaunchedEffect(Unit) {
         if (!autoPlay) {
@@ -587,6 +626,71 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
         }
     }
 
+    val lyricPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val pathAtPick = currentPath
+        val idAtPick = try { AudioHub.coverIdentity(pathAtPick) } catch (_: Throwable) { pathAtPick }
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                try {
+                    ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                        val max = 2 * 1024 * 1024
+                        val buf = ByteArray(max)
+                        var got = 0
+                        while (got < max) {
+                            val r = ins.read(buf, got, max - got)
+                            if (r <= 0) break
+                            got += r
+                        }
+                        buf.copyOf(got)
+                    } ?: ByteArray(0)
+                } catch (_: Throwable) { ByteArray(0) }
+            }
+            if (bytes.isEmpty()) { toast = "这个歌词文件是空的"; return@launch }
+            val charset = try { com.luogen.filehub.data.TextSniff.sniff(bytes).charset } catch (_: Throwable) { Charsets.UTF_8 }
+            val text = try { String(bytes, charset) } catch (_: Throwable) { "" }
+            val parsed = Lyrics.parse(text, "手动上传")
+            if (parsed == null) {
+                toast = "没认出歌词内容。支持 LRC、增强 LRC、SRT、ASS、VTT 和普通 TXT"
+                return@launch
+            }
+            val saved = Lyrics.saveManual(ctx, idAtPick, text)
+            if (saved == null) { toast = "歌词保存失败"; return@launch }
+            if (pathAtPick == currentPath) {
+                lyricTrack = pathAtPick
+                lyricDoc = parsed
+                lyricIdentity = idAtPick
+                lyricManual = true
+                showLyrics = true
+                lyricLoading = false
+                toast = "歌词已换上（${parsed.lines.size} 行）"
+            } else {
+                toast = "歌词已保存到刚才那首歌，切回去就能看到"
+            }
+        }
+    }
+
+    fun changeLyricOffset(delta: Int) {
+        lyricOffset = (lyricOffset + delta).coerceIn(-120000, 120000)
+        Lyrics.setOffset(ctx, lyricIdentity, lyricOffset)
+    }
+
+    fun reloadLyrics() {
+        scope.launch {
+            lyricLoading = true
+            val path = currentPath
+            val d = withContext(Dispatchers.IO) {
+                try { Lyrics.forTrack(ctx, path) } catch (_: Throwable) { null }
+            }
+            if (path == currentPath) {
+                lyricTrack = path
+                lyricDoc = d
+                lyricLoading = false
+                lyricManual = Lyrics.manualFile(ctx, lyricIdentity).exists()
+            }
+        }
+    }
+
     LaunchedEffect(currentPath, hub.coverTick) {
         swirl = Prefs.swirl(currentPath)
         // 同一首歌重新进入/返回时内存缓存直接出图；切到下一曲时先清掉上一曲的封面，
@@ -618,8 +722,16 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
     ) {
         Spacer(Modifier.height(14.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { nav.pop() }) { Icon(Icons.Filled.ArrowBack, null) }
+            IconButton(onClick = { if (showLyrics) showLyrics = false else nav.pop() }) {
+                Icon(Icons.Filled.ArrowBack, null)
+            }
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = { showLyrics = !showLyrics }) {
+                Icon(
+                    Icons.Filled.Subtitles, "歌词",
+                    tint = if (showLyrics) BrandBlue else TextDim
+                )
+            }
             IconButton(onClick = { coverPicker.launch("image/*") }) {
                 Icon(Icons.Filled.AddPhotoAlternate, null, tint = TextDim)
             }
@@ -632,52 +744,92 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
             }) { Icon(Icons.Filled.RotateRight, null, tint = if (swirl) BrandBlue else TextDim) }
         }
 
-        Spacer(Modifier.height(20.dp))
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Box(
-                Modifier
-                    .size(250.dp)
-                    .clip(CircleShape)
-                    .background(SurfaceDark2)
-                    .rotate(angle),
-                contentAlignment = Alignment.Center
-            ) {
-                val c = cover
-                if (c != null) {
-                    Image(c, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                } else {
-                    Icon(Icons.Filled.MusicNote, null, tint = BrandBlue, modifier = Modifier.size(64.dp))
+        if (showLyrics) {
+            Spacer(Modifier.height(6.dp))
+            key(currentPath) {
+                LyricsPanel(
+                    doc = lyricNow,
+                    loading = lyricLoading,
+                    position = seekDrag?.let { (it * duration).toLong() } ?: pendingSeek ?: position,
+                    duration = duration,
+                    userOffset = lyricOffset,
+                    hasManual = lyricManual,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    onSeek = { ms ->
+                        hub.seekTo(ms.coerceIn(0L, duration.coerceAtLeast(0L)))
+                        if (!hub.playing) hub.toggle()
+                    },
+                    onExit = { showLyrics = false },
+                    onUpload = { lyricPicker.launch("*/*") },
+                    onOffset = { delta -> changeLyricOffset(delta) },
+                    onResetOffset = { lyricOffset = 0; Lyrics.setOffset(ctx, lyricIdentity, 0) },
+                    onClearManual = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { Lyrics.clearManual(ctx, lyricIdentity) }
+                            lyricManual = false
+                            reloadLyrics()
+                        }
+                    }
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+        } else {
+            Spacer(Modifier.height(20.dp))
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier
+                        .size(250.dp)
+                        .clip(CircleShape)
+                        .background(SurfaceDark2)
+                        .rotate(angle)
+                        .clickable {
+                            if (lyricLoading) {
+                                toast = "歌词还在读取，稍等一下"
+                            } else if (lyricNow != null) {
+                                showLyrics = true
+                            } else {
+                                toast = "这首歌没找到歌词。点右上角「歌词」可以手动上传"
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val c = cover
+                    if (c != null) {
+                        Image(c, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    } else {
+                        Icon(Icons.Filled.MusicNote, null, tint = BrandBlue, modifier = Modifier.size(64.dp))
+                    }
                 }
             }
-        }
 
-        Spacer(Modifier.height(22.dp))
-        // 标题区整体固定高度（歌名最多两行 + 信息行都算在里面）：
-        // 不管歌名一行还是两行，这里占的高度完全一样，下面的进度条和按钮永远不动
-        Box(Modifier.fillMaxWidth().height(88.dp), contentAlignment = Alignment.Center) {
-            Column(
-                Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    nameNoExt(com.luogen.filehub.data.Lgx.displayName(File(currentPath))),
-                    fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    lineHeight = 24.sp,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "${com.luogen.filehub.model.extOf(com.luogen.filehub.data.Lgx.displayName(File(currentPath))).uppercase()} · ${File(currentPath).length().toSizeText()} · ${index + 1}/${queuePaths.size}",
-                    color = TextDim, fontSize = 12.sp, maxLines = 1,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            Spacer(Modifier.height(22.dp))
+            // 标题区整体固定高度（歌名最多两行 + 信息行都算在里面）：
+            // 不管歌名一行还是两行，这里占的高度完全一样，下面的进度条和按钮永远不动
+            Box(Modifier.fillMaxWidth().height(88.dp), contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        nameNoExt(com.luogen.filehub.data.Lgx.displayName(File(currentPath))),
+                        fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        lineHeight = 24.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "${com.luogen.filehub.model.extOf(com.luogen.filehub.data.Lgx.displayName(File(currentPath))).uppercase()} · ${File(currentPath).length().toSizeText()} · ${index + 1}/${queuePaths.size}",
+                        color = TextDim, fontSize = 12.sp, maxLines = 1,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
-        }
 
-        Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(18.dp))
+        }
         val shownPos = seekDrag?.let { (it * duration).toLong() } ?: pendingSeek ?: position
         val sliderValue = if (duration > 0) shownPos.toFloat() / duration else 0f
         Slider(
@@ -752,7 +904,7 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
             color = TextDim, fontSize = 11.sp, modifier = Modifier.fillMaxWidth(),
             textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
-        Spacer(Modifier.weight(1f))
+        if (!showLyrics) Spacer(Modifier.weight(1f))
         Text(
             "返回、小窗、后台都会继续播放 · 通知栏可控制",
             color = Color(0x33FFFFFF), fontSize = 10.sp,
@@ -794,6 +946,240 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
             text = { Text(it) },
             confirmButton = { TextButton(onClick = { toast = null }) { Text("知道了") } }
         )
+    }
+}
+
+/**
+ * 歌词页：支持有时间戳的 LRC/增强 LRC/SRT/ASS/VTT（自动滚动、高亮、点句跳播），
+ * 也支持没有时间戳的静态歌词（只展示、用户自己滑）。
+ *
+ * 注意：position 传进来的是“界面当前显示的位置”（拖动进度条时是拖动目标），
+ * 所以拖进度条时歌词高亮也会跟着预览位置走，而不是停在旧播放点。
+ */
+@Composable
+private fun LyricsPanel(
+    doc: Lyrics.Doc?,
+    loading: Boolean,
+    position: Long,
+    duration: Long,
+    userOffset: Int,
+    hasManual: Boolean,
+    modifier: Modifier = Modifier,
+    onSeek: (Long) -> Unit,
+    onExit: () -> Unit,
+    onUpload: () -> Unit,
+    onOffset: (Int) -> Unit,
+    onResetOffset: () -> Unit,
+    onClearManual: () -> Unit
+) {
+    val lines = doc?.lines.orEmpty()
+    val baseOffset = (doc?.offsetMs ?: 0) + userOffset
+    val timed = doc?.timed == true
+    val active = if (timed) {
+        lines.indices.lastOrNull { lines[it].timeMs >= 0 && lines[it].timeMs + baseOffset <= position } ?: -1
+    } else -1
+    val listState = rememberLazyListState()
+    var holdUntil by remember(doc) { mutableStateOf(0L) }
+    var programmatic by remember(doc) { mutableStateOf(false) }
+
+    // 用户手动滑动后 3 秒内不抢滚动位置；程序自动滚动不算“用户滑动”
+    LaunchedEffect(listState, doc) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            if (scrolling && !programmatic) holdUntil = System.currentTimeMillis() + 3000
+        }
+    }
+    LaunchedEffect(active, doc) {
+        if (active >= 0 && System.currentTimeMillis() >= holdUntil) {
+            try {
+                programmatic = true
+                val target = (active - 2).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+                listState.animateScrollToItem(target)
+            } catch (_: Throwable) {
+            } finally {
+                programmatic = false
+            }
+        }
+    }
+
+    Box(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF0E1219))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onExit() }
+    ) {
+        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "歌词",
+                        color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        when {
+                            loading -> "正在找这首歌的歌词…"
+                            doc == null -> "没有找到歌词"
+                            doc.static -> "静态歌词 · ${doc.source}"
+                            else -> "自动滚动 · ${doc.source}"
+                        },
+                        color = TextDim, fontSize = 10.5.sp, maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(
+                    onClick = onUpload,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) { Text(if (doc == null) "上传歌词" else "换歌词", fontSize = 12.sp, color = BrandBlue) }
+                TextButton(
+                    onClick = onExit,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                ) { Text("收起", fontSize = 12.sp, color = TextDim) }
+            }
+            if (doc != null && doc.timed) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("偏移", fontSize = 10.5.sp, color = TextDim)
+                    TextButton(
+                        onClick = { onOffset(-500) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) { Text("-0.5s", fontSize = 11.sp, color = BrandBlue) }
+                    Text(
+                        String.format(java.util.Locale.US, "%+.1fs", userOffset / 1000f),
+                        fontSize = 11.sp, color = TextMain
+                    )
+                    TextButton(
+                        onClick = { onOffset(500) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) { Text("+0.5s", fontSize = 11.sp, color = BrandBlue) }
+                    TextButton(
+                        onClick = onResetOffset,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) { Text("归零", fontSize = 11.sp, color = TextDim) }
+                    if (hasManual) {
+                        TextButton(
+                            onClick = onClearManual,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) { Text("恢复自动", fontSize = 11.sp, color = TextDim) }
+                    }
+                }
+            }
+
+            when {
+                loading -> {
+                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = BrandBlue, modifier = Modifier.size(26.dp))
+                        Text("正在读取…", color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 54.dp))
+                    }
+                }
+                doc == null || lines.isEmpty() -> {
+                    Column(
+                        Modifier.fillMaxWidth().weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Filled.MusicNote, null, tint = TextDim, modifier = Modifier.size(38.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Text("这首歌没有找到歌词", color = TextMain, fontSize = 15.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "可以放同名 .lrc/.txt/.srt/.ass/.vtt 在歌曲旁边，或直接上传。",
+                            color = TextDim, fontSize = 11.sp, textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(
+                            onClick = onUpload,
+                            colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
+                            shape = RoundedCornerShape(12.dp)
+                        ) { Text("上传歌词", fontSize = 13.sp) }
+                    }
+                }
+                else -> {
+                    LazyColumn(
+                        Modifier.fillMaxWidth().weight(1f),
+                        state = listState,
+                        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp)
+                    ) {
+                        itemsIndexed(
+                            items = lines,
+                            key = { i, line -> "$i|${line.timeMs}|${line.text.hashCode()}" }
+                        ) { i, line ->
+                            val isActive = timed && i == active
+                            val past = timed && line.timeMs >= 0 && line.timeMs + baseOffset < position
+                            val t = line.timeMs + baseOffset
+                            val right = if (isActive) {
+                                Icon(
+                                    Icons.Filled.PlayArrow, "从这句播放",
+                                    tint = BrandBlue, modifier = Modifier.size(16.dp)
+                                )
+                            } else if (timed && line.timeMs >= 0) {
+                                Icon(
+                                    Icons.Filled.PlayArrow, "从这句播放",
+                                    tint = Color(0x225E6675), modifier = Modifier.size(16.dp)
+                                )
+                            } else null
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        // 静态歌词没有时间戳：点它只当作“点正文”，不要误触面板空白退出
+                                        if (timed && line.timeMs >= 0) {
+                                            onSeek((line.timeMs + baseOffset).coerceIn(0L, duration.coerceAtLeast(0L)))
+                                        }
+                                    }
+                                    .padding(vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(Modifier.weight(1f)) {
+                                    if (isActive && line.words.size >= 2) {
+                                        Text(
+                                            buildAnnotatedString {
+                                                val pos = position - baseOffset
+                                                line.words.forEach { w ->
+                                                    withStyle(
+                                                        SpanStyle(
+                                                            color = if (w.timeMs <= pos) BrandBlue else Color(0xFF596273),
+                                                            fontWeight = if (w.timeMs <= pos) FontWeight.Bold else FontWeight.Normal
+                                                        )
+                                                    ) { append(w.text) }
+                                                }
+                                            },
+                                            fontSize = 17.sp, lineHeight = 25.sp, textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        Text(
+                                            line.text,
+                                            color = when {
+                                                isActive -> BrandBlue
+                                                past -> Color(0xFF9AA3B2)
+                                                timed -> Color(0xFF596273)
+                                                else -> Color(0xFFB7BFCC)
+                                            },
+                                            fontSize = if (isActive) 17.sp else 14.sp,
+                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                            lineHeight = 22.sp,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                                if (right != null) {
+                                    Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) { right }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Text(
+                "点歌词可从这句开始播放 · 滑到空白处或按返回键收起",
+                color = Color(0x33FFFFFF), fontSize = 10.sp,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp, top = 2.dp),
+                textAlign = TextAlign.Center
+            )
+        }
     }
 }
 

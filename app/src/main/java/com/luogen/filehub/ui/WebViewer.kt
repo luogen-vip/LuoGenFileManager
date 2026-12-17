@@ -3508,12 +3508,28 @@ private fun WebNotifyPermissionDialog(
     onDismiss: () -> Unit
 ) {
     val origin = webOriginLabel(ask.origin)
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    // 从系统通知设置回来后，不能继续拿打开弹窗时的旧 needsSystem 状态。
+    // 开启后这里立刻变成正常的网页通知选择；关闭后又会重新提示去系统设置。
+    var needsSystem by remember(ask) {
+        mutableStateOf(ask.needsSystem && !hasAppPermission(ctx, setOf(WebPermissionStore.NOTIFY)))
+    }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, ask) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                needsSystem = ask.needsSystem && !hasAppPermission(ctx, setOf(WebPermissionStore.NOTIFY))
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(20.dp),
         title = {
             Text(
-                if (ask.needsSystem) "系统通知还没开启" else "网页请求通知权限",
+                if (needsSystem) "系统通知还没开启" else "网页请求通知权限",
                 fontSize = 16.sp, color = TextMain
             )
         },
@@ -3522,18 +3538,18 @@ private fun WebNotifyPermissionDialog(
                 Text(origin, fontSize = 13.sp, color = BrandBlue, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    if (ask.needsSystem)
+                    if (needsSystem)
                         "这个网站已经允许发通知，但罗根文件管家的系统通知被关闭了。去系统设置打开后，网站的通知才能显示。"
                     else
                         "网站想通过罗根文件管家向系统通知栏发送提醒。通知标题会显示，来源站点也会单独标注，避免冒充其他应用。",
-                    fontSize = 12.sp, color = if (ask.needsSystem) DangerRed else TextDim
+                    fontSize = 12.sp, color = if (needsSystem) DangerRed else TextDim
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "说明：这是网页通知，不是网站后台推送。只有网页正在运行并且主动调用通知时才会发；关掉网页后不会再收到网站的新消息。",
                     fontSize = 10.5.sp, color = TextDim
                 )
-                if (!ask.needsSystem) {
+                if (!needsSystem) {
                     Spacer(Modifier.height(16.dp))
                     Button(
                         onClick = { onPick("allow") },
@@ -3562,13 +3578,13 @@ private fun WebNotifyPermissionDialog(
             }
         },
         confirmButton = {
-            if (ask.needsSystem) {
+            if (needsSystem) {
                 TextButton(onClick = { onPick("system") }) { Text("去开启", color = BrandBlue) }
             } else {
                 TextButton(onClick = onDismiss) { Text("取消", color = TextDim) }
             }
         },
-        dismissButton = if (ask.needsSystem) {
+        dismissButton = if (needsSystem) {
             { TextButton(onClick = onDismiss) { Text("取消", color = TextDim) } }
         } else {
             null
@@ -3600,6 +3616,18 @@ private fun WebPermissionManagerDialog(
     }
     var modes by remember(origin) { mutableStateOf(WebPermissionStore.all(ctx, origin)) }
     val seen = remember(origin) { WebPermissionStore.seen(ctx, origin) }
+    // 用户点“去系统设置开权限”离开本页，授权/拒绝后回来时本对话框还挂在前台。
+    // 不主动在 ON_RESUME 重新查一次，Compose 不会自己重组，就会一直停在“系统还没授权”的旧状态。
+    // 这里同时覆盖“开启后应消失”和“关闭后应重新出现”两种情况。
+    var permTick by remember(origin) { mutableStateOf(0) }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, origin) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_RESUME) permTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     fun setMode(key: String, mode: Int) {
         WebPermissionStore.set(ctx, origin, key, mode)
         modes = modes + (key to mode)
@@ -3623,6 +3651,8 @@ private fun WebPermissionManagerDialog(
                     else "本页申请过：" + seen.map { webPermLabel(it) }.distinct().joinToString("、"),
                     fontSize = 11.sp, color = TextDim
                 )
+                // 不用 remember 缓存：权限结果可能由运行时弹窗或系统设置回来触发重组，
+                // 每次都读真实状态，授权/撤销都会立刻反映出来。
                 val missing = WEB_PERM_ORDER.filter { !hasAppPermission(ctx, setOf(it)) }
                 if (missing.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
