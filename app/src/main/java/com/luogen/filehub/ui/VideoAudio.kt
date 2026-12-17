@@ -16,10 +16,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -41,7 +40,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -985,31 +983,23 @@ private fun LyricsPanel(
         lines.indices.lastOrNull { lines[it].timeMs >= 0 && lines[it].timeMs + baseOffset <= position } ?: -1
     } else -1
     val listState = rememberLazyListState()
-    // 只有“手指真的碰到歌词区”才暂停自动跟随；自动滚动本身不产生触摸事件，
-    // 不会再像以前那样把程序滚动误判成用户手滑、然后 3 秒不跟。
+    // 动态歌词只渲染“当前句附近的一小段窗口”，不再把整首长列表塞进一个很矮的视口里。
+    // 这样无论 LazyColumn 怎么滚动，当前句都一定在第 4 行，前后各 3 句都在屏幕内。
+    val windowSize = 7
+    val maxStart = (lines.size - windowSize).coerceAtLeast(0)
     var userHoldUntil by remember(doc) { mutableStateOf(0L) }
+    var manualStart by remember(doc) { mutableStateOf<Int?>(null) }
+    val autoStart = if (timed && active >= 0) {
+        (active - windowSize / 2).coerceIn(0, maxStart)
+    } else 0
+    val visibleStart = if (timed) (manualStart ?: autoStart).coerceIn(0, maxStart) else 0
+    val visibleLines = if (timed) {
+        lines.subList(visibleStart, minOf(lines.size, visibleStart + windowSize))
+    } else lines
 
     LaunchedEffect(active, doc) {
-        if (active >= 0 && System.currentTimeMillis() >= userHoldUntil) {
-            // 根据当前列表实际能显示多少行来算“上面留几行”，让蓝字落在这块可视区的中间，
-            // 而不是固定留 2 行——列表矮的时候固定留 2 行会把蓝字顶到最下面。
-            val span = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
-            val anchor = (span / 2).coerceIn(1, 4)
-            val target = (active - anchor).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
-            try {
-                listState.scrollToItem(target)
-                kotlinx.coroutines.delay(50)
-                val info = listState.layoutInfo
-                val item = info.visibleItemsInfo.firstOrNull { it.index == active }
-                val fullyVisible = item != null &&
-                    item.offset >= info.viewportStartOffset &&
-                    item.offset + item.size <= info.viewportEndOffset
-                if (!fullyVisible) {
-                    listState.scrollToItem((active - 1).coerceIn(0, (lines.size - 1).coerceAtLeast(0)))
-                }
-            } catch (_: Throwable) {
-            }
-        }
+        // 手离开 4 秒后，下一句自动回到跟随模式；手动拖出去的窗口不会永久锁住。
+        if (active >= 0 && System.currentTimeMillis() >= userHoldUntil) manualStart = null
     }
 
     Box(
@@ -1067,11 +1057,15 @@ private fun LyricsPanel(
                     )
                     Text(
                         "归零", fontSize = 11.sp, color = Color(0xFF9AA6B8),
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.clickable { onResetOffset() }.padding(horizontal = 6.dp, vertical = 4.dp)
                     )
                     if (hasManual) {
                         Text(
-                            "恢复自动", fontSize = 11.sp, color = Color(0xFF9AA6B8),
+                            "恢复", fontSize = 11.sp, color = Color(0xFF9AA6B8),
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.clickable { onClearManual() }.padding(horizontal = 6.dp, vertical = 4.dp)
                         )
                     }
@@ -1112,19 +1106,43 @@ private fun LyricsPanel(
                         Modifier
                             .fillMaxWidth()
                             .weight(1f)
-                            .pointerInput(doc) {
-                                awaitEachGesture {
-                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                    userHoldUntil = System.currentTimeMillis() + 4000
+                            .pointerInput(doc, timed, maxStart) {
+                                if (timed && maxStart > 0) {
+                                    var acc = 0f
+                                    var base = 0
+                                    detectVerticalDragGestures(
+                                        onDragStart = {
+                                            base = manualStart ?: autoStart
+                                            acc = 0f
+                                            userHoldUntil = System.currentTimeMillis() + 4000
+                                        },
+                                        onVerticalDrag = { change, dy ->
+                                            change.consume()
+                                            acc += dy
+                                            val step = 36.dp.toPx()
+                                            val n = (acc / step).toInt()
+                                            if (n != 0) {
+                                                acc -= n * step
+                                                base = (base - n).coerceIn(0, maxStart)
+                                                manualStart = base
+                                                userHoldUntil = System.currentTimeMillis() + 4000
+                                            }
+                                        },
+                                        onDragEnd = { userHoldUntil = System.currentTimeMillis() + 4000 },
+                                        onDragCancel = { userHoldUntil = System.currentTimeMillis() + 4000 }
+                                    )
                                 }
                             },
                         state = listState,
-                        contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp)
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 12.dp),
+                        verticalArrangement = if (timed) Arrangement.Center else Arrangement.Top,
+                        userScrollEnabled = !timed
                     ) {
                         itemsIndexed(
-                            items = lines,
-                            key = { i, line -> "$i|${line.timeMs}|${line.text.hashCode()}" }
-                        ) { i, line ->
+                            items = visibleLines,
+                            key = { li, line -> "${visibleStart + li}|${line.timeMs}|${line.text.hashCode()}" }
+                        ) { li, line ->
+                            val i = visibleStart + li
                             val isActive = timed && i == active
                             val past = timed && line.timeMs >= 0 && line.timeMs + baseOffset < position
                             val t = line.timeMs + baseOffset
