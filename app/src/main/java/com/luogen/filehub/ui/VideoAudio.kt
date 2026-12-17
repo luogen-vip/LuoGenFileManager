@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -31,7 +33,6 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
@@ -983,24 +985,16 @@ private fun LyricsPanel(
         lines.indices.lastOrNull { lines[it].timeMs >= 0 && lines[it].timeMs + baseOffset <= position } ?: -1
     } else -1
     val listState = rememberLazyListState()
-    var holdUntil by remember(doc) { mutableStateOf(0L) }
-    var programmatic by remember(doc) { mutableStateOf(false) }
+    // 只有“手指真的碰到歌词区”才暂停自动跟随；自动滚动本身不产生触摸事件，
+    // 不会再像以前那样把程序滚动误判成用户手滑、然后 3 秒不跟。
+    var userHoldUntil by remember(doc) { mutableStateOf(0L) }
 
-    // 用户手动滑动后 3 秒内不抢滚动位置；程序自动滚动不算“用户滑动”
-    LaunchedEffect(listState, doc) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (scrolling && !programmatic) holdUntil = System.currentTimeMillis() + 3000
-        }
-    }
     LaunchedEffect(active, doc) {
-        if (active >= 0 && System.currentTimeMillis() >= holdUntil) {
+        if (active >= 0 && System.currentTimeMillis() >= userHoldUntil) {
+            val target = (active - 3).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
             try {
-                programmatic = true
-                val target = (active - 2).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
                 listState.animateScrollToItem(target)
             } catch (_: Throwable) {
-            } finally {
-                programmatic = false
             }
         }
     }
@@ -1101,7 +1095,15 @@ private fun LyricsPanel(
                 }
                 else -> {
                     LazyColumn(
-                        Modifier.fillMaxWidth().weight(1f),
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .pointerInput(doc) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    userHoldUntil = System.currentTimeMillis() + 4000
+                                }
+                            },
                         state = listState,
                         contentPadding = PaddingValues(top = 12.dp, bottom = 28.dp)
                     ) {
