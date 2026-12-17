@@ -35,7 +35,9 @@ object Lyrics {
     private const val MAX_TAG = 32 * 1024 * 1024
 
     private val TS = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
+    private val TS3 = Regex("""\[(\d{1,3}):(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
     private val WORD_TS = Regex("""<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>""")
+    private val WORD_TS3 = Regex("""<(\d{1,3}):(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?>""")
     private val OFFSET = Regex("""\[offset:([+-]?\d+)]""", RegexOption.IGNORE_CASE)
     private val META = Regex("""\[(ti|ar|al|by|re|ve|length|offset):[^]]*]""", RegexOption.IGNORE_CASE)
 
@@ -100,9 +102,11 @@ object Lyrics {
 
         // 1) LRC / 增强 LRC：一行可能有多个时间戳，也可能带逐字标签
         var lines = parseLrc(raw)
+        if (lines.isEmpty()) lines = parseLrcHms(raw)
         if (lines.isEmpty()) lines = parseSrt(raw)
         if (lines.isEmpty()) lines = parseAss(raw)
         if (lines.isEmpty()) lines = parseVtt(raw)
+        if (lines.isEmpty()) lines = parseSbv(raw)
         val timed = lines.isNotEmpty()
         if (!timed) {
             // 2) 没有时间戳：按行做静态歌词，去掉元数据标签
@@ -157,6 +161,51 @@ object Lyrics {
         }
         if (cursor < line.length) {
             val part = line.substring(cursor).replace(TS, "").trim()
+            if (part.isNotEmpty()) out.add(Word(lastTime, part))
+        }
+        return out
+    }
+
+    /**
+     * 少数播放器/字幕组会把 LRC 写成 `[hh:mm:ss.xxx]`，标准 LRC 是 `[mm:ss.xx]`。
+     * 两套都吃，不能因为多了一个小时段就把它当普通文本。
+     */
+    private fun parseLrcHms(raw: String): List<Line> {
+        val out = ArrayList<Line>()
+        for (srcLine in raw.split('\n')) {
+            val tags = TS3.findAll(srcLine).toList()
+            if (tags.isEmpty()) continue
+            var text = srcLine
+            for (m in tags) text = text.replace(m.value, "")
+            val words = parseWordsHms(srcLine, timeOfHms(tags.first()))
+            for (m in tags) {
+                val t = timeOfHms(m)
+                val clean = WORD_TS3.replace(text, "").trim()
+                if (clean.isEmpty()) continue
+                out.add(Line(t, clean, words))
+            }
+        }
+        return out.sortedBy { it.timeMs }
+    }
+
+    private fun parseWordsHms(line: String, fallback: Long): List<Word> {
+        val ms = WORD_TS3.findAll(line).toList()
+        if (ms.isEmpty()) return emptyList()
+        val out = ArrayList<Word>()
+        var cursor = 0
+        var lastTime = fallback
+        for (m in ms) {
+            if (m.range.first > cursor) {
+                val part = line.substring(cursor, m.range.first)
+                    .replace(TS3, "").trim()
+                if (part.isNotEmpty()) out.add(Word(lastTime, part))
+            }
+            val t = timeOfHms(m)
+            lastTime = t
+            cursor = m.range.last + 1
+        }
+        if (cursor < line.length) {
+            val part = line.substring(cursor).replace(TS3, "").trim()
             if (part.isNotEmpty()) out.add(Word(lastTime, part))
         }
         return out
@@ -231,10 +280,45 @@ object Lyrics {
         return out.sortedBy { it.timeMs }
     }
 
+    /** YouTube SBV：`0:00:01.000,0:00:03.000` 一行时间，下一行正文 */
+    private fun parseSbv(raw: String): List<Line> {
+        val timeRe = Regex("""^\s*(\d{1,2}):(\d{2}):(\d{2})[.,](\d{1,3})\s*,\s*\d{1,2}:\d{2}:\d{2}[.,]\d{1,3}\s*$""")
+        val out = ArrayList<Line>()
+        var pending: Long? = null
+        val buf = ArrayList<String>()
+        fun flush() {
+            val t = pending ?: return
+            val text = buf.joinToString("\n").trim()
+            if (text.isNotEmpty()) out.add(Line(t, text))
+            pending = null; buf.clear()
+        }
+        for (row in raw.split('\n')) {
+            val s = row.trim()
+            val m = timeRe.find(s)
+            if (m != null) {
+                flush()
+                pending = hms(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[4])
+            } else if (s.isEmpty()) {
+                flush()
+            } else if (pending != null) {
+                buf.add(s)
+            }
+        }
+        flush()
+        return out.sortedBy { it.timeMs }
+    }
+
     private fun timeOf(m: MatchResult): Long {
         val min = m.groupValues[1].toLongOrNull() ?: 0L
         val sec = m.groupValues[2].toLongOrNull() ?: 0L
         return min * 60000 + sec * 1000 + fracMs(m.groupValues.getOrNull(3).orEmpty())
+    }
+
+    private fun timeOfHms(m: MatchResult): Long {
+        val h = m.groupValues[1].toLongOrNull() ?: 0L
+        val min = m.groupValues[2].toLongOrNull() ?: 0L
+        val sec = m.groupValues[3].toLongOrNull() ?: 0L
+        return h * 3600000 + min * 60000 + sec * 1000 + fracMs(m.groupValues.getOrNull(4).orEmpty())
     }
 
     private fun fracMs(s: String): Long = when (s.length) {
@@ -619,6 +703,7 @@ object Lyrics {
         chunks.add(readRange(f, 0, headN))
         if (tailN > 0) chunks.add(readRange(f, len - tailN, tailN))
         for (b in chunks) {
+            // 1) UTF-8/ASCII 键（Vorbis、部分 MKV、ID3 TXXX 原样文本）
             for (key in listOf("UNSYNCEDLYRICS=", "LYRICS=", "LYRIC=", "WM/LYRICS=")) {
                 val idx = indexOfAscii(b, key)
                 if (idx < 0) continue
@@ -627,6 +712,30 @@ object Lyrics {
                 while (end < b.size && b[end].toInt() != 0 && b[end].toInt() != 10 && b[end].toInt() != 13) end++
                 val text = decodeTextLoose(b.copyOfRange(start, minOf(end, start + MAX_TEXT))).trim()
                 if (text.isNotBlank()) return text
+            }
+            // 2) WMA/ASF 的 WM/Lyrics 字段名和值都是 UTF-16LE，ASCII 扫不到；
+            // 这里按 UTF-16LE 键再扫一遍，值一直读到连续两个 0 字节为止。
+            for (key in listOf("WM/LYRICS", "UNSYNCEDLYRICS", "LYRICS", "LYRIC")) {
+                val kb = key.toByteArray(Charsets.UTF_16LE)
+                var from = 0
+                while (true) {
+                    val idx = indexOf(b, kb, from)
+                    if (idx < 0) break
+                    var p = idx + kb.size
+                    while (p + 1 < b.size && b[p].toInt() == 0 && b[p + 1].toInt() == 0) p += 2
+                    var end = p
+                    while (end + 1 < b.size) {
+                        if (b[end].toInt() == 0 && b[end + 1].toInt() == 0) break
+                        end += 2
+                    }
+                    val text = try {
+                        String(b, p, minOf(end - p, MAX_TEXT), Charsets.UTF_16LE)
+                    } catch (_: Throwable) { "" }.replace("\u0000", "").trim()
+                    if (text.length >= 2 && text.none { it.code < 0x20 && it != '\n' && it != '\r' && it != '\t' }) {
+                        return text
+                    }
+                    from = idx + 1
+                }
             }
         }
         return null
