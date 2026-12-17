@@ -991,10 +991,11 @@ private fun LyricsPanel(
 
     LaunchedEffect(active, doc) {
         if (active >= 0 && System.currentTimeMillis() >= userHoldUntil) {
-            // 不用 animateScrollToItem：每唱一句都会取消上一段动画，
-            // 长距离跳转时动画永远走不完，列表就会越落越后，蓝字跑到屏幕下面。
-            // 这里直接定位到“当前句上面两句”，再用布局结果兜底确认蓝字真的在可视区。
-            val target = (active - 2).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
+            // 根据当前列表实际能显示多少行来算“上面留几行”，让蓝字落在这块可视区的中间，
+            // 而不是固定留 2 行——列表矮的时候固定留 2 行会把蓝字顶到最下面。
+            val span = listState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+            val anchor = (span / 2).coerceIn(1, 4)
+            val target = (active - anchor).coerceIn(0, (lines.size - 1).coerceAtLeast(0))
             try {
                 listState.scrollToItem(target)
                 kotlinx.coroutines.delay(50)
@@ -1039,39 +1040,40 @@ private fun LyricsPanel(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                TextButton(
-                    onClick = onUpload,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                ) { Text(if (doc == null) "上传歌词" else "换歌词", fontSize = 12.sp, color = BrandBlue) }
-                TextButton(
-                    onClick = onExit,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                ) { Text("收起", fontSize = 12.sp, color = TextDim) }
+                Text(
+                    if (doc == null) "上传歌词" else "换歌词",
+                    fontSize = 12.sp, color = BrandBlue,
+                    modifier = Modifier.clickable { onUpload() }.padding(horizontal = 8.dp, vertical = 8.dp)
+                )
+                Text(
+                    "收起", fontSize = 12.sp, color = Color(0xFFB7C0CE),
+                    modifier = Modifier.clickable { onExit() }.padding(horizontal = 8.dp, vertical = 8.dp)
+                )
             }
             if (doc != null && doc.timed) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("偏移", fontSize = 10.5.sp, color = Color(0xFF9AA6B8))
-                    TextButton(
-                        onClick = { onOffset(-500) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                    ) { Text("-0.5s", fontSize = 11.sp, color = BrandBlue) }
+                    Text(
+                        "-0.5s", fontSize = 11.sp, color = BrandBlue,
+                        modifier = Modifier.clickable { onOffset(-500) }.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
                     Text(
                         String.format(java.util.Locale.US, "%+.1fs", userOffset / 1000f),
                         fontSize = 11.sp, color = Color(0xFFF2F5FA)
                     )
-                    TextButton(
-                        onClick = { onOffset(500) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                    ) { Text("+0.5s", fontSize = 11.sp, color = BrandBlue) }
-                    TextButton(
-                        onClick = onResetOffset,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                    ) { Text("归零", fontSize = 11.sp, color = Color(0xFF9AA6B8)) }
+                    Text(
+                        "+0.5s", fontSize = 11.sp, color = BrandBlue,
+                        modifier = Modifier.clickable { onOffset(500) }.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        "归零", fontSize = 11.sp, color = Color(0xFF9AA6B8),
+                        modifier = Modifier.clickable { onResetOffset() }.padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
                     if (hasManual) {
-                        TextButton(
-                            onClick = onClearManual,
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                        ) { Text("恢复自动", fontSize = 11.sp, color = Color(0xFF9AA6B8)) }
+                        Text(
+                            "恢复自动", fontSize = 11.sp, color = Color(0xFF9AA6B8),
+                            modifier = Modifier.clickable { onClearManual() }.padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }
@@ -1140,13 +1142,17 @@ private fun LyricsPanel(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
+                                    .background(
+                                        if (isActive) Color(0x142F6BFF) else Color.Transparent,
+                                        RoundedCornerShape(8.dp)
+                                    )
                                     .clickable {
                                         // 静态歌词没有时间戳：点它只当作“点正文”，不要误触面板空白退出
                                         if (timed && line.timeMs >= 0) {
                                             onSeek((line.timeMs + baseOffset).coerceIn(0L, duration.coerceAtLeast(0L)))
                                         }
                                     }
-                                    .padding(vertical = 7.dp),
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(Modifier.weight(1f)) {
@@ -1163,7 +1169,7 @@ private fun LyricsPanel(
                                                     ) { append(w.text) }
                                                 }
                                             },
-                                            fontSize = 18.sp, lineHeight = 27.sp, textAlign = TextAlign.Center,
+                                            fontSize = 17.sp, lineHeight = 23.sp, textAlign = TextAlign.Center,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                     } else {
@@ -1175,9 +1181,9 @@ private fun LyricsPanel(
                                                 timed -> Color(0xFFE4E9F2)
                                                 else -> Color(0xFFD7DEE9)
                                             },
-                                            fontSize = if (isActive) 18.sp else 15.sp,
+                                            fontSize = if (isActive) 17.sp else 14.sp,
                                             fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                            lineHeight = 24.sp,
+                                            lineHeight = 20.sp,
                                             textAlign = TextAlign.Center,
                                             modifier = Modifier.fillMaxWidth()
                                         )
@@ -1192,9 +1198,9 @@ private fun LyricsPanel(
                 }
             }
             Text(
-                "点歌词可从这句开始播放 · 滑到空白处或按返回键收起",
+                "点词跳播 · 滑空白或按返回收起",
                 color = Color(0x99AAB4C4), fontSize = 10.sp,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp, top = 2.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp, top = 2.dp),
                 textAlign = TextAlign.Center
             )
         }
