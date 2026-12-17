@@ -89,6 +89,18 @@ class LyricsTest {
     }
 
     @Test
+    fun hmsLrcAndSbv() {
+        val hms = Lyrics.parse("[00:01:02.500]第三段第一句\n[00:01:05.000]第三段第二句")!!
+        assertEquals(62500L, hms.lines[0].timeMs)
+        assertEquals(65000L, hms.lines[1].timeMs)
+
+        val sbv = Lyrics.parse("0:00:01.000,0:00:03.000\nSBV 第一句\n\n0:00:04.000,0:00:06.000\nSBV 第二句")!!
+        assertEquals(2, sbv.lines.size)
+        assertEquals(1000L, sbv.lines[0].timeMs)
+        assertEquals("SBV 第二句", sbv.lines[1].text)
+    }
+
+    @Test
     fun emptyIsNull() {
         assertNull(Lyrics.parse("   \n  "))
     }

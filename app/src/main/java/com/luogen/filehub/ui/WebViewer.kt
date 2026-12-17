@@ -2349,8 +2349,6 @@ fun WebViewerScreen(
                                     injectGesture(v)
                                     currentPageUrl.set(url ?: "")
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
-                                    // 网页的 navigator.clipboard 在 WebView 里会被系统直接拒（就是你看到的那句“请开启剪贴板权限”）。
-                                    // 装一个转发：网页以为复制成功了，实际写进系统剪贴板。
                                     // 用完再验一次：以最终地址（可能重定向过）为准，证书必须对得上这个域名
                                     securityVerify(v?.url ?: url)
                                     scanMixed(v)
@@ -2367,13 +2365,18 @@ fun WebViewerScreen(
                                             }
                                         } catch (_: Throwable) {}
                                     }
-                                    val localPage = url?.startsWith("file:") == true || url?.startsWith("content:") == true
-                                    if (localPage) try {
+                                    // 网页的 navigator.clipboard 在 WebView 里会被系统直接拒（就是“请开启剪贴板权限”）。
+                                    // 不管本地页还是 https 页面都装同一个转发：页面以为复制成功，实际写进系统剪贴板。
+                                    // 同时把 clipboard-write 权限查询伪装成 granted，避免网页在调用前就先弹“没权限”。
+                                    try {
                                         v?.evaluateJavascript(
                                             "(function(){try{" +
                                                 "var w=function(t){try{AndroidBridge.copyText(''+t);}catch(e){}};" +
-                                                "if(navigator.clipboard){navigator.clipboard.writeText=function(t){w(t);return Promise.resolve();};" +
-                                                "navigator.clipboard.write=function(it){try{it.forEach(function(c){c.getType('text/plain').then(function(b){b.text().then(w);});});}catch(e){}return Promise.resolve();};}" +
+                                                "var clip=navigator.clipboard;" +
+                                                "if(!clip){try{Object.defineProperty(navigator,'clipboard',{value:{},configurable:true});clip=navigator.clipboard;}catch(e){clip=null;}}" +
+                                                "if(clip){clip.writeText=function(t){w(t);return Promise.resolve();};" +
+                                                "clip.write=function(it){try{it.forEach(function(c){try{c.getType('text/plain').then(function(b){b.text().then(w);});}catch(e){}});}catch(e){}return Promise.resolve();};}" +
+                                                "try{var q=navigator.permissions&&navigator.permissions.query;if(q){navigator.permissions.query=function(d){if(d&&d.name==='clipboard-write'){return Promise.resolve({state:'granted',onchange:null});}return q.apply(navigator.permissions,arguments);};}}catch(e){}" +
                                                 "document.execCommand&&(window.__oldExec=document.execCommand);" +
                                                 "document.execCommand=function(c){if(c==='copy'){var s='';try{s=window.getSelection().toString();}catch(e){}" +
                                                 "if(s){w(s);return true;}}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
@@ -2495,7 +2498,9 @@ fun WebViewerScreen(
                                     onDone = { msg -> dlHint = msg },
                                     onFile = { f, m -> DownloadHub.addLocalFile(ctx, f, m) },
                                     consumeToken = { t -> consumeBlobToken(t) },
-                                    canCopy = { isLocalPage() }
+                                    // 和系统浏览器一致：网页复制/分享要能直接写系统剪贴板。
+                                    // 页面只有在用户点击后才调 copyText，不能因为不是本地页就把复制功能锁死。
+                                    canCopy = { true }
                                 ),
                                 "AndroidBridge"
                             )

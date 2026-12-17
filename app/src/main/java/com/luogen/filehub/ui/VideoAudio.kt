@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -590,7 +591,7 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
             pendingSeek?.let { target ->
                 if (kotlin.math.abs(hub.position - target) < 1200) pendingSeek = null
             }
-            delay(500)
+            delay(250)
         }
     }
 
@@ -754,7 +755,9 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
                     duration = duration,
                     userOffset = lyricOffset,
                     hasManual = lyricManual,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    // 高度和封面态“20+250+22+88+18”这块严格对齐：
+                    // 切到歌词时进度条和上一曲/播放/下一曲不会往上跳。
+                    modifier = Modifier.height(386.dp).fillMaxWidth(),
                     onSeek = { ms ->
                         hub.seekTo(ms.coerceIn(0L, duration.coerceAtLeast(0L)))
                         if (!hub.playing) hub.toggle()
@@ -783,13 +786,9 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
                         .background(SurfaceDark2)
                         .rotate(angle)
                         .clickable {
-                            if (lyricLoading) {
-                                toast = "歌词还在读取，稍等一下"
-                            } else if (lyricNow != null) {
-                                showLyrics = true
-                            } else {
-                                toast = "这首歌没找到歌词。点右上角「歌词」可以手动上传"
-                            }
+                            // 不管有没有歌词都进歌词页：没有歌词就在页里显示“没找到 + 上传”，
+                            // 而不是只弹一句提示、把用户挡在封面页。
+                            showLyrics = true
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -949,6 +948,11 @@ fun AudioViewerScreen(nav: NavStack, paths: List<String>, start: Int, autoPlay: 
     }
 }
 
+private fun shortSource(s: String): String = s
+    .replace("音频内嵌歌词", "内嵌")
+    .replace("手动上传", "手动")
+    .replace("同名歌词 ", "同名 ")
+
 /**
  * 歌词页：支持有时间戳的 LRC/增强 LRC/SRT/ASS/VTT（自动滚动、高亮、点句跳播），
  * 也支持没有时间戳的静态歌词（只展示、用户自己滑）。
@@ -1004,7 +1008,7 @@ private fun LyricsPanel(
     Box(
         modifier
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF0E1219))
+            .background(Brush.verticalGradient(listOf(Color(0xFF141B26), Color(0xFF0A0E14))))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -1016,16 +1020,16 @@ private fun LyricsPanel(
                 Column(Modifier.weight(1f)) {
                     Text(
                         "歌词",
-                        color = TextMain, fontSize = 15.sp, fontWeight = FontWeight.Bold
+                        color = Color(0xFFF2F5FA), fontSize = 15.sp, fontWeight = FontWeight.Bold
                     )
                     Text(
                         when {
                             loading -> "正在找这首歌的歌词…"
                             doc == null -> "没有找到歌词"
-                            doc.static -> "静态歌词 · ${doc.source}"
-                            else -> "自动滚动 · ${doc.source}"
+                            doc.static -> "静态歌词 · ${shortSource(doc.source)}"
+                            else -> "自动滚动 · ${shortSource(doc.source)}"
                         },
-                        color = TextDim, fontSize = 10.5.sp, maxLines = 2,
+                        color = Color(0xFF9AA6B8), fontSize = 10.5.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1040,14 +1044,14 @@ private fun LyricsPanel(
             }
             if (doc != null && doc.timed) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("偏移", fontSize = 10.5.sp, color = TextDim)
+                    Text("偏移", fontSize = 10.5.sp, color = Color(0xFF9AA6B8))
                     TextButton(
                         onClick = { onOffset(-500) },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                     ) { Text("-0.5s", fontSize = 11.sp, color = BrandBlue) }
                     Text(
                         String.format(java.util.Locale.US, "%+.1fs", userOffset / 1000f),
-                        fontSize = 11.sp, color = TextMain
+                        fontSize = 11.sp, color = Color(0xFFF2F5FA)
                     )
                     TextButton(
                         onClick = { onOffset(500) },
@@ -1056,12 +1060,12 @@ private fun LyricsPanel(
                     TextButton(
                         onClick = onResetOffset,
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                    ) { Text("归零", fontSize = 11.sp, color = TextDim) }
+                    ) { Text("归零", fontSize = 11.sp, color = Color(0xFF9AA6B8)) }
                     if (hasManual) {
                         TextButton(
                             onClick = onClearManual,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
-                        ) { Text("恢复自动", fontSize = 11.sp, color = TextDim) }
+                        ) { Text("恢复自动", fontSize = 11.sp, color = Color(0xFF9AA6B8)) }
                     }
                 }
             }
@@ -1070,7 +1074,7 @@ private fun LyricsPanel(
                 loading -> {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = BrandBlue, modifier = Modifier.size(26.dp))
-                        Text("正在读取…", color = TextDim, fontSize = 12.sp, modifier = Modifier.padding(top = 54.dp))
+                        Text("正在读取…", color = Color(0xFF9AA6B8), fontSize = 12.sp, modifier = Modifier.padding(top = 54.dp))
                     }
                 }
                 doc == null || lines.isEmpty() -> {
@@ -1079,13 +1083,13 @@ private fun LyricsPanel(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
-                        Icon(Icons.Filled.MusicNote, null, tint = TextDim, modifier = Modifier.size(38.dp))
+                        Icon(Icons.Filled.MusicNote, null, tint = Color(0xFF8E99AB), modifier = Modifier.size(38.dp))
                         Spacer(Modifier.height(8.dp))
-                        Text("这首歌没有找到歌词", color = TextMain, fontSize = 15.sp)
+                        Text("这首歌没有找到歌词", color = Color(0xFFF2F5FA), fontSize = 15.sp)
                         Spacer(Modifier.height(4.dp))
                         Text(
                             "可以放同名 .lrc/.txt/.srt/.ass/.vtt 在歌曲旁边，或直接上传。",
-                            color = TextDim, fontSize = 11.sp, textAlign = TextAlign.Center
+                            color = Color(0xFF9AA6B8), fontSize = 11.sp, textAlign = TextAlign.Center
                         )
                         Spacer(Modifier.height(12.dp))
                         Button(
@@ -1139,13 +1143,13 @@ private fun LyricsPanel(
                                                 line.words.forEach { w ->
                                                     withStyle(
                                                         SpanStyle(
-                                                            color = if (w.timeMs <= pos) BrandBlue else Color(0xFF596273),
+                                                            color = if (w.timeMs <= pos) BrandBlue else Color(0xFFE4E9F2),
                                                             fontWeight = if (w.timeMs <= pos) FontWeight.Bold else FontWeight.Normal
                                                         )
                                                     ) { append(w.text) }
                                                 }
                                             },
-                                            fontSize = 17.sp, lineHeight = 25.sp, textAlign = TextAlign.Center,
+                                            fontSize = 18.sp, lineHeight = 27.sp, textAlign = TextAlign.Center,
                                             modifier = Modifier.fillMaxWidth()
                                         )
                                     } else {
@@ -1153,13 +1157,13 @@ private fun LyricsPanel(
                                             line.text,
                                             color = when {
                                                 isActive -> BrandBlue
-                                                past -> Color(0xFF9AA3B2)
-                                                timed -> Color(0xFF596273)
-                                                else -> Color(0xFFB7BFCC)
+                                                past -> Color(0xFF8E99AB)
+                                                timed -> Color(0xFFE4E9F2)
+                                                else -> Color(0xFFD7DEE9)
                                             },
-                                            fontSize = if (isActive) 17.sp else 14.sp,
+                                            fontSize = if (isActive) 18.sp else 15.sp,
                                             fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                            lineHeight = 22.sp,
+                                            lineHeight = 24.sp,
                                             textAlign = TextAlign.Center,
                                             modifier = Modifier.fillMaxWidth()
                                         )
@@ -1175,7 +1179,7 @@ private fun LyricsPanel(
             }
             Text(
                 "点歌词可从这句开始播放 · 滑到空白处或按返回键收起",
-                color = Color(0x33FFFFFF), fontSize = 10.sp,
+                color = Color(0x99AAB4C4), fontSize = 10.sp,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp, top = 2.dp),
                 textAlign = TextAlign.Center
             )
