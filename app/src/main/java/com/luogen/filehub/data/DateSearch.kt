@@ -195,10 +195,16 @@ object DateSearch {
     }
 
     /** 名称命中之外，再按修改时间命中；两边任一成立就显示。 */
-    fun matches(item: com.luogen.filehub.model.FileItem, raw: String, date: Query?): Boolean {
+    fun matches(
+        item: com.luogen.filehub.model.FileItem,
+        raw: String,
+        date: Query?,
+        modifiedOverride: Long? = null
+    ): Boolean {
         val nameHit = item.name.contains(raw.trim(), true) ||
             item.label.contains(raw.trim(), true) ||
             item.packageName.contains(raw.trim(), true)
-        return nameHit || date?.matches(item.modified) == true
+        val modified = modifiedOverride ?: item.modified
+        return nameHit || date?.matches(modified) == true
     }
 }

@@ -251,30 +251,28 @@ class FileRepo(private val ctx: Context) {
     }
 
     /**
-     * 日期搜索的 MediaStore 部分：
-     * - 有年份时先用 DATE_MODIFIED 范围收窄，再按本地日期/时间精确复核；
-     * - 没有年份（例如 8月28日）时需要跨年匹配，只能取出索引后逐条筛。
-     * 同名的文件也保留：日期搜索不应该把名字刚好命中搜索词的文件漏掉。
+     * 日期搜索的 MediaStore 部分。
+     *
+     * MediaStore.DATE_MODIFIED 和文件详情里的 lastModified 并不总是一致（索引重建、
+     * 拷贝/改名、部分 ROM 的时区处理都会让它偏一天），所以这里不再拿媒体库时间当准，
+     * 而是以磁盘真实修改时间逐条复核；有年份时也先取全量再筛，避免范围查询把
+     * “媒体库时间旧、磁盘时间新”的文件提前漏掉。同名的文件/文件夹仍然保留。
      */
     private fun searchAllByDate(key: String, date: DateSearch.Query, limit: Int): List<FileItem> {
         val uri = MediaStore.Files.getContentUri("external")
-        val range = date.exactYearRange()
-        val all = if (range != null) {
-            query(
-                uri,
-                selection = "${MediaStore.MediaColumns.DATE_MODIFIED} >= ? AND ${MediaStore.MediaColumns.DATE_MODIFIED} < ?",
-                selectionArgs = arrayOf((range.first / 1000L).toString(), ((range.last + 1) / 1000L).toString()),
-                sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
-            )
-        } else {
-            query(uri, sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")
-        }
+        val all = query(uri, sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")
         val out = ArrayList<FileItem>()
         val seen = HashSet<String>()
+        fun add(item: FileItem, actual: Long) {
+            if (seen.size >= limit) return
+            val fixed = if (actual > 0L && actual != item.modified) item.copy(modified = actual) else item
+            if (seen.add(fixed.path)) out.add(fixed)
+        }
         for (item in all) {
             if (seen.size >= limit) break
-            if (date.matches(item.modified) || item.name.contains(key, true)) {
-                if (seen.add(item.path)) out.add(item)
+            val actual = try { File(item.path).lastModified() } catch (_: Throwable) { 0L }
+            if (date.matches(if (actual > 0L) actual else item.modified) || item.name.contains(key, true)) {
+                add(item, actual)
             }
         }
         // 同名但修改时间不在目标范围内的文件也要显示
@@ -287,7 +285,10 @@ class FileRepo(private val ctx: Context) {
         )
         for (item in byName) {
             if (seen.size >= limit) break
-            if (seen.add(item.path)) out.add(item)
+            if (seen.add(item.path)) {
+                val actual = try { File(item.path).lastModified() } catch (_: Throwable) { 0L }
+                out.add(if (actual > 0L) item.copy(modified = actual) else item)
+            }
         }
         return out
     }

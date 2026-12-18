@@ -69,11 +69,8 @@ object QuickFind {
         return if (cat == Cat.DOWNLOAD) base.take(10) else base
     }
 
-    /** 文件夹要不要出现在这一类搜索结果里：应用/收藏/回收站这类不混目录 */
-    private fun dirAllowed(cat: Cat): Boolean = when (cat) {
-        Cat.APP, Cat.FAV, Cat.TRASH, Cat.VAULT, Cat.CLEAN -> false
-        else -> true
-    }
+    /** 只有「我的文件」这种全量搜索才显示文件夹；音频/图片/文档等分类只显示对应文件。 */
+    private fun dirAllowed(cat: Cat): Boolean = cat == Cat.FILE
 
     /** 快的那一段：只扫常用目录（含浅层子目录），有时间上限 */
     fun searchQuick(cat: Cat, q: String, limit: Int = 200): List<FileItem> {

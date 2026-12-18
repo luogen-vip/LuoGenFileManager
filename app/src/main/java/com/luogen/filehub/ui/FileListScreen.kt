@@ -288,13 +288,46 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     }
 
     val searchDate = remember(query) { DateSearch.parse(query.trim()) }
-    val filtered = remember(items, query, favFilter, extra, searchDate) {
-        var list = items
+    // 日期搜索必须以磁盘真实修改时间为准：MediaStore 的 DATE_MODIFIED 可能和详情页不一致。
+    // 这一步放到 IO 线程，避免上千个文件在主线程逐个 stat。
+    var dateItems by remember(cat, query, items) { mutableStateOf<List<com.luogen.filehub.model.FileItem>?>(null) }
+    LaunchedEffect(cat, items, query, searchDate) {
+        if (searchDate == null) {
+            dateItems = null
+            return@LaunchedEffect
+        }
+        val q = query
+        dateItems = withContext(Dispatchers.IO) {
+            items.asSequence()
+                .filter { cat == Cat.FILE || !it.isDir }
+                .mapNotNull { item ->
+                    if (item.isDir) item else {
+                        val f = File(item.path)
+                        val t = runCatching { f.lastModified() }.getOrDefault(0L)
+                        // 已经删掉但媒体库还没清掉的幽灵条目，不能因为旧日期又出现在搜索结果里
+                        if (t > 0L && f.exists()) {
+                            if (t != item.modified) item.copy(modified = t) else item
+                        } else null
+                    }
+                }
+                .filter { DateSearch.matches(it, q, searchDate) }
+                .toList()
+        }
+        if (q != query) dateItems = null
+    }
+
+    val filtered = remember(items, query, favFilter, extra, searchDate, dateItems, cat) {
+        var list = if (searchDate != null) (dateItems ?: emptyList()) else items
         if (query.isNotBlank()) {
-            // 名称命中 + 日期/时间命中，任一成立就显示；日期搜索不会把同名文件漏掉。
-            list = list.filter { DateSearch.matches(it, query, searchDate) }
-            // 磁盘上真实扫到的结果补齐进来（同一个文件只留一份）
-            list = (list + extra.filter { DateSearch.matches(it, query, searchDate) }).distinctBy { it.path }
+            if (searchDate == null) {
+                // 普通名称搜索：分类里只保留对应文件，不再把无关文件夹混进来。
+                list = list.filter { DateSearch.matches(it, query, null) }
+            }
+            // 磁盘上真实扫到的结果补齐进来；分类页只要对应文件，只有「我的文件」保留文件夹。
+            val extraOk = extra.filter {
+                (cat == Cat.FILE || !it.isDir) && DateSearch.matches(it, query, searchDate)
+            }
+            list = (list + extraOk).distinctBy { it.path }
         }
         if (favFilter != null) list = list.filter { itemCat(it) == favFilter }
         list
