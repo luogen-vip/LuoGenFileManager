@@ -18,8 +18,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -35,7 +36,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -52,7 +52,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -78,7 +77,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -987,25 +985,11 @@ private fun LyricsPanel(
     } else -1
     val listState = rememberLazyListState()
     var userHoldUntil by remember(doc) { mutableStateOf(0L) }
-    var manualFocus by remember(doc) { mutableStateOf<Int?>(null) }
-    val latestActive by rememberUpdatedState(active)
-
-    // 手动浏览歌词后，4 秒没有继续拖动就回到“当前句居中”的自动跟随。
-    LaunchedEffect(manualFocus, userHoldUntil) {
-        val mf = manualFocus ?: return@LaunchedEffect
-        val wait = (userHoldUntil - System.currentTimeMillis()).coerceAtLeast(0L)
-        delay(wait)
-        if (manualFocus == mf && System.currentTimeMillis() >= userHoldUntil) manualFocus = null
-    }
 
     Box(
         modifier
             .clip(RoundedCornerShape(16.dp))
             .background(Brush.verticalGradient(listOf(Color(0xFF141B26), Color(0xFF0A0E14))))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onExit() }
     ) {
         Column(Modifier.fillMaxSize().padding(horizontal = 14.dp)) {
             Spacer(Modifier.height(10.dp))
@@ -1020,7 +1004,7 @@ private fun LyricsPanel(
                             loading -> "正在找这首歌的歌词…"
                             doc == null -> "没有找到歌词"
                             doc.static -> "静态歌词 · ${shortSource(doc.source)}"
-                            else -> "自动居中 · ${shortSource(doc.source)}"
+                            else -> "自动滚动 · ${shortSource(doc.source)}"
                         },
                         color = Color(0xFF9AA6B8), fontSize = 10.5.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1099,79 +1083,85 @@ private fun LyricsPanel(
                     }
                 }
                 else -> if (timed) {
-                    // 7 个固定槽位：当前句永远在第 4 格正中；开头/结尾/短歌词用空格补齐，
-                    // 不再依赖 LazyColumn 的滚动位置，所以不会出现“蓝字永远在最底下”。
+                    // 真正的列表滚动，不再用“固定 7 个槽位”硬把当前句钉死。
+                    // 当前句在舒适区里会自然往下走；接近底部时才整段上移，和普通音乐 App 一致。
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                        val slotHeight = maxHeight / 7
-                        val autoFocus = if (latestActive >= 0) latestActive else 0
-                        val focusTarget = (manualFocus ?: autoFocus).coerceIn(0, lines.lastIndex)
-                        val animatedFocus by animateFloatAsState(
-                            targetValue = focusTarget.toFloat(),
-                            animationSpec = tween(durationMillis = 220),
-                            label = "lyricFocus"
-                        )
-                        val base = kotlin.math.floor(animatedFocus).toInt()
-                        val frac = animatedFocus - base
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .clipToBounds()
-                                .pointerInput(doc, lines.size, slotHeight) {
-                                    var acc = 0f
-                                    var baseFocus = 0
-                                    detectVerticalDragGestures(
-                                        onDragStart = {
-                                            baseFocus = manualFocus ?: (latestActive.coerceAtLeast(0))
-                                            acc = 0f
-                                            userHoldUntil = System.currentTimeMillis() + 4000
-                                        },
-                                        onVerticalDrag = { change, dy ->
-                                            change.consume()
-                                            acc += dy
-                                            val step = slotHeight.toPx().coerceAtLeast(1f)
-                                            val n = (acc / step).toInt()
-                                            if (n != 0) {
-                                                acc -= n * step
-                                                baseFocus = (baseFocus - n).coerceIn(0, lines.lastIndex)
-                                                manualFocus = baseFocus
-                                                userHoldUntil = System.currentTimeMillis() + 4000
-                                            }
-                                        },
-                                        onDragEnd = { userHoldUntil = System.currentTimeMillis() + 4000 },
-                                        onDragCancel = { userHoldUntil = System.currentTimeMillis() + 4000 }
-                                    )
-                                }
-                        ) {
-                            Column(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .offset { IntOffset(0, -(frac * slotHeight.toPx()).roundToInt()) }
-                            ) {
-                                for (off in -3..4) {
-                                    val idx = base + off
-                                    if (idx in lines.indices) {
-                                        val line = lines[idx]
-                                        LyricLineView(
-                                            line = line,
-                                            isActive = idx == active,
-                                            past = line.timeMs >= 0 && line.timeMs + baseOffset < position,
-                                            timed = true,
-                                            position = position,
-                                            baseOffset = baseOffset,
-                                            modifier = Modifier.height(slotHeight),
-                                            onClick = {
-                                                if (line.timeMs >= 0) {
-                                                    manualFocus = idx
-                                                    userHoldUntil = System.currentTimeMillis() + 4000
-                                                    onSeek((line.timeMs + baseOffset).coerceIn(0L, duration.coerceAtLeast(0L)))
-                                                }
-                                            }
-                                        )
-                                    } else {
-                                        Spacer(Modifier.height(slotHeight))
-                                    }
+                        val rowHeight = maxHeight / 7
+                        val rowPx = with(androidx.compose.ui.platform.LocalDensity.current) { rowHeight.toPx() }
+                        // 用户手指一碰歌词列表就暂停自动跟随 4 秒；不依赖 isScrollInProgress，
+                        // 避免程序自己的 animateScrollToItem 被误判成“用户在滑”而互相打断。
+
+                        LaunchedEffect(active, lines.size, userHoldUntil, doc) {
+                            if (active < 0 || lines.isEmpty()) return@LaunchedEffect
+                            val wait = (userHoldUntil - System.currentTimeMillis()).coerceAtLeast(0L)
+                            if (wait > 0L) delay(wait)
+                            if (System.currentTimeMillis() < userHoldUntil) return@LaunchedEffect
+
+                            val info = listState.layoutInfo.visibleItemsInfo
+                                .firstOrNull { it.index == active + 1 }
+                            val viewportTop = listState.layoutInfo.viewportStartOffset
+                            val viewportHeight = listState.layoutInfo.viewportEndOffset - viewportTop
+                            val centerInViewport = info?.let {
+                                it.offset + it.size / 2f - viewportTop
+                            }
+                            // 当前句在屏内舒适区（约第 4～6 行）就不动，让它自然往下走；
+                            // 走到接近底部、或者跳播后不在屏内，才把列表滚到“当前句在第 4 行”。
+                            val needScroll = info == null || centerInViewport == null ||
+                                centerInViewport < rowPx * 0.4f ||
+                                centerInViewport > viewportHeight * 0.64f
+                            if (needScroll) {
+                                // 列表第 0 项是顶部 3 行空白，line i 在 item i+1；
+                                // 要让当前句落在第 4 行，firstVisible 应是 line active-3。
+                                val target = if (active >= 3) active - 2 else 0
+                                try {
+                                    listState.animateScrollToItem(target)
+                                } catch (_: Throwable) {
                                 }
                             }
+                        }
+
+                        LazyColumn(
+                            Modifier.fillMaxSize().pointerInput(doc, lines.size) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    userHoldUntil = System.currentTimeMillis() + 4000
+                                    while (true) {
+                                        // 手指一直按着/拖很久时也要持续续期，不能在 4 秒后
+                                        // 自动跟随突然把用户正在看的歌词滚走。
+                                        userHoldUntil = System.currentTimeMillis() + 4000
+                                        val ev = awaitPointerEvent()
+                                        if (ev.changes.none { it.pressed }) break
+                                    }
+                                }
+                            },
+                            state = listState
+                        ) {
+                            // 顶部/底部各留 3 行空白：第一句和最后一句也能落在第 4 行附近，
+                            // 不会因为“列表到底了”被迫贴在最下面。
+                            item { Spacer(Modifier.height(rowHeight * 3)) }
+                            itemsIndexed(
+                                items = lines,
+                                key = { i, line -> "$i|${line.timeMs}|${line.text.hashCode()}" }
+                            ) { i, line ->
+                                LyricLineView(
+                                    line = line,
+                                    isActive = i == active,
+                                    past = line.timeMs >= 0 && line.timeMs + baseOffset < position,
+                                    timed = true,
+                                    position = position,
+                                    baseOffset = baseOffset,
+                                    modifier = Modifier.height(rowHeight),
+                                    onClick = {
+                                        if (line.timeMs >= 0) {
+                                            // 先别让自动跟随立刻把用户点的这一句滚走；
+                                            // 4 秒内保持用户看到的位置，之后继续跟随播放。
+                                            userHoldUntil = System.currentTimeMillis() + 4000
+                                            onSeek((line.timeMs + baseOffset).coerceIn(0L, duration.coerceAtLeast(0L)))
+                                        }
+                                    }
+                                )
+                            }
+                            item { Spacer(Modifier.height(rowHeight * 3)) }
                         }
                     }
                 } else {
