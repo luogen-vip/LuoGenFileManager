@@ -983,7 +983,8 @@ private fun LyricsPanel(
     val active = if (timed) {
         lines.indices.lastOrNull { lines[it].timeMs >= 0 && lines[it].timeMs + baseOffset <= position } ?: -1
     } else -1
-    val listState = rememberLazyListState()
+    // 顶部有一块可继续上滑的缓冲，但启动时直接从第一句开始，不主动露出空白。
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = 1)
     val scope = rememberCoroutineScope()
     var userHoldUntil by remember(doc) { mutableStateOf(0L) }
 
@@ -1099,7 +1100,9 @@ private fun LyricsPanel(
 
                             // 跟普通音乐 App 一样：当前句始终往视口第 4 行带。
                             // 每换一句只向上滚一行，不再等它掉到最底部才动。
-                            val target = (active - 3).coerceAtLeast(0)
+                            // item 0 是顶部缓冲，line i 在 item i+1；前 3 句从顶部
+                            // 自然往下走，不主动把顶部空白翻出来。
+                            val target = if (active >= 3) active - 2 else 1
                             try {
                                 listState.animateScrollToItem(target)
                             } catch (_: Throwable) {
@@ -1122,8 +1125,9 @@ private fun LyricsPanel(
                             },
                             state = listState
                         ) {
-                            // 不塞顶部/底部空白：第一句从列表顶部开始，播放后当前句自然
-                            // 往下走，到中部偏下再一行一行上滚，最后一句也不会卡在最底部。
+                            // 顶部留 3 行可继续上滑的缓冲；启动时 initial index=1 直接
+                            // 从第一句开始，只有用户主动往上滑才会露出这块空白。
+                            item { Spacer(Modifier.height(rowHeight * 3)) }
                             itemsIndexed(
                                 items = lines,
                                 key = { i, line -> "$i|${line.timeMs}|${line.text.hashCode()}" }
@@ -1141,7 +1145,9 @@ private fun LyricsPanel(
                                             // 点哪一句，就立刻把这一句送到视口第 4 行，
                                             // 然后 4 秒内先不让自动跟随抢位置；之后从这一句继续跟着滚。
                                             userHoldUntil = System.currentTimeMillis() + 4000
-                                            val target = (i - 3).coerceAtLeast(0)
+                                            // item i 在列表里的位置是 i+1（前面有顶部缓冲）。
+                                            // 前 3 句保持从顶部开始，避免点第一句就翻出大片空白。
+                                            val target = if (i >= 3) i - 2 else 1
                                             scope.launch {
                                                 try {
                                                     listState.animateScrollToItem(target)
@@ -1153,8 +1159,7 @@ private fun LyricsPanel(
                                     }
                                 )
                             }
-                            // 只在末尾留 3 行空白，保证最后一句也能滚到中间；
-                            // 顶部不留空白，第一句仍然从最上面开始。
+                            // 末尾留 3 行缓冲，保证点靠近末尾的句子也能送到中间。
                             item { Spacer(Modifier.height(rowHeight * 3)) }
                         }
                     }
