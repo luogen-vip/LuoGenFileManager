@@ -60,7 +60,15 @@ object VaultStore {
             }
         } catch (_: Exception) {
             // 索引读坏了：留备份，避免下一次 save 把整张表覆盖成空
-            try { f.renameTo(File(f.parentFile, "vault.json.broken-" + System.currentTimeMillis())) } catch (_: Throwable) {}
+            try {
+                f.renameTo(File(f.parentFile, "vault.json.broken-" + System.currentTimeMillis()))
+                // 只保留最近 2 份损坏索引，旧备份不能无限堆着占空间。
+                f.parentFile?.listFiles()
+                    ?.filter { it.name.startsWith("vault.json.broken-") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.drop(2)
+                    ?.forEach { it.delete() }
+            } catch (_: Throwable) {}
         }
         return out.sortedByDescending { it.time }
     }

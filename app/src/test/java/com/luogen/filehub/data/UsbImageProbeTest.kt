@@ -79,4 +79,59 @@ class UsbImageProbeTest {
         assertFalse(r.message, r.valid)
         assertTrue(r.message, r.message.contains("越界"))
     }
+
+    /** 带 0xEE 保护分区的标准 GPT：旧实现会在 GPT 数组读完后再回读 1024 字节 ext 超级块时抛错 */
+    @Test fun validGptDiskPasses() {
+        val sectors = 2048
+        val b = ByteArray(sectors * 512)
+        b[510] = 0x55; b[511] = 0xAA.toByte()
+        val mbr = 446
+        b[mbr + 4] = 0xEE.toByte()
+        putU32(b, mbr + 8, 1L)
+        putU32(b, mbr + 12, (sectors - 1).toLong())
+
+        val header = ByteArray(92)
+        "EFI PART".toByteArray(Charsets.ISO_8859_1).copyInto(header, 0)
+        putU32(header, 8, 0x00010000L)
+        putU32(header, 12, 92L)
+        putU64(header, 24, 1L)
+        putU64(header, 32, (sectors - 1).toLong())
+        putU64(header, 40, 34L)
+        putU64(header, 48, (sectors - 35).toLong())
+        putU64(header, 72, 2L) // 分区数组在 LBA2
+        putU32(header, 80, 4L)
+        putU32(header, 84, 128L)
+
+        val entries = ByteArray(4 * 128)
+        // 一个有效分区：类型 GUID 非零，起点 34，终点 100
+        for (i in 0 until 16) entries[i] = i.toByte()
+        putU64(entries, 32, 34L)
+        putU64(entries, 40, 100L)
+        putU32(header, 88, crc32(entries))
+        putU32(header, 16, crc32(header.copyOf(92).also { it[16] = 0; it[17] = 0; it[18] = 0; it[19] = 0 }))
+        header.copyInto(b, 512)
+        entries.copyInto(b, 1024)
+
+        val r = probe(b, "gpt.img")
+        assertTrue(r.message, r.valid)
+        assertTrue(r.kind, r.kind.contains("GPT"))
+    }
+
+    private fun putU32(b: ByteArray, off: Int, v: Long) {
+        b[off] = (v and 0xFF).toByte()
+        b[off + 1] = ((v shr 8) and 0xFF).toByte()
+        b[off + 2] = ((v shr 16) and 0xFF).toByte()
+        b[off + 3] = ((v shr 24) and 0xFF).toByte()
+    }
+
+    private fun putU64(b: ByteArray, off: Int, v: Long) {
+        putU32(b, off, v and 0xFFFFFFFFL)
+        putU32(b, off + 4, v ushr 32)
+    }
+
+    private fun crc32(b: ByteArray): Long {
+        val c = java.util.zip.CRC32()
+        c.update(b)
+        return c.value
+    }
 }

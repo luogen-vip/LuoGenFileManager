@@ -188,13 +188,16 @@ private class BlobBridge(
     }
 
     @JavascriptInterface
-    fun copyText(text: String) {
-        if (!canCopy()) return
-        try {
+    fun copyText(text: String): Boolean {
+        if (!canCopy()) return false
+        if (text.length > 1024 * 1024) return false
+        return try {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("网页复制", text))
             onDone("已复制到剪贴板")
+            true
         } catch (_: Throwable) {
+            false
         }
     }
 
@@ -316,6 +319,14 @@ private val DANGEROUS_LAUNCH_PACKAGES = setOf(
     "com.google.android.intentresolver"
 )
 
+private fun isDangerousLaunchPackage(pkg: String): Boolean {
+    if (pkg in DANGEROUS_LAUNCH_PACKAGES) return true
+    val p = pkg.lowercase()
+    // 各厂商的“手机管家/安装器/权限控制器”包名不统一，按语义兜底。
+    return p.contains("packageinstaller") || p.contains("permissioncontroller") ||
+        p.contains("installer") || (p.contains("systemmanager") && p.contains("security"))
+}
+
 private fun drawableToBitmap(d: android.graphics.drawable.Drawable?): android.graphics.Bitmap? {
     if (d == null) return null
     return try {
@@ -357,10 +368,15 @@ private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): P
         "intent" -> {
             val i = try { Intent.parseUri(raw, Intent.URI_INTENT_SCHEME) } catch (_: Throwable) { return null }
             // 网页只能发起“查看”类跳转；发短信/删除/授权等动作一律不接。
-            // 有些 OAuth 回调的 intent:// 不写 action，补成 VIEW 才能定位目标 App。
             if (i.action != null && i.action != Intent.ACTION_VIEW) return null
             if (i.action == null) i.action = Intent.ACTION_VIEW
+            // 网页不能指定 component/package 精确唤起某个私有 Activity（可绕过上面的包名黑名单）。
+            if (i.component != null || i.`package` != null) return null
             fallback = try { i.getStringExtra("browser_fallback_url") } catch (_: Throwable) { null }
+            // intent: 里的 S.* extras 可以伪造任意参数（包括授权 token、文件路径）。
+            // 只保留浏览器回退地址，其余全部丢弃。
+            i.replaceExtras(android.os.Bundle())
+            if (fallback != null) i.putExtra("browser_fallback_url", fallback)
             intent = i
         }
         "android-app" -> {
@@ -389,13 +405,13 @@ private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): P
     i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val explicitPkg = i.`package` ?: i.component?.packageName
     if (explicitPkg != null &&
-        (explicitPkg == ctx.packageName || explicitPkg in DANGEROUS_LAUNCH_PACKAGES)
+        (explicitPkg == ctx.packageName || isDangerousLaunchPackage(explicitPkg))
     ) return null
     val pm = ctx.packageManager
     val targets = try {
         pm.queryIntentActivities(i, 0).filter { ri ->
             val p = ri.activityInfo?.packageName
-            p != null && p != ctx.packageName && p !in DANGEROUS_LAUNCH_PACKAGES
+            p != null && p != ctx.packageName && !isDangerousLaunchPackage(p)
         }
     } catch (_: Throwable) { emptyList() }
     val first = targets.firstOrNull()
@@ -501,46 +517,9 @@ private fun looksLikeBrowserPackage(pkg: String, defaultBrowser: String?): Boole
  * 任意唤起应用。
  */
 private fun launchOAuthReturn(ctx: Context, sourceUrl: String?, raw: String): Boolean {
-    val pending = buildPendingLaunch(ctx, sourceUrl, raw) ?: return false
-    val intent = pending.intent
-    val targets = try {
-        ctx.packageManager.queryIntentActivities(intent, 0)
-    } catch (_: Throwable) { emptyList() }
-    val defaultBrowser = defaultBrowserPackage(ctx)
-    val target = targets.firstOrNull { ri ->
-        val pkg = ri.activityInfo?.packageName ?: return@firstOrNull false
-        pkg != ctx.packageName &&
-            pkg !in DANGEROUS_LAUNCH_PACKAGES &&
-            !looksLikeBrowserPackage(pkg, defaultBrowser)
-    }
-    if (target == null) {
-        // 有些授权 App 的回调 scheme 只有它自己能解析，但 PackageManager 的
-        // queryIntentActivities 在部分 ROM 上会因为可见性/包名混淆返回空。
-        // 自定义 scheme 直接交给系统解析：能打开原 App 就完成授权；打不开才返回失败。
-        val scheme = intent.data?.scheme?.lowercase().orEmpty()
-        if (scheme == "http" || scheme == "https" || scheme.isBlank()) return false
-        return try {
-            val launch = Intent(intent)
-            launch.component = null
-            launch.setPackage(null)
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ctx.startActivity(launch)
-            true
-        } catch (_: Throwable) {
-            false
-        }
-    }
-    val pkg = target.activityInfo.packageName
-    return try {
-        val launch = Intent(intent).setPackage(pkg)
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        ctx.startActivity(launch)
-        true
-    } catch (_: Throwable) {
-        false
-    }
+    // 安全策略：OAuth 回调不再免确认直启。保留空实现，避免以后再被误接回快路径。
+    return false
 }
-
 @SuppressLint("JavascriptInterface")
 @Composable
 fun WebViewerScreen(
@@ -606,6 +585,9 @@ fun WebViewerScreen(
     // 自动 .click()/dispatchEvent 是 false，iframe/脚本直链根本没有 click。
     val gestureToken = remember { UUID.randomUUID().toString().replace("-", "") }
     val gestureAt = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    // 原生触摸时间。网页里的 isTrusted 标记可以被恶意 JS 伪造/包装，
+    // 真正无法伪造的是 WebView 自己收到的 MotionEvent。
+    val nativeTouchAt = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val gestureTrusted = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val gestureIntent = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val gestureHref = remember { java.util.concurrent.atomic.AtomicReference("") }
@@ -1094,6 +1076,10 @@ fun WebViewerScreen(
         if (at <= 0L) return false
         if (SystemClock.uptimeMillis() - at > 5_000L) return false
         if (!gestureTrusted.get() || !gestureIntent.get()) return false
+        // JS 的 isTrusted 只是辅助信号；必须有原生 MotionEvent 在 5 秒内，
+        // 否则页面可以自己 dispatch 一个“可信点击”把自动下载伪装成用户点击。
+        val touch = nativeTouchAt.get()
+        if (touch <= 0L || SystemClock.uptimeMillis() - touch > 5_000L) return false
         val cur = currentPageUrl.get()
         val clickPage = gesturePageUrl.get()
         val clickHref = gestureHref.get()
@@ -2104,6 +2090,12 @@ fun WebViewerScreen(
                                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
                             )
                             setBackgroundColor(0xFFFFFFFF.toInt())
+                            setOnTouchListener { _, ev ->
+                                if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                                    nativeTouchAt.set(SystemClock.uptimeMillis())
+                                }
+                                false
+                            }
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
@@ -2371,15 +2363,15 @@ fun WebViewerScreen(
                                     try {
                                         v?.evaluateJavascript(
                                             "(function(){try{" +
-                                                "var w=function(t){try{AndroidBridge.copyText(''+t);}catch(e){}};" +
+                                                "var w=function(t){try{return AndroidBridge.copyText(''+t)===true;}catch(e){return false;}};" +
                                                 "var clip=navigator.clipboard;" +
                                                 "if(!clip){try{Object.defineProperty(navigator,'clipboard',{value:{},configurable:true});clip=navigator.clipboard;}catch(e){clip=null;}}" +
-                                                "if(clip){clip.writeText=function(t){w(t);return Promise.resolve();};" +
-                                                "clip.write=function(it){try{it.forEach(function(c){try{c.getType('text/plain').then(function(b){b.text().then(w);});}catch(e){}});}catch(e){}return Promise.resolve();};}" +
+                                                "if(clip){clip.writeText=function(t){return new Promise(function(res,rej){if(w(t)){res();}else{rej(new DOMException('NotAllowedError','clipboard-write blocked'));}});};" +
+                                                "clip.write=function(it){try{it.forEach(function(c){try{c.getType('text/plain').then(function(b){b.text().then(function(t){w(t);});});}catch(e){}});}catch(e){}return Promise.resolve();};}" +
                                                 "try{var q=navigator.permissions&&navigator.permissions.query;if(q){navigator.permissions.query=function(d){if(d&&d.name==='clipboard-write'){return Promise.resolve({state:'granted',onchange:null});}return q.apply(navigator.permissions,arguments);};}}catch(e){}" +
                                                 "document.execCommand&&(window.__oldExec=document.execCommand);" +
                                                 "document.execCommand=function(c){if(c==='copy'){var s='';try{s=window.getSelection().toString();}catch(e){}" +
-                                                "if(s){w(s);return true;}}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
+                                                "if(s){return w(s)===true;}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
                                                 "}catch(e){}})()",
                                             null
                                         )
@@ -2403,13 +2395,12 @@ fun WebViewerScreen(
                                     ) {
                                         // OAuth 的 https 通用链接回调：如果目标 App 能接这个链接，
                                         // 立刻交回 App；普通网页仍留在本页，不改变浏览行为。
+                                        // OAuth 的 https 回调同样不能免确认直接交给外部 App：
+                                        // 页面可以伪造 redirect_uri 把用户带去任意应用。统一走确认框。
                                         if ((scheme == "http" || scheme == "https") && mainFrame &&
                                             isOAuthReturn(url)
                                         ) {
-                                            if (launchOAuthReturn(ctx, view?.url ?: addr, url)) {
-                                                toast = "已交回原应用，完成授权登录"
-                                                return true
-                                            }
+                                            return offerExternal(url, view?.url ?: addr)
                                         }
                                         return false
                                     }
@@ -2423,14 +2414,8 @@ fun WebViewerScreen(
                                     if (!mainFrame) return true
                                     // intent: / android-app: / tel: / mailto: / 淘宝等自定义协议：
                                     // 不直接拦，先展示要唤起哪个应用，用户点“允许打开”才真的跳。
-                                    // 但 OAuth 回调（带 code/state/error）必须直接交回原 App，
-                                    // 否则授权页会停在浏览器，GitHub 等 App 永远等不到登录结果。
-                                    if (isOAuthReturn(url) &&
-                                        launchOAuthReturn(ctx, view?.url ?: addr, url)
-                                    ) {
-                                        toast = "已交回原应用，完成授权登录"
-                                        return true
-                                    }
+                                    // OAuth 回调也不再走免确认快路径：伪造 redirect_uri 就能把用户
+                                    // 带去任意注册了该 scheme 的 App，必须由用户确认目标应用。
                                     return offerExternal(url, view?.url ?: addr)
                                 }
                             }
@@ -2500,7 +2485,12 @@ fun WebViewerScreen(
                                     consumeToken = { t -> consumeBlobToken(t) },
                                     // 和系统浏览器一致：网页复制/分享要能直接写系统剪贴板。
                                     // 页面只有在用户点击后才调 copyText，不能因为不是本地页就把复制功能锁死。
-                                    canCopy = { true }
+                                    // 不再无条件放行。复制必须发生在用户真实触摸后 3 秒内，
+                                    // 否则任意网页脚本可在后台静默读剪贴板/覆盖剪贴板内容。
+                                    canCopy = {
+                                        val t = nativeTouchAt.get()
+                                        t > 0L && SystemClock.uptimeMillis() - t in 0..3_000L
+                                    }
                                 ),
                                 "AndroidBridge"
                             )
@@ -2657,11 +2647,8 @@ fun WebViewerScreen(
                                             when {
                                                 s == "http" || s == "https" || s == "about" ||
                                                     s == "data" || s == "javascript" || s == "blob" -> {
-                                                    if ((s == "http" || s == "https") &&
-                                                        isOAuthReturn(u) &&
-                                                        launchOAuthReturn(ctx, view?.url ?: addr, u)
-                                                    ) {
-                                                        toast = "已交回原应用，完成授权登录"
+                                                    if ((s == "http" || s == "https") && isOAuthReturn(u)) {
+                                                        offerExternal(u, view?.url ?: addr)
                                                     } else {
                                                         try { view?.loadUrl(u) } catch (_: Throwable) {}
                                                     }
@@ -2674,13 +2661,8 @@ fun WebViewerScreen(
                                                     }
                                                 }
                                                 else -> {
-                                                    if (!isOAuthReturn(u) ||
-                                                        !launchOAuthReturn(ctx, view?.url ?: addr, u)
-                                                    ) {
-                                                        offerExternal(u, view?.url ?: addr)
-                                                    } else {
-                                                        toast = "已交回原应用，完成授权登录"
-                                                    }
+                                                    // 自定义协议一律先确认目标应用，不再因“像 OAuth”就直启。
+                                                    offerExternal(u, view?.url ?: addr)
                                                 }
                                             }
                                             try { temp.destroy() } catch (_: Throwable) {}

@@ -35,6 +35,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -76,6 +78,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -977,29 +980,22 @@ private fun LyricsPanel(
     onClearManual: () -> Unit
 ) {
     val lines = doc?.lines.orEmpty()
-    val baseOffset = (doc?.offsetMs ?: 0) + userOffset
+    val baseOffset: Long = ((doc?.offsetMs ?: 0) + userOffset).toLong()
     val timed = doc?.timed == true
     val active = if (timed) {
         lines.indices.lastOrNull { lines[it].timeMs >= 0 && lines[it].timeMs + baseOffset <= position } ?: -1
     } else -1
     val listState = rememberLazyListState()
-    // 动态歌词只渲染“当前句附近的一小段窗口”，不再把整首长列表塞进一个很矮的视口里。
-    // 这样无论 LazyColumn 怎么滚动，当前句都一定在第 4 行，前后各 3 句都在屏幕内。
-    val windowSize = 7
-    val maxStart = (lines.size - windowSize).coerceAtLeast(0)
     var userHoldUntil by remember(doc) { mutableStateOf(0L) }
-    var manualStart by remember(doc) { mutableStateOf<Int?>(null) }
-    val autoStart = if (timed && active >= 0) {
-        (active - windowSize / 2).coerceIn(0, maxStart)
-    } else 0
-    val visibleStart = if (timed) (manualStart ?: autoStart).coerceIn(0, maxStart) else 0
-    val visibleLines = if (timed) {
-        lines.subList(visibleStart, minOf(lines.size, visibleStart + windowSize))
-    } else lines
+    var manualFocus by remember(doc) { mutableStateOf<Int?>(null) }
+    val latestActive by rememberUpdatedState(active)
 
-    LaunchedEffect(active, doc) {
-        // 手离开 4 秒后，下一句自动回到跟随模式；手动拖出去的窗口不会永久锁住。
-        if (active >= 0 && System.currentTimeMillis() >= userHoldUntil) manualStart = null
+    // 手动浏览歌词后，4 秒没有继续拖动就回到“当前句居中”的自动跟随。
+    LaunchedEffect(manualFocus, userHoldUntil) {
+        val mf = manualFocus ?: return@LaunchedEffect
+        val wait = (userHoldUntil - System.currentTimeMillis()).coerceAtLeast(0L)
+        delay(wait)
+        if (manualFocus == mf && System.currentTimeMillis() >= userHoldUntil) manualFocus = null
     }
 
     Box(
@@ -1024,7 +1020,7 @@ private fun LyricsPanel(
                             loading -> "正在找这首歌的歌词…"
                             doc == null -> "没有找到歌词"
                             doc.static -> "静态歌词 · ${shortSource(doc.source)}"
-                            else -> "自动滚动 · ${shortSource(doc.source)}"
+                            else -> "自动居中 · ${shortSource(doc.source)}"
                         },
                         color = Color(0xFF9AA6B8), fontSize = 10.5.sp, maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1045,28 +1041,29 @@ private fun LyricsPanel(
                     Text("偏移", fontSize = 10.5.sp, color = Color(0xFF9AA6B8))
                     Text(
                         "-0.5s", fontSize = 11.sp, color = BrandBlue,
-                        modifier = Modifier.clickable { onOffset(-500) }.padding(horizontal = 6.dp, vertical = 4.dp)
+                        maxLines = 1, softWrap = false,
+                        modifier = Modifier.clickable { onOffset(-500) }.padding(horizontal = 5.dp, vertical = 4.dp)
                     )
                     Text(
                         String.format(java.util.Locale.US, "%+.1fs", userOffset / 1000f),
-                        fontSize = 11.sp, color = Color(0xFFF2F5FA)
+                        fontSize = 11.sp, color = Color(0xFFF2F5FA),
+                        maxLines = 1, softWrap = false
                     )
                     Text(
                         "+0.5s", fontSize = 11.sp, color = BrandBlue,
-                        modifier = Modifier.clickable { onOffset(500) }.padding(horizontal = 6.dp, vertical = 4.dp)
+                        maxLines = 1, softWrap = false,
+                        modifier = Modifier.clickable { onOffset(500) }.padding(horizontal = 5.dp, vertical = 4.dp)
                     )
                     Text(
                         "归零", fontSize = 11.sp, color = Color(0xFF9AA6B8),
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.clickable { onResetOffset() }.padding(horizontal = 6.dp, vertical = 4.dp)
+                        maxLines = 1, softWrap = false,
+                        modifier = Modifier.clickable { onResetOffset() }.padding(horizontal = 5.dp, vertical = 4.dp)
                     )
                     if (hasManual) {
                         Text(
                             "恢复", fontSize = 11.sp, color = Color(0xFF9AA6B8),
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.clickable { onClearManual() }.padding(horizontal = 6.dp, vertical = 4.dp)
+                            maxLines = 1, softWrap = false,
+                            modifier = Modifier.clickable { onClearManual() }.padding(horizontal = 5.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -1101,30 +1098,42 @@ private fun LyricsPanel(
                         ) { Text("上传歌词", fontSize = 13.sp) }
                     }
                 }
-                else -> {
-                    LazyColumn(
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                            .pointerInput(doc, timed, maxStart) {
-                                if (timed && maxStart > 0) {
+                else -> if (timed) {
+                    // 7 个固定槽位：当前句永远在第 4 格正中；开头/结尾/短歌词用空格补齐，
+                    // 不再依赖 LazyColumn 的滚动位置，所以不会出现“蓝字永远在最底下”。
+                    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                        val slotHeight = maxHeight / 7
+                        val autoFocus = if (latestActive >= 0) latestActive else 0
+                        val focusTarget = (manualFocus ?: autoFocus).coerceIn(0, lines.lastIndex)
+                        val animatedFocus by animateFloatAsState(
+                            targetValue = focusTarget.toFloat(),
+                            animationSpec = tween(durationMillis = 220),
+                            label = "lyricFocus"
+                        )
+                        val base = kotlin.math.floor(animatedFocus).toInt()
+                        val frac = animatedFocus - base
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .clipToBounds()
+                                .pointerInput(doc, lines.size, slotHeight) {
                                     var acc = 0f
-                                    var base = 0
+                                    var baseFocus = 0
                                     detectVerticalDragGestures(
                                         onDragStart = {
-                                            base = manualStart ?: autoStart
+                                            baseFocus = manualFocus ?: (latestActive.coerceAtLeast(0))
                                             acc = 0f
                                             userHoldUntil = System.currentTimeMillis() + 4000
                                         },
                                         onVerticalDrag = { change, dy ->
                                             change.consume()
                                             acc += dy
-                                            val step = 36.dp.toPx()
+                                            val step = slotHeight.toPx().coerceAtLeast(1f)
                                             val n = (acc / step).toInt()
                                             if (n != 0) {
                                                 acc -= n * step
-                                                base = (base - n).coerceIn(0, maxStart)
-                                                manualStart = base
+                                                baseFocus = (baseFocus - n).coerceIn(0, lines.lastIndex)
+                                                manualFocus = baseFocus
                                                 userHoldUntil = System.currentTimeMillis() + 4000
                                             }
                                         },
@@ -1132,95 +1141,146 @@ private fun LyricsPanel(
                                         onDragCancel = { userHoldUntil = System.currentTimeMillis() + 4000 }
                                     )
                                 }
-                            },
-                        state = listState,
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 12.dp),
-                        verticalArrangement = if (timed) Arrangement.Center else Arrangement.Top,
-                        userScrollEnabled = !timed
-                    ) {
-                        itemsIndexed(
-                            items = visibleLines,
-                            key = { li, line -> "${visibleStart + li}|${line.timeMs}|${line.text.hashCode()}" }
-                        ) { li, line ->
-                            val i = visibleStart + li
-                            val isActive = timed && i == active
-                            val past = timed && line.timeMs >= 0 && line.timeMs + baseOffset < position
-                            val t = line.timeMs + baseOffset
-                            val right = if (isActive) {
-                                Icon(
-                                    Icons.Filled.PlayArrow, "从这句播放",
-                                    tint = BrandBlue, modifier = Modifier.size(16.dp)
-                                )
-                            } else if (timed && line.timeMs >= 0) {
-                                Icon(
-                                    Icons.Filled.PlayArrow, "从这句播放",
-                                    tint = Color(0x225E6675), modifier = Modifier.size(16.dp)
-                                )
-                            } else null
-                            Row(
+                        ) {
+                            Column(
                                 Modifier
                                     .fillMaxWidth()
-                                    .background(
-                                        if (isActive) Color(0x142F6BFF) else Color.Transparent,
-                                        RoundedCornerShape(8.dp)
-                                    )
-                                    .clickable {
-                                        // 静态歌词没有时间戳：点它只当作“点正文”，不要误触面板空白退出
-                                        if (timed && line.timeMs >= 0) {
-                                            onSeek((line.timeMs + baseOffset).coerceIn(0L, duration.coerceAtLeast(0L)))
-                                        }
-                                    }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .offset { IntOffset(0, -(frac * slotHeight.toPx()).roundToInt()) }
                             ) {
-                                Box(Modifier.weight(1f)) {
-                                    if (isActive && line.words.size >= 2) {
-                                        Text(
-                                            buildAnnotatedString {
-                                                val pos = position - baseOffset
-                                                line.words.forEach { w ->
-                                                    withStyle(
-                                                        SpanStyle(
-                                                            color = if (w.timeMs <= pos) BrandBlue else Color(0xFFE4E9F2),
-                                                            fontWeight = if (w.timeMs <= pos) FontWeight.Bold else FontWeight.Normal
-                                                        )
-                                                    ) { append(w.text) }
+                                for (off in -3..4) {
+                                    val idx = base + off
+                                    if (idx in lines.indices) {
+                                        val line = lines[idx]
+                                        LyricLineView(
+                                            line = line,
+                                            isActive = idx == active,
+                                            past = line.timeMs >= 0 && line.timeMs + baseOffset < position,
+                                            timed = true,
+                                            position = position,
+                                            baseOffset = baseOffset,
+                                            modifier = Modifier.height(slotHeight),
+                                            onClick = {
+                                                if (line.timeMs >= 0) {
+                                                    manualFocus = idx
+                                                    userHoldUntil = System.currentTimeMillis() + 4000
+                                                    onSeek((line.timeMs + baseOffset).coerceIn(0L, duration.coerceAtLeast(0L)))
                                                 }
-                                            },
-                                            fontSize = 17.sp, lineHeight = 23.sp, textAlign = TextAlign.Center,
-                                            modifier = Modifier.fillMaxWidth()
+                                            }
                                         )
                                     } else {
-                                        Text(
-                                            line.text,
-                                            color = when {
-                                                isActive -> BrandBlue
-                                                past -> Color(0xFF8E99AB)
-                                                timed -> Color(0xFFE4E9F2)
-                                                else -> Color(0xFFD7DEE9)
-                                            },
-                                            fontSize = if (isActive) 17.sp else 14.sp,
-                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                            lineHeight = 20.sp,
-                                            textAlign = TextAlign.Center,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
+                                        Spacer(Modifier.height(slotHeight))
                                     }
                                 }
-                                if (right != null) {
-                                    Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) { right }
-                                }
                             }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        Modifier.fillMaxWidth().weight(1f),
+                        state = listState,
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 12.dp)
+                    ) {
+                        itemsIndexed(
+                            items = lines,
+                            key = { i, line -> "$i|${line.timeMs}|${line.text.hashCode()}" }
+                        ) { i, line ->
+                            LyricLineView(
+                                line = line,
+                                isActive = false,
+                                past = false,
+                                timed = false,
+                                position = position,
+                                baseOffset = baseOffset,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {}
+                            )
                         }
                     }
                 }
             }
             Text(
-                "点词跳播 · 滑空白或按返回收起",
+                if (timed) "点词跳播 · 上下滑浏览 · 松手 4 秒自动跟随"
+                else "静态歌词 · 上下滑动浏览 · 点空白或按返回收起",
                 color = Color(0x99AAB4C4), fontSize = 10.sp,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp, top = 2.dp),
                 textAlign = TextAlign.Center
             )
+        }
+    }
+}
+
+@Composable
+private fun LyricLineView(
+    line: Lyrics.Line,
+    isActive: Boolean,
+    past: Boolean,
+    timed: Boolean,
+    position: Long,
+    baseOffset: Long,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val right = if (isActive) {
+        Icon(
+            Icons.Filled.PlayArrow, "从这句播放",
+            tint = BrandBlue, modifier = Modifier.size(16.dp)
+        )
+    } else if (timed && line.timeMs >= 0) {
+        Icon(
+            Icons.Filled.PlayArrow, "从这句播放",
+            tint = Color(0x225E6675), modifier = Modifier.size(16.dp)
+        )
+    } else null
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(
+                if (isActive) Color(0x142F6BFF) else Color.Transparent,
+                RoundedCornerShape(8.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(Modifier.weight(1f)) {
+            if (isActive && line.words.size >= 2) {
+                Text(
+                    buildAnnotatedString {
+                        val pos = position - baseOffset
+                        line.words.forEach { w ->
+                            withStyle(
+                                SpanStyle(
+                                    color = if (w.timeMs <= pos) BrandBlue else Color(0xFFE4E9F2),
+                                    fontWeight = if (w.timeMs <= pos) FontWeight.Bold else FontWeight.Normal
+                                )
+                            ) { append(w.text) }
+                        }
+                    },
+                    fontSize = 17.sp, lineHeight = 20.sp, textAlign = TextAlign.Center,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            } else {
+                Text(
+                    line.text,
+                    color = when {
+                        isActive -> BrandBlue
+                        past -> Color(0xFF8E99AB)
+                        timed -> Color(0xFFE4E9F2)
+                        else -> Color(0xFFD7DEE9)
+                    },
+                    fontSize = if (isActive) 17.sp else 14.sp,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                    lineHeight = if (isActive) 20.sp else 18.sp,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        if (right != null) {
+            Box(Modifier.width(22.dp), contentAlignment = Alignment.Center) { right }
         }
     }
 }

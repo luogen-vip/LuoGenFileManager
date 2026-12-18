@@ -1255,6 +1255,8 @@ object ArchiveUtil {
                 }
                 count++
             } catch (t: Throwable) {
+                // 超限时已经写出一截，哪怕只留半截也会被当成“解压成功”的半成品；先删掉再抛。
+                try { target.delete() } catch (_: Throwable) {}
                 if (t is ArchiveTooLarge) throw t
                 val p = pwdError(t, !password.isNullOrEmpty())
                 if (p != null) throw p
@@ -1290,19 +1292,24 @@ object ArchiveUtil {
                     }
                     target.parentFile?.mkdirs()
                     val entryStart = done[0]
-                    FileOutputStream(target).use { fos ->
-                        while (true) {
-                            val r = zf.read(buf)
-                            if (r <= 0) break
-                            done[0] += r
-                            if (done[0] > budget || done[0] - entryStart > budget) {
-                                throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防 zip 炸弹）")
+                    try {
+                        FileOutputStream(target).use { fos ->
+                            while (true) {
+                                val r = zf.read(buf)
+                                if (r <= 0) break
+                                done[0] += r
+                                if (done[0] > budget || done[0] - entryStart > budget) {
+                                    throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防 zip 炸弹）")
+                                }
+                                fos.write(buf, 0, r)
+                                onProgress(done[0], total, e.name)
                             }
-                            fos.write(buf, 0, r)
-                            onProgress(done[0], total, e.name)
                         }
+                        count++
+                    } catch (t: Throwable) {
+                        try { target.delete() } catch (_: Throwable) {}
+                        throw t
                     }
-                    count++
                 }
                 e = zf.nextEntry
             }

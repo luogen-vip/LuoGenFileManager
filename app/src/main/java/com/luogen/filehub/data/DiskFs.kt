@@ -28,6 +28,7 @@ object DiskFs {
         private val fat = ArrayList<Long>()
 
         init {
+            try {
             val b = ByteArray(512)
             raf.seek(base)
             raf.readFully(b)
@@ -53,6 +54,12 @@ object DiskFs {
             clusterBytes = bps.toLong() * spc
             if (clusterBytes <= 0 || clusterBytes > 32L * 1024 * 1024) throw IllegalArgumentException("FAT 簇大小异常")
             loadFat()
+            } catch (t: Throwable) {
+                // BPB/FAT/容量校验失败时，构造函数里已经打开的 raf 必须关掉，
+                // 否则 open() 逐分区重试会泄漏大量文件描述符。
+                try { raf.close() } catch (_: Throwable) {}
+                throw t
+            }
         }
 
         private fun loadFat() {
@@ -103,13 +110,29 @@ object DiskFs {
             val out = ArrayList<Long>()
             var c = start
             var guard = 0
-            while (c > 0 && c < fat.size && !eoc(fat[c.toInt()]) && guard++ < 2_000_000) {
+            while (c > 0 && c < fat.size && guard++ < 2_000_000) {
                 out.add(c)
-                c = fat[c.toInt()]
+                val next = fat[c.toInt()]
+                if (eoc(next)) break   // fat[c] 是 EOC 表示 c 就是最后一簇，不能漏掉
+                c = next
                 if (out.size > 1_000_000) break
             }
-            if (c > 0 && out.isEmpty()) out.add(c)
             return out
+        }
+
+        /** LFN 的 13 个字符是 UTF-16LE，每字符两个字节；只取低字节会把中文截成乱码。 */
+        private fun lfnPart(buf: ByteArray, at: Int): String {
+            val offsets = intArrayOf(1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30)
+            val out = StringBuilder(13)
+            for (o in offsets) {
+                if (at + o + 1 >= buf.size) break
+                val lo = buf[at + o].toInt() and 0xFF
+                val hi = buf[at + o + 1].toInt() and 0xFF
+                val v = lo or (hi shl 8)
+                if (v == 0 || v == 0xFFFF) break
+                out.append(v.toChar())
+            }
+            return out.toString()
         }
 
         private fun clusterOff(c: Long): Long {
@@ -143,14 +166,7 @@ object DiskFs {
                 val attr = buf[i + 11].toInt() and 0xFF
                 if ((attr and 0x0F) == 0x0F) {
                     // LFN 片段，从后往前拼
-                    val seq = first and 0x1F
-                    val part = StringBuilder()
-                    for (k in 0 until 5) part.append((buf[i + 1 + k * 2].toInt() and 0xFF).toChar())
-                    for (k in 0 until 6) part.append((buf[i + 14 + k * 2].toInt() and 0xFF).toChar())
-                    for (k in 0 until 2) part.append((buf[i + 28 + k * 2].toInt() and 0xFF).toChar())
-                    val clean = part.toString().split('\u0000')[0]
-                    lfn.insert(0, clean)
-                    if (seq and 0x40 != 0) { /* 最后一片 */ }
+                    lfn.insert(0, lfnPart(buf, i))
                     i += 32
                     continue
                 }
@@ -193,12 +209,7 @@ object DiskFs {
                 if (first == 0xE5) { i += 32; lfn = StringBuilder(); continue }
                 val attr = data[i + 11].toInt() and 0xFF
                 if ((attr and 0x0F) == 0x0F) {
-                    val seq = first and 0x1F
-                    val part = StringBuilder()
-                    for (k in 0 until 5) part.append((data[i + 1 + k * 2].toInt() and 0xFF).toChar())
-                    for (k in 0 until 6) part.append((data[i + 14 + k * 2].toInt() and 0xFF).toChar())
-                    for (k in 0 until 2) part.append((data[i + 28 + k * 2].toInt() and 0xFF).toChar())
-                    lfn.insert(0, part.toString().split('\u0000')[0])
+                    lfn.insert(0, lfnPart(data, i))
                     i += 32
                     continue
                 }

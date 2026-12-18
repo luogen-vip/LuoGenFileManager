@@ -121,12 +121,19 @@ class Iso9660(private val file: File) {
         // 目录长度来自镜像内部，不能直接拿去分配内存；16MB 足够放下真实目录
         if (len <= 0 || len > 16L * 1024 * 1024) return ByteArray(0)
         val out = ByteArray(len.toInt())
-        raf.seek(base + lba * sectorSize + dataOff)
-        var read = 0
-        while (read < out.size) {
-            val n = raf.read(out, read, out.size - read)
-            if (n <= 0) break
-            read += n
+        var written = 0
+        var sector = lba
+        while (written < out.size) {
+            raf.seek(base + sector * sectorSize + dataOff)
+            val want = minOf(2048, out.size - written)
+            var got = 0
+            while (got < want) {
+                val n = raf.read(out, written + got, want - got)
+                if (n <= 0) return out
+                got += n
+            }
+            written += got
+            sector++
         }
         return out
     }
@@ -204,16 +211,24 @@ class Iso9660(private val file: File) {
     }
 
     fun extractTo(entry: IsoEntry, target: File) {
-        raf.seek(base + entry.lba * sectorSize + dataOff)
         FileOutputStream(target).use { fos ->
             var left = entry.dataLen
-            val buf = ByteArray(64 * 1024)
+            var sector = entry.lba
+            val buf = ByteArray(2048)
             while (left > 0) {
-                val want = minOf(left, buf.size.toLong()).toInt()
-                val n = raf.read(buf, 0, want)
-                if (n <= 0) break
-                fos.write(buf, 0, n)
-                left -= n
+                // 2352/2336 裸扇区必须每 2048 字节用户数据后跳过同步头/ECC，
+                // 不能把整个文件当成连续字节流读。
+                raf.seek(base + sector * sectorSize + dataOff)
+                val want = minOf(left, 2048L).toInt()
+                var got = 0
+                while (got < want) {
+                    val n = raf.read(buf, got, want - got)
+                    if (n <= 0) return
+                    got += n
+                }
+                fos.write(buf, 0, got)
+                left -= got
+                sector++
             }
         }
     }

@@ -141,6 +141,9 @@ class UsbTransport(
             if (data.size < 8) throw IOException("READ CAPACITY 返回数据不完整")
             val last = u32(data, 0)
             val bs = u32(data, 4).toInt()
+            // SCSI 规定 READ CAPACITY(10) 的 last=0xFFFFFFFF 是“容量溢出”哨兵，
+            // 不是 2^32 个扇区；必须落到下面的 READ CAPACITY(16) 分支。
+            if (last == 0xFFFFFFFFL) throw IOException("容量超过 2TB，需要 READ CAPACITY(16)")
             UsbCapacity(last + 1L, if (bs > 0) bs else 512)
         } catch (e: Throwable) { null }
         val cap = c10 ?: run {
@@ -181,14 +184,24 @@ class UsbTransport(
 
     fun read(lba: Long, count: Int): ByteArray {
         if (count <= 0) return ByteArray(0)
-        if (lba < 0 || lba > 0xFFFFFFFFL) throw IOException("扇区地址超出范围")
+        if (lba < 0) throw IOException("扇区地址超出范围")
         if (count > 65535) throw IOException("单次读取扇区过多")
         val dataLen = count * blockSize
-        val cdb = ByteArray(10)
-        cdb[0] = 0x28
-        put32(cdb, 2, lba)
-        cdb[7] = ((count ushr 8) and 0xFF).toByte()
-        cdb[8] = (count and 0xFF).toByte()
+        val cdb = if (lba > 0xFFFFFFFFL) {
+            // READ CAPACITY(16) 已说明盘大于 2TB，READ(10) 的 32 位 LBA 会溢出。
+            ByteArray(16).also {
+                it[0] = 0x88.toByte()
+                put64(it, 2, lba)
+                put32(it, 10, count.toLong())
+            }
+        } else {
+            ByteArray(10).also {
+                it[0] = 0x28
+                put32(it, 2, lba)
+                it[7] = ((count ushr 8) and 0xFF).toByte()
+                it[8] = (count and 0xFF).toByte()
+            }
+        }
         val out = command(cdb, dataIn = dataLen)
         if (out.size < dataLen) throw IOException("读取扇区返回不完整")
         return out
@@ -198,13 +211,22 @@ class UsbTransport(
         if (data.isEmpty()) return
         if (data.size % blockSize != 0) throw IOException("写入长度不是扇区大小的整数倍")
         val count = data.size / blockSize
-        if (lba < 0 || lba > 0xFFFFFFFFL) throw IOException("扇区地址超出范围")
+        if (lba < 0) throw IOException("扇区地址超出范围")
         if (count > 65535) throw IOException("单次写入扇区过多")
-        val cdb = ByteArray(10)
-        cdb[0] = 0x2A
-        put32(cdb, 2, lba)
-        cdb[7] = ((count ushr 8) and 0xFF).toByte()
-        cdb[8] = (count and 0xFF).toByte()
+        val cdb = if (lba > 0xFFFFFFFFL) {
+            ByteArray(16).also {
+                it[0] = 0x8A.toByte()
+                put64(it, 2, lba)
+                put32(it, 10, count.toLong())
+            }
+        } else {
+            ByteArray(10).also {
+                it[0] = 0x2A
+                put32(it, 2, lba)
+                it[7] = ((count ushr 8) and 0xFF).toByte()
+                it[8] = (count and 0xFF).toByte()
+            }
+        }
         command(cdb, dataOut = data)
     }
 
@@ -351,6 +373,11 @@ class UsbTransport(
 
     private fun u64(b: ByteArray, off: Int): Long =
         (u32(b, off)) or (u32(b, off + 4) shl 32)
+
+    private fun put64(b: ByteArray, off: Int, v: Long) {
+        put32(b, off, v and 0xFFFFFFFFL)
+        put32(b, off + 4, v ushr 32)
+    }
 
     private fun put32(b: ByteArray, off: Int, v: Long) {
         b[off] = (v and 0xFF).toByte()
