@@ -729,12 +729,16 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             val dirs = (dirHit + dateDirs).distinctBy { it.path }
             // 已经不存在的条目直接丢掉：删进回收站/在别处删掉后，搜索结果不能还留着它
             (media + extraScan + dateScan + mine + dirs).distinctBy { it.path }
-                .filter { date == null || com.luogen.filehub.data.DateSearch.matches(it, q, date) }
                 .mapNotNull { it2 ->
                     val f = java.io.File(it2.path)
                     if (!f.exists()) null
-                    else it2.copy(size = if (f.isDirectory) 0L else f.length(), modified = f.lastModified())
+                    else it2.copy(
+                        size = if (f.isDirectory) 0L else f.length(),
+                        modified = f.lastModified().takeIf { t -> t > 0L } ?: it2.modified
+                    )
                 }
+                // 日期搜索放在磁盘时间校正之后：结果里显示的日期一定和详情页一致。
+                .filter { date == null || com.luogen.filehub.data.DateSearch.matches(it, q, date) }
         }
         results = r
         searched = true
@@ -751,7 +755,13 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     val filteredShown = remember(results, filt, excluded) {
         results.filter {
             val c = TypeDetect.catOf(it.name, it.mime)
-            (filt == null || c == filt) && c !in excluded
+            // 选了具体分类就只显示该分类的文件；文件夹只属于「我的文件」，不混进音频/图片/文档。
+            val categoryOk = when {
+                filt == null -> true
+                it.isDir -> filt == Cat.FILE
+                else -> c == filt
+            }
+            categoryOk && c !in excluded
         }
     }
     // 输入的是真实路径：文件就列这一个文件，文件夹就把它里面的内容全列出来

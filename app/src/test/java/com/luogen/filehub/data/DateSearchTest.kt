@@ -91,6 +91,14 @@ class DateSearchTest {
     }
 
     @Test
+    fun diskTimeOverrideWins() {
+        val q = DateSearch.parse("今天", now())!!
+        val moved = FileItem(path = "/x/a.mp3", name = "a.mp3", modified = at(2020, 1, 1))
+        assertFalse(DateSearch.matches(moved, "今天", q))
+        assertTrue(DateSearch.matches(moved, "今天", q, at(2026, 12, 18)))
+    }
+
+    @Test
     fun moreDateFormats() {
         for (text in listOf("2026/8/28", "2026.8.28", "2026-8-28", "8/28", "8-28", "8月28")) {
             val q = DateSearch.parse(text) ?: throw AssertionError("未识别: $text")
