@@ -710,23 +710,31 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         loading = true
         delay(180)
         val r = withContext(Dispatchers.IO) {
-            val media = try { repo.searchAll(q, 200) } catch (_: Throwable) { emptyList() }
+            val date = com.luogen.filehub.data.DateSearch.parse(q)
+            val media = try { repo.searchAll(q, if (date != null) 1000 else 200) } catch (_: Throwable) { emptyList() }
             // 刚生成/刚下载/刚改名的文件，媒体库还没索引（或索引成 0 字节）：
             // 这时再扫一遍常用目录 + 查自己记过的加密文件索引，保证搜得到、大小也对
             val dirHit = try { com.luogen.filehub.data.DirIndex.find(null, q, 50) } catch (_: Throwable) { emptyList() }
+            // 日期搜索不只看文件名：目录索引和磁盘扫描也要按修改时间补一遍
+            val dateDirs = if (date != null) try { com.luogen.filehub.data.DirIndex.findByDate(date, 200) } catch (_: Throwable) { emptyList() } else emptyList()
+            val dateScan = if (date != null) try {
+                com.luogen.filehub.data.QuickFind.searchDeep(com.luogen.filehub.model.Cat.FILE, q, 800)
+            } catch (_: Throwable) { emptyList() } else emptyList()
             // 已经按名字命中过目录，就不用再全盘兜底扫了（那是搜索慢的主要来源）
-            val needScan = dirHit.isEmpty() &&
-                (media.isEmpty() || media.size < 3 || q.contains(".") || media.any { it.size <= 0L })
-            val extraScan = if (needScan) try { repo.scanFallback(q, 200) } catch (_: Throwable) { emptyList() } else emptyList()
+            val needScan = date != null || (dirHit.isEmpty() &&
+                (media.isEmpty() || media.size < 3 || q.contains(".") || media.any { it.size <= 0L }))
+            val extraScan = if (date == null && needScan) try { repo.scanFallback(q, 200) } catch (_: Throwable) { emptyList() } else emptyList()
             val mine = try { com.luogen.filehub.data.CryptIndex.find(q) } catch (_: Throwable) { emptyList() }
             // 文件夹不在 MediaStore 里，单独从目录索引里捞
-            val dirs = try { com.luogen.filehub.data.DirIndex.find(null, q) } catch (_: Throwable) { emptyList() }
+            val dirs = (dirHit + dateDirs).distinctBy { it.path }
             // 已经不存在的条目直接丢掉：删进回收站/在别处删掉后，搜索结果不能还留着它
-            (media + extraScan + mine + dirs).distinctBy { it.path }.mapNotNull { it2 ->
-                val f = java.io.File(it2.path)
-                if (!f.exists()) null
-                else it2.copy(size = if (f.isDirectory) 0L else f.length(), modified = f.lastModified())
-            }
+            (media + extraScan + dateScan + mine + dirs).distinctBy { it.path }
+                .filter { date == null || com.luogen.filehub.data.DateSearch.matches(it, q, date) }
+                .mapNotNull { it2 ->
+                    val f = java.io.File(it2.path)
+                    if (!f.exists()) null
+                    else it2.copy(size = if (f.isDirectory) 0L else f.length(), modified = f.lastModified())
+                }
         }
         results = r
         searched = true
@@ -895,7 +903,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                                     modifier = Modifier.focusRequester(focus),
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextMain, fontSize = 14.sp)
                                 )
-                                if (query.isEmpty()) Text("搜索全部文件", color = TextDim, fontSize = 13.sp)
+                                if (query.isEmpty()) Text("文件名、今天、2026-08-28…", color = TextDim, fontSize = 13.sp)
                             }
                             if (query.isNotEmpty()) {
                                 Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(17.dp).clickable { clearSearch() })
@@ -976,7 +984,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
-                query.isBlank() -> EmptyView("输入文件名或关键词开始搜索")
+                query.isBlank() -> EmptyView("输入文件名、今天、昨天或日期开始搜索")
                 isPathQuery && pathItems.isEmpty() -> EmptyView(pathNote.ifEmpty { "这个文件夹是空的，里面没有文件" })
                 pathItems.isNotEmpty() && pathShown.isEmpty() -> EmptyView("这个分类下没有文件，换成「全部」看看")
                 shown.isEmpty() && searched -> EmptyView("没有匹配的文件")

@@ -43,6 +43,7 @@ import com.luogen.filehub.data.Prefs
 import com.luogen.filehub.data.Sorter
 import com.luogen.filehub.data.TrashStore
 import com.luogen.filehub.data.AudioHub
+import com.luogen.filehub.data.DateSearch
 import com.luogen.filehub.data.TypeDetect
 import com.luogen.filehub.model.Cat
 import com.luogen.filehub.model.FileItem
@@ -268,27 +269,32 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         kotlinx.coroutines.delay(150)
         if (q != query) return@LaunchedEffect
         // 第一段：常用目录，几百毫秒内先出结果（刚建的文件/文件夹基本都在这里）
+        val dateQ = DateSearch.parse(q)
         val quick = withContext(Dispatchers.IO) {
-            runCatching { com.luogen.filehub.data.QuickFind.searchQuick(cat, q) }.getOrDefault(emptyList())
+            runCatching {
+                com.luogen.filehub.data.QuickFind.searchQuick(cat, q, if (dateQ != null) 500 else 200)
+            }.getOrDefault(emptyList())
         }
         if (q != query) return@LaunchedEffect
         extra = quick
         // 第二段：整盘补全，跑完再合并（界面已经先有结果，不用干等）
         val deep = withContext(Dispatchers.IO) {
-            runCatching { com.luogen.filehub.data.QuickFind.searchDeep(cat, q) }.getOrDefault(emptyList())
+            runCatching {
+                com.luogen.filehub.data.QuickFind.searchDeep(cat, q, if (dateQ != null) 1000 else 400)
+            }.getOrDefault(emptyList())
         }
         if (q != query) return@LaunchedEffect
         extra = (quick + deep).distinctBy { it.path }
     }
 
-    val filtered = remember(items, query, favFilter, extra) {
+    val searchDate = remember(query) { DateSearch.parse(query.trim()) }
+    val filtered = remember(items, query, favFilter, extra, searchDate) {
         var list = items
         if (query.isNotBlank()) {
-            list = list.filter {
-                it.name.contains(query, true) || it.label.contains(query, true) || it.packageName.contains(query, true)
-            }
+            // 名称命中 + 日期/时间命中，任一成立就显示；日期搜索不会把同名文件漏掉。
+            list = list.filter { DateSearch.matches(it, query, searchDate) }
             // 磁盘上真实扫到的结果补齐进来（同一个文件只留一份）
-            list = (list + extra.filter { it.name.contains(query, true) }).distinctBy { it.path }
+            list = (list + extra.filter { DateSearch.matches(it, query, searchDate) }).distinctBy { it.path }
         }
         if (favFilter != null) list = list.filter { itemCat(it) == favFilter }
         list
@@ -723,7 +729,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextMain, fontSize = 13.sp)
                         )
-                        if (query.isEmpty()) Text("在「${cat.title}」里搜索…", color = TextDim, fontSize = 13.sp)
+                        if (query.isEmpty()) Text("文件名、今天、8月28日…", color = TextDim, fontSize = 13.sp)
                     }
                     if (query.isNotEmpty()) {
                         Icon(

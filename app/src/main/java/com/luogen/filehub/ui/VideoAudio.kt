@@ -983,8 +983,9 @@ private fun LyricsPanel(
     val active = if (timed) {
         lines.indices.lastOrNull { lines[it].timeMs >= 0 && lines[it].timeMs + baseOffset <= position } ?: -1
     } else -1
-    // 顶部有一块可继续上滑的缓冲，但启动时直接从第一句开始，不主动露出空白。
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = 1)
+    // 不再用固定槽位/固定索引。歌词列表上下各留半个视口的缓冲，
+    // 任意一句滚到缓冲之后都会正好落在视口正中，上一句和下一句都看得见。
+    val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     var userHoldUntil by remember(doc) { mutableStateOf(0L) }
 
@@ -1088,7 +1089,11 @@ private fun LyricsPanel(
                     // 真正的列表滚动，不再用“固定 7 个槽位”硬把当前句钉死。
                     // 当前句每换一句就向上带一行，始终落在视口中间附近。
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
-                        val rowHeight = maxHeight / 7
+                        // 固定行高，避免屏幕矮的时候一行被拉得特别高、只能看见两三句。
+                        val rowHeight = 44.dp
+                        // 上下各留半个视口，让当前句能落在正中，也保留继续上滑/下滑的余量。
+                        val halfViewport = ((maxHeight - rowHeight) / 2).coerceAtLeast(0.dp)
+                        val halfPx = with(androidx.compose.ui.platform.LocalDensity.current) { halfViewport.roundToPx() }
                         // 用户手指一碰歌词列表就暂停自动跟随 4 秒；不依赖 isScrollInProgress，
                         // 避免程序自己的 animateScrollToItem 被误判成“用户在滑”而互相打断。
 
@@ -1098,13 +1103,10 @@ private fun LyricsPanel(
                             if (wait > 0L) delay(wait)
                             if (System.currentTimeMillis() < userHoldUntil) return@LaunchedEffect
 
-                            // 跟普通音乐 App 一样：当前句始终往视口第 4 行带。
-                            // 每换一句只向上滚一行，不再等它掉到最底部才动。
-                            // item 0 是顶部缓冲，line i 在 item i+1；前 3 句从顶部
-                            // 自然往下走，不主动把顶部空白翻出来。
-                            val target = if (active >= 3) active - 2 else 1
+                            // 列表第 0 项是半屏顶部缓冲，所以歌词 i 的列表下标是 i+1。
+                            // 再往回滚半个视口，当前句正好落在中间；每换一句都滚，不会等掉到底部才动。
                             try {
-                                listState.animateScrollToItem(target)
+                                listState.animateScrollToItem(active + 1, -halfPx)
                             } catch (_: Throwable) {
                             }
                         }
@@ -1125,9 +1127,7 @@ private fun LyricsPanel(
                             },
                             state = listState
                         ) {
-                            // 顶部留 3 行可继续上滑的缓冲；启动时 initial index=1 直接
-                            // 从第一句开始，只有用户主动往上滑才会露出这块空白。
-                            item { Spacer(Modifier.height(rowHeight * 3)) }
+                            item { Spacer(Modifier.height(halfViewport)) }
                             itemsIndexed(
                                 items = lines,
                                 key = { i, line -> "$i|${line.timeMs}|${line.text.hashCode()}" }
@@ -1142,15 +1142,12 @@ private fun LyricsPanel(
                                     modifier = Modifier.height(rowHeight),
                                     onClick = {
                                         if (line.timeMs >= 0) {
-                                            // 点哪一句，就立刻把这一句送到视口第 4 行，
+                                            // 点哪一句，就立刻把这一句居中，
                                             // 然后 4 秒内先不让自动跟随抢位置；之后从这一句继续跟着滚。
                                             userHoldUntil = System.currentTimeMillis() + 4000
-                                            // item i 在列表里的位置是 i+1（前面有顶部缓冲）。
-                                            // 前 3 句保持从顶部开始，避免点第一句就翻出大片空白。
-                                            val target = if (i >= 3) i - 2 else 1
                                             scope.launch {
                                                 try {
-                                                    listState.animateScrollToItem(target)
+                                                    listState.animateScrollToItem(i + 1, -halfPx)
                                                 } catch (_: Throwable) {
                                                 }
                                             }
@@ -1159,8 +1156,7 @@ private fun LyricsPanel(
                                     }
                                 )
                             }
-                            // 末尾留 3 行缓冲，保证点靠近末尾的句子也能送到中间。
-                            item { Spacer(Modifier.height(rowHeight * 3)) }
+                            item { Spacer(Modifier.height(halfViewport)) }
                         }
                     }
                 } else {
