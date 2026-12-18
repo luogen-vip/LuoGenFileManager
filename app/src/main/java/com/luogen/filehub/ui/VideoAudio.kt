@@ -1153,6 +1153,9 @@ private fun LyricsPanel(
                                     }
                                 )
                             }
+                            // 只在末尾留 3 行空白，保证最后一句也能滚到中间；
+                            // 顶部不留空白，第一句仍然从最上面开始。
+                            item { Spacer(Modifier.height(rowHeight * 3)) }
                         }
                     }
                 } else {
