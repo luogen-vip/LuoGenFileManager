@@ -329,6 +329,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             }
             list = (list + extraOk).distinctBy { it.path }
         }
+        // 音频/图片/视频/文档/压缩包必须再做一次内容分类复核：媒体库偶尔会把别的类型塞进分类。
+        if (cat == Cat.AUDIO || cat == Cat.IMAGE || cat == Cat.VIDEO || cat == Cat.DOC || cat == Cat.ARCHIVE) {
+            list = list.filter { itemCat(it) == cat }
+        }
         if (favFilter != null) list = list.filter { itemCat(it) == favFilter }
         list
     }
