@@ -1239,7 +1239,7 @@ private fun LyricLineView(
                 RoundedCornerShape(8.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 3.dp),
+            .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.weight(1f)) {
@@ -1256,7 +1256,7 @@ private fun LyricLineView(
                             ) { append(w.text) }
                         }
                     },
-                    fontSize = 17.sp, lineHeight = 20.sp, textAlign = TextAlign.Center,
+                    fontSize = 16.sp, lineHeight = 18.sp, textAlign = TextAlign.Center,
                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1269,9 +1269,9 @@ private fun LyricLineView(
                         timed -> Color(0xFFE4E9F2)
                         else -> Color(0xFFD7DEE9)
                     },
-                    fontSize = if (isActive) 17.sp else 14.sp,
+                    fontSize = if (isActive) 16.sp else 13.5.sp,
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                    lineHeight = if (isActive) 20.sp else 18.sp,
+                    lineHeight = if (isActive) 18.sp else 17.sp,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
