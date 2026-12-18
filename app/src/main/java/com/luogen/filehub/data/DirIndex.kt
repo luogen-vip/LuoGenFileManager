@@ -68,6 +68,31 @@ object DirIndex {
         }.apply { isDaemon = true }.start()
     }
 
+    /** 按修改日期找文件夹：全局搜索日期时补上 MediaStore 不会收录的目录。 */
+    fun findByDate(date: DateSearch.Query, limit: Int = 200): List<FileItem> {
+        if (appCtx == null) return emptyList()
+        if (cache.isEmpty()) {
+            try {
+                val l = build()
+                if (l.isNotEmpty()) {
+                    cache = l
+                    at = System.currentTimeMillis()
+                    save()
+                }
+            } catch (_: Throwable) {}
+        } else if (!fresh()) {
+            refreshAsync()
+        }
+        val out = ArrayList<FileItem>()
+        for (d in cache) {
+            if (date.matches(d.modified)) {
+                out.add(d)
+                if (out.size >= limit) break
+            }
+        }
+        return out
+    }
+
     fun find(ctx: Context?, key: String, limit: Int = 200): List<FileItem> {
         val k = key.trim()
         if (k.isEmpty()) return emptyList()

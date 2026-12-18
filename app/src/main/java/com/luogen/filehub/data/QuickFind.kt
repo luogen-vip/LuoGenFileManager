@@ -81,6 +81,7 @@ object QuickFind {
         if (needle.isEmpty()) return emptyList()
         val k = Key(cat, needle, false)
         cached(k)?.let { return it }
+        val date = DateSearch.parse(needle)
         val out = ArrayList<FileItem>()
         val seen = HashSet<String>()
         val skip = setOf("Android", ".trash", "LOST.DIR", "System Volume Information", ".thumbnails", ".cache")
@@ -89,7 +90,7 @@ object QuickFind {
 
         fun addFile(f: File) {
             val name = f.name
-            if (!name.contains(needle, true)) return
+            if (!name.contains(needle, true) && date?.matches(f.lastModified()) != true) return
             val ext = name.substringAfterLast('.', "")
             val c = try { TypeDetect.catOf(name) } catch (_: Throwable) { Cat.FILE }
             if (cat != Cat.DOWNLOAD && cat != Cat.FILE && c != cat) return
@@ -104,7 +105,7 @@ object QuickFind {
 
         fun addDir(f: File) {
             if (!dirAllowed(cat)) return
-            if (!f.name.contains(needle, true)) return
+            if (!f.name.contains(needle, true) && date?.matches(f.lastModified()) != true) return
             if (!seen.add(f.absolutePath)) return
             out.add(FileItem(path = f.absolutePath, name = f.name, size = 0L, modified = f.lastModified(), isDir = true))
         }
@@ -136,6 +137,7 @@ object QuickFind {
         if (needle.isEmpty()) return emptyList()
         val k = Key(cat, needle, true)
         cached(k)?.let { return it }
+        val date = DateSearch.parse(needle)
         val out = ArrayList<FileItem>()
         var dirs = 0
         val skip = setOf("Android", ".trash", "LOST.DIR", "System Volume Information", ".thumbnails", ".cache")
@@ -151,14 +153,14 @@ object QuickFind {
                 for (f in list) {
                     val name = f.name
                     if (f.isDirectory) {
-                        if (name.contains(needle, true) && dirAllowed(cat)) {
+                        if ((name.contains(needle, true) || date?.matches(f.lastModified()) == true) && dirAllowed(cat)) {
                             if (seen.add(f.absolutePath)) {
                                 out.add(FileItem(path = f.absolutePath, name = name, size = 0L, modified = f.lastModified(), isDir = true))
                             }
                         }
                         if (depth < 8 && name !in skip && !name.startsWith(".")) stack.addLast(f to depth + 1)
                     } else {
-                        if (name.contains(needle, true)) {
+                        if (name.contains(needle, true) || date?.matches(f.lastModified()) == true) {
                             val ext = name.substringAfterLast('.', "")
                             val catOf = try { TypeDetect.catOf(name) } catch (_: Throwable) { Cat.FILE }
                             if (cat == Cat.DOWNLOAD || cat == Cat.FILE || catOf == cat) {

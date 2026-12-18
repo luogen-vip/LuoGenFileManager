@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luogen.filehub.data.AudioHub
+import com.luogen.filehub.data.DateSearch
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.data.FileRepo
 import com.luogen.filehub.data.Prefs
@@ -239,10 +240,12 @@ fun BrowseScreen(
         onDispose { try { obs?.stopWatching() } catch (_: Throwable) {} }
     }
 
-    val display = remember(items, query, sortMode, asc, pathItems, pathMode) {
+    val searchDate = remember(query) { DateSearch.parse(query.trim()) }
+    val display = remember(items, query, sortMode, asc, pathItems, pathMode, searchDate) {
         if (pathMode) pathItems
         else {
-            val f = if (query.isBlank()) items else items.filter { it.name.contains(query, true) }
+            val f = if (query.isBlank()) items
+            else items.filter { DateSearch.matches(it, query, searchDate) }
             Sorter.sort(f, sortMode, asc, dirsFirst = true)
         }
     }
@@ -385,7 +388,7 @@ fun BrowseScreen(
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextMain, fontSize = 13.sp)
                         )
-                        if (query.isEmpty()) Text("在当前文件夹搜索…", color = TextDim, fontSize = 13.sp)
+                        if (query.isEmpty()) Text("文件名、今天、2026-08-28…", color = TextDim, fontSize = 13.sp)
                     }
                     if (query.isNotEmpty()) {
                         Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(17.dp).clickable {
