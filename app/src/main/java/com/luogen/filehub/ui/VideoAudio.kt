@@ -1098,21 +1098,22 @@ private fun LyricsPanel(
                             if (System.currentTimeMillis() < userHoldUntil) return@LaunchedEffect
 
                             val info = listState.layoutInfo.visibleItemsInfo
-                                .firstOrNull { it.index == active + 1 }
+                                .firstOrNull { it.index == active }
                             val viewportTop = listState.layoutInfo.viewportStartOffset
                             val viewportHeight = listState.layoutInfo.viewportEndOffset - viewportTop
                             val centerInViewport = info?.let {
                                 it.offset + it.size / 2f - viewportTop
                             }
-                            // 当前句在屏内舒适区（约第 4～6 行）就不动，让它自然往下走；
-                            // 走到接近底部、或者跳播后不在屏内，才把列表滚到“当前句在第 4 行”。
+                            // 当前句在上半屏就不动，让它自然往下走；走到中部偏下、
+                            // 或者跳播后不在屏内，才把列表滚到“当前句在第 4 行”。
+                            // 不再在列表上下塞空白行：开头第一句就在最上面，最后一句也不会贴底。
                             val needScroll = info == null || centerInViewport == null ||
                                 centerInViewport < rowPx * 0.4f ||
                                 centerInViewport > viewportHeight * 0.64f
                             if (needScroll) {
-                                // 列表第 0 项是顶部 3 行空白，line i 在 item i+1；
-                                // 要让当前句落在第 4 行，firstVisible 应是 line active-3。
-                                val target = if (active >= 3) active - 2 else 0
+                                // 列表第 0 项就是 line 0；要让当前句落在第 4 行，
+                                // firstVisible 应是 line active-3。
+                                val target = (active - 3).coerceAtLeast(0)
                                 try {
                                     listState.animateScrollToItem(target)
                                 } catch (_: Throwable) {
@@ -1136,9 +1137,8 @@ private fun LyricsPanel(
                             },
                             state = listState
                         ) {
-                            // 顶部/底部各留 3 行空白：第一句和最后一句也能落在第 4 行附近，
-                            // 不会因为“列表到底了”被迫贴在最下面。
-                            item { Spacer(Modifier.height(rowHeight * 3)) }
+                            // 不塞顶部/底部空白：第一句从列表顶部开始，播放后当前句自然
+                            // 往下走，到中部偏下再一行一行上滚，最后一句也不会卡在最底部。
                             itemsIndexed(
                                 items = lines,
                                 key = { i, line -> "$i|${line.timeMs}|${line.text.hashCode()}" }
@@ -1161,7 +1161,6 @@ private fun LyricsPanel(
                                     }
                                 )
                             }
-                            item { Spacer(Modifier.height(rowHeight * 3)) }
                         }
                     }
                 } else {
