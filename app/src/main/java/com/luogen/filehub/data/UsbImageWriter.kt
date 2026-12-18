@@ -44,30 +44,25 @@ object UsbImageProbe {
 
     internal fun probeStream(input: InputStream, meta: UsbImageMeta.Meta): Result {
         val fileSize = meta.size
-        var pos = 0L
+        if (fileSize < 512) return Result(false, message = "文件小于 512 字节，不是有效镜像")
+
+        // GPT 头、GPT 分区数组、ext 超级块、ISO/UDF 卷描述符、UDF AVDP 锚点都落在文件前 640KB。
+        // 一次性顺序读入内存后再解析，彻底去掉“只能前进、不能回退”的流式读取限制。
+        val headSize = minOf(fileSize, 640L * 1024L).toInt()
+        val head = ByteArray(headSize)
+        var headPos = 0
+        while (headPos < headSize) {
+            val n = input.read(head, headPos, headSize - headPos)
+            if (n <= 0) break
+            headPos += n
+        }
         fun read(offset: Long, len: Int): ByteArray {
-            if (offset < 0 || len <= 0) return ByteArray(0)
-            if (offset < pos) throw IOException("镜像流不能回退读取")
-            var skip = offset - pos
-            while (skip > 0) {
-                val step = try { input.skip(skip) } catch (_: Throwable) { 0L }
-                if (step <= 0) {
-                    if (input.read() < 0) throw IOException("镜像长度不足")
-                    skip--
-                } else skip -= step
-            }
-            val out = ByteArray(len)
-            var off = 0
-            while (off < len) {
-                val n = input.read(out, off, len - off)
-                if (n <= 0) break
-                off += n
-            }
-            pos = offset + off
-            return if (off == len) out else out.copyOf(off)
+            if (offset < 0 || len <= 0 || offset >= head.size) return ByteArray(0)
+            val from = offset.toInt()
+            val to = minOf(head.size, from + len)
+            return head.copyOfRange(from, to)
         }
 
-        if (fileSize < 512) return Result(false, message = "文件小于 512 字节，不是有效镜像")
         val first = read(0, 512)
         val signature = first.size >= 512 && (first[510].toInt() and 0xFF) == 0x55 && (first[511].toInt() and 0xFF) == 0xAA
         val total512 = fileSize / 512
@@ -452,6 +447,19 @@ object UsbImageWriter {
             return Result(false, "写入失败：${e.message ?: "USB 传输中断"}（U 盘原有数据可能已被部分覆盖）")
         }
         try { transport.sync() } catch (_: Throwable) {}
+        // 镜像比 U 盘小时，U 盘末尾还留着旧的 GPT 备份头/分区数组。
+        // 只覆盖前面部分的话，系统可能同时看到“新 MBR + 旧 GPT backup”，出现幽灵分区。
+        // 在镜像未占用盘尾时，清掉最后 34 个 LBA（GPT 备份头 + 128 项分区数组所需空间）。
+        if (total < cap.bytes && cap.sectors > 34) {
+            val tailLba = cap.sectors - 34
+            val writtenBlocks = (total + block - 1) / block
+            if (writtenBlocks <= tailLba) {
+                try {
+                    transport.write(tailLba, ByteArray((34 * block).toInt()))
+                    transport.sync()
+                } catch (_: Throwable) {}
+            }
+        }
         if (!verify) return Result(true, "已写入 ${written.toSizeText()}；未做写后校验")
 
         // 写后逐块回读比对，确保不是“看起来写完了，其实中间有坏块/缓存错位”

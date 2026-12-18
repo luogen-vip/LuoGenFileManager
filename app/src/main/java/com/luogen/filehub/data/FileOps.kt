@@ -99,7 +99,14 @@ object FileOps {
      * 轻则统计出别人的空间，重则把目标目录里的文件一起删掉；指向父目录的链接还会无限递归撑爆栈。
      * 判断办法：解析后的真实路径和字面路径不同，就当成链接，只处理链接本身、绝不穿进去。
      */
-    private fun isLink(f: File): Boolean = try { f.canonicalPath != f.absolutePath } catch (_: Throwable) { false }
+    fun isSymlink(f: File): Boolean = try {
+        // /sdcard、/storage/emulated 本身就是软链，canonicalPath 一定和 absolutePath 不同，
+        // 用 canonical 判断会把整个外部存储都当成“链接”，从而删除/统计全部失效。
+        // lstat 只看这个路径自身，不解引用目标。
+        (android.system.Os.lstat(f.absolutePath).st_mode and 0xF000) == 0xA000
+    } catch (_: Throwable) { false }
+
+    private fun isLink(f: File): Boolean = isSymlink(f)
 
     fun deleteRecursive(f: File): Boolean {
         if (f.isDirectory && !isLink(f)) f.listFiles()?.forEach { deleteRecursive(it) }

@@ -68,6 +68,7 @@ object UninstallCenter {
     private var appCtx: Context? = null
     private var receiver: BroadcastReceiver? = null
     private var currentPkg: String? = null
+    private var autoGraceChecks = 0
     private var timeout: Runnable? = null
 
     /** 发起卸载的 Activity：从 Activity 发起才不会被系统的“后台启动限制”拦掉 */
@@ -505,12 +506,13 @@ object UninstallCenter {
         currentLabel = job.label
         retrying = (retriesByPkg[job.pkg] ?: 0) > 0
         expectedPackage = if (auto) job.pkg else null
+        autoGraceChecks = 0
         dialogSeen = false
         retries = 0
         cancelClickDog()
         pendingLaunch = job
         tryLaunch()
-        scheduleTimeout(if (auto) 8_000L else 90_000L)
+        scheduleTimeout(if (auto) 30_000L else 90_000L)
     }
 
     /**
@@ -559,6 +561,14 @@ object UninstallCenter {
             val c = appCtx
             if (auto && c != null && !isAccessibilityEnabled(c)) {
                 stop("无障碍权限被关闭，已停止自动卸载")
+                return@Runnable
+            }
+            // 几 GB 的大应用删 APK+data 可能超过 30 秒。包还在时先多等两轮，
+            // 不能刚到 8 秒就记失败、又重新拉起一次卸载，最后把真正的成功记录冲掉。
+            val still = if (auto && c != null && currentPkg != null) isInstalled(c, currentPkg!!) else false
+            if (still && autoGraceChecks < 2) {
+                autoGraceChecks++
+                scheduleTimeout(20_000L)
                 return@Runnable
             }
             // 单个应用卡住（比如系统应用卸不掉、弹窗没弹出来）：记失败，继续下一个，不卡整批

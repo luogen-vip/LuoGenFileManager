@@ -90,7 +90,10 @@ object SplitApk {
     }
 
     private fun archiveInfo(pm: PackageManager, path: String): PackageInfo? = try {
-        val pi = pm.getPackageArchiveInfo(path, 0)
+        // flags=0 时 signingInfo/signatures 都不会填充，分包签名比对会变成死代码。
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES
+        else @Suppress("DEPRECATION") PackageManager.GET_SIGNATURES
+        val pi = pm.getPackageArchiveInfo(path, flags)
         pi?.applicationInfo?.let {
             it.sourceDir = path
             it.publicSourceDir = path
@@ -212,7 +215,10 @@ object SplitApk {
         if (!container.isFile || container.length() <= 0L) throw IllegalMessage("文件不存在或大小为 0")
         if (!isContainer(path)) throw IllegalMessage("这不是 XAPK / APKS / APKM 容器")
         val ext = container.name.substringAfterLast('.', "").lowercase()
-        val workDir = File(cacheRoot(ctx, "work"), sha256("${path}|${container.lastModified()}|${container.length()}".toByteArray()).take(24)).apply {
+        val workRoot = cacheRoot(ctx, "work")
+        // split-work 是完整解包副本，单个可达 GB 级；不清理会越积越多。
+        cleanOld(workRoot)
+        val workDir = File(workRoot, sha256("${path}|${container.lastModified()}|${container.length()}".toByteArray()).take(24)).apply {
             if (exists()) deleteRecursively()
             mkdirs()
         }
@@ -373,7 +379,11 @@ object SplitApk {
         )
         synchronized(planCache) {
             planCache[cachedKey] = built
-            if (planCache.size > 8) planCache.remove(planCache.keys.first())
+            while (planCache.size > 8) {
+                val eldest = planCache.entries.iterator().next()
+                planCache.remove(eldest.key)
+                try { eldest.value.workDir.deleteRecursively() } catch (_: Throwable) {}
+            }
         }
         built
         }
@@ -569,7 +579,14 @@ object SplitApk {
             picked.filter { it.group == g }
                 .groupBy { moduleOf(it) }
                 .forEach { (_, inGroup) ->
-                    if (inGroup.isNotEmpty()) chosen.add(inGroup.first().file.absolutePath)
+                    if (inGroup.isNotEmpty()) {
+                        // names 里同时包含旧选中项和新点的项。优先选“本次新点、原本没选中”的那个，
+                        // 否则 first() 永远拿到旧项，用户点 ABI/密度复选框像没反应。
+                        val newly = inGroup.firstOrNull { item ->
+                            !plan.selected.any { old -> old.file.absolutePath == item.file.absolutePath }
+                        }
+                        chosen.add((newly ?: inGroup.first()).file.absolutePath)
+                    }
                 }
         }
         picked.filter { it.group == null && !it.isBase }.forEach { chosen.add(it.file.absolutePath) }
@@ -627,8 +644,17 @@ object SplitApk {
         if (obbErr != null) return obbErr
         val usable = selected.filter { it.file.isFile && it.file.canRead() && it.file.length() > 0L }
         if (usable.none { it.isBase }) return "基础包读不到或为空，无法安装"
-        // 容器里明明有多个分包，却只选了一个 base：系统一定会报 MISSING_SPLIT。
-        // 这里直接拦住并解释，不能再让用户看到英文失败码。
+        // 不能只看“选了几个包”：base + 一个无关分包也会绕过检查。
+        // 按基础包清单里 requiredSplitTypes 真正必需的类型逐项校验，缺哪类就明确说出来。
+        val required = base.requiredSplitTypes.lowercase()
+        val missing = buildList {
+            if (required.contains("abi") && usable.none { it.group == "abi" }) add("CPU 架构（ABI）")
+            if (required.contains("density") && usable.none { it.group == "density" }) add("屏幕密度（density）")
+            if (required.contains("language") && usable.none { it.group == "language" }) add("语言（language）")
+        }
+        if (missing.isNotEmpty()) {
+            return "缺少系统必需的分包：${missing.joinToString("、")}。请把这些分包一起勾选，否则系统会报 INSTALL_FAILED_MISSING_SPLIT"
+        }
         if (usable.size == 1 && plan.items.size > 1) {
             return "只选了基础包，但容器里还有分包；至少要把本机需要的 ABI/密度分包一起选中，否则系统会报缺分包"
         }

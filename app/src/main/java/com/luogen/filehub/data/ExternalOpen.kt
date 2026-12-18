@@ -183,7 +183,22 @@ object ExternalOpen {
     private fun prune(ctx: Context) {
         try {
             val cutoff = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
-            dir(ctx).listFiles()?.forEach { if (it.isFile && it.lastModified() < cutoff) it.delete() }
+            val prefs = ctx.getSharedPreferences("lgfm_ext_src", Context.MODE_PRIVATE)
+            val edit = prefs.edit()
+            dir(ctx).listFiles()?.forEach {
+                if (it.isFile && it.lastModified() < cutoff && it.delete()) {
+                    sources.remove(it.absolutePath)
+                    edit.remove(it.absolutePath)
+                }
+            }
+            // 副本已不在的键也一并清掉，否则 prefs 会只增不减、永远记住旧路径。
+            prefs.all.keys.forEach { key ->
+                if (!File(key).exists()) {
+                    sources.remove(key)
+                    edit.remove(key)
+                }
+            }
+            edit.apply()
         } catch (_: Throwable) {
         }
     }

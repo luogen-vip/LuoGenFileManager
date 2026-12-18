@@ -57,7 +57,15 @@ object TrashStore {
             }
         } catch (_: Exception) {
             // 索引读坏了：先留一份备份，别让下一次 save 把旧记录直接盖掉
-            try { f.renameTo(File(f.parentFile, "trash.json.broken-" + System.currentTimeMillis())) } catch (_: Throwable) {}
+            try {
+                f.renameTo(File(f.parentFile, "trash.json.broken-" + System.currentTimeMillis()))
+                // 只保留最近 2 份损坏索引，旧备份不能无限堆着占空间。
+                f.parentFile?.listFiles()
+                    ?.filter { it.name.startsWith("trash.json.broken-") }
+                    ?.sortedByDescending { it.lastModified() }
+                    ?.drop(2)
+                    ?.forEach { it.delete() }
+            } catch (_: Throwable) {}
         }
         return out.sortedByDescending { it.time }
     }
@@ -155,7 +163,7 @@ object TrashStore {
         return if (src.exists()) copyErr.ifEmpty { null } else null
     }
 
-    private fun isLink(f: File): Boolean = try { f.canonicalPath != f.absolutePath } catch (_: Throwable) { false }
+    private fun isLink(f: File): Boolean = FileOps.isSymlink(f)
 
     private fun copyRecursive(src: File, dst: File): Boolean {
         return try {

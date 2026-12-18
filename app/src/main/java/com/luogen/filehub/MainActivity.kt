@@ -32,6 +32,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.File
 
+private val archiveOpenScope = kotlinx.coroutines.CoroutineScope(
+    kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main
+)
+
 class MainActivity : ComponentActivity() {
     /** 只用于大文件的后台复制；页面不在也不影响已经发起的一次打开 */
     /** 外部传进来的「文件直链」：先问一句是下载还是用浏览器看 */
@@ -483,18 +487,23 @@ fun AppRoot() {
         kotlinx.coroutines.delay(500)
         if (!hasAllFilesAccess(ctx)) showPerm = true
     }
-    // 从系统设置回来时自动检测
-    LaunchedEffect(Unit) {
-        while (true) {
-            kotlinx.coroutines.delay(1200)
-            val now = hasAllFilesAccess(ctx)
-            if (now && !granted) {
-                granted = true
-                AppState.invalidateCounts()
-                AppState.dropAllLists()
+    // 从系统设置回来时自动检测：只在 ON_RESUME 查一次。
+    // 原来的 while(true) 每 1.2 秒查一次 PackageManager，页面看不见也在跑，纯属耗电。
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                val now = hasAllFilesAccess(ctx)
+                if (now && !granted) {
+                    granted = true
+                    AppState.invalidateCounts()
+                    AppState.dropAllLists()
+                }
+                if (now) showPerm = false
             }
-            if (now) showPerm = false
         }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
 
     LaunchedEffect(AppState.ftpOpenRequested) {
@@ -1244,39 +1253,50 @@ fun openItem(ctx: Context, nav: NavStack, item: com.luogen.filehub.model.FileIte
             nav.push(Screen.AudioView(list, idx))
         }
         com.luogen.filehub.model.Cat.ARCHIVE -> {
-            // 压缩包内如果全是游戏 ROM：不用解压浏览，直接抽出单个 ROM 交给内置内核
+            // ZIP/ROM 解析会读中央目录、解出条目，绝不能在主线程做，否则大包直接 ANR。
             val ext = item.name.substringAfterLast('.', "").lowercase()
-            if (ext == "zip") {
-                val zf = File(item.path)
-                // 街机 romset（bin/rom/pal/无后缀编号文件）：整个包交给 MAME，不解压
-                if (com.luogen.filehub.data.GameRom.isArcadeZip(zf)) {
-                    nav.push(Screen.Rom(item.path))
-                    return
-                }
-                val roms = com.luogen.filehub.data.GameRom.zipRoms(zf)
-                if (roms.isNotEmpty()) {
-                    val out = com.luogen.filehub.data.GameRom.extractRom(ctx, zf, roms)
-                    if (out != null) {
-                        ctx.startActivity(
-                            android.content.Intent(ctx, com.luogen.filehub.ui.EmuActivity::class.java)
-                                .putExtra("rom", out.absolutePath)
-                        )
-                        return
+            android.widget.Toast.makeText(ctx, "正在分析压缩包…", android.widget.Toast.LENGTH_SHORT).show()
+            archiveOpenScope.launch {
+                if (ext == "zip") {
+                    val arcade = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.luogen.filehub.data.GameRom.isArcadeZip(File(item.path))
                     }
+                    if (arcade) {
+                        nav.push(Screen.Rom(item.path))
+                        return@launch
+                    }
+                    val roms = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        com.luogen.filehub.data.GameRom.zipRoms(File(item.path))
+                    }
+                    if (roms.isNotEmpty()) {
+                        val out = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.luogen.filehub.data.GameRom.extractRom(ctx, File(item.path), roms)
+                        }
+                        if (out != null) {
+                            ctx.startActivity(
+                                android.content.Intent(ctx, com.luogen.filehub.ui.EmuActivity::class.java)
+                                    .putExtra("rom", out.absolutePath)
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                            return@launch
+                        }
+                    }
+                    nav.push(Screen.ArchiveView(item.path))
+                    return@launch
                 }
-                // 普通压缩包（说明书/图片/混合内容）：老老实实浏览，别丢给街机内核
-                nav.push(Screen.ArchiveView(item.path))
-                return
-
+                val hasCore = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.luogen.filehub.data.RetroCores.coreForDisc(File(item.path)) != null
+                }
+                val isMdRom = if (ext == "md") kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    com.luogen.filehub.data.GameRom.looksSegaRom(File(item.path))
+                } else true
+                val directRom = com.luogen.filehub.data.GameRom.isRomPath(item.path, item.name) &&
+                    item.name.substringAfterLast('.', "").lowercase() in ROM_DIRECT_EXT &&
+                    (ext != "md" || isMdRom)
+                if (hasCore || directRom) nav.push(Screen.Rom(item.path))
+                else nav.push(Screen.ArchiveView(item.path))
             }
-            // 有内置内核能读的（iso/cso/img/cue/pbp…）先给 ROM 页；普通压缩包照旧进压缩包浏览
-            val hasCore = com.luogen.filehub.data.RetroCores.coreForDisc(File(item.path)) != null
-            // zip 已经在上面处理完（街机 / 抽 ROM 直接启动 / 浏览），不再走“有内核就进 ROM 页”
-            if (hasCore ||
-                (com.luogen.filehub.data.GameRom.isRomPath(item.path, item.name) &&
-                    item.name.substringAfterLast('.', "").lowercase() in ROM_DIRECT_EXT)
-            ) nav.push(Screen.Rom(item.path))
-            else nav.push(Screen.ArchiveView(item.path))
+            return
         }
         else -> {
             // 游戏 ROM（.nes/.gba/.nds/.xci… 平时会被归到「文件」）：先给 ROM 页

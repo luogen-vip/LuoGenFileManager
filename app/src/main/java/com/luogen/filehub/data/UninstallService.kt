@@ -1090,6 +1090,17 @@ class UninstallService : AccessibilityService() {
         val all = texts.joinToString(" ").lowercase()
         val label = UninstallCenter.currentLabel
 
+        // 自动模式必须确认眼前的弹窗就是 expectedPackage 的那一个。
+        // 系统卸载框一般显示应用名；拿不到包名/应用名时不点“卸载/确定”，
+        // 只走后面的失败/结果页关闭逻辑，宁可不卸也不能卸错应用。
+        if (auto && !UninstallCenter.dismissMode) {
+            val expected = UninstallCenter.expectedPackage ?: return
+            val exp = expected.lowercase()
+            val lbl = label.lowercase()
+            val matches = all.contains(exp) || (lbl.isNotBlank() && all.contains(lbl))
+            if (!matches) return
+        }
+
         // 一页一页地判断类型：失败页 / 结果页 / 确认页
         val isFailure = failureCtx.any { all.contains(it) }
         val isResult = doneCtx.any { all.contains(it) }

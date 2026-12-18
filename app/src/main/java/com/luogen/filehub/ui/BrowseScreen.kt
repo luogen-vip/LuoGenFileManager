@@ -316,7 +316,10 @@ fun BrowseScreen(
                 TopAppBar(
                     title = {
                         Column {
-                            Text(current.name.ifEmpty { "内部存储" }, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            val title = if (current.absolutePath == android.os.Environment.getExternalStorageDirectory().absolutePath ||
+                                current.absolutePath == "/sdcard" || current.absolutePath == "/storage/emulated/0"
+                            ) "内部存储" else current.name.ifEmpty { "内部存储" }
+                            Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                             Text(current.absolutePath, fontSize = 11.sp, color = TextDim, maxLines = 1)
                         }
                     },

@@ -180,6 +180,14 @@ object InstallCenter {
     /** 最近一次看到系统在「正在安装 / 正在优化」的时间 */
     var installingAt = 0L
         private set
+    // “正在安装”续期的总次数上限。厂商页面一直刷 installingAt 时不能无限延期。
+    private var waitExtends = 0
+
+    private fun extendWait(): Boolean {
+        if (waitExtends >= 6) return false
+        waitExtends++
+        return true
+    }
 
     fun noteInstalling() {
         installingAt = System.currentTimeMillis()
@@ -449,6 +457,7 @@ object InstallCenter {
         uiSeen = false
         seenAnyUi = false
         installingAt = 0L
+        waitExtends = 0
         broughtFront = false
         markPending(job, pkg)
         saveProgress()
@@ -696,7 +705,7 @@ object InstallCenter {
                     succeed(job)
                     return@postDelayed
                 }
-                if (installingAt > 0 && System.currentTimeMillis() - installingAt < 90_000) {
+                if (installingAt > 0 && System.currentTimeMillis() - installingAt < 90_000 && extendWait()) {
                     stage = "系统还在装，继续等…"
                     scheduleTimeout(20_000)
                     return@postDelayed
@@ -733,10 +742,13 @@ object InstallCenter {
         // 页面明确显示「正在安装 / 正在优化」时，绝不提前记失败：
         // 大包安装慢，这时候记失败就会出现「一个成功一个失败，其实两个都装上了」。
         if (!force && !cancelled && uiSeen && installingAt > 0 && System.currentTimeMillis() - installingAt < 120_000) {
-            log("系统还在装，「$reason」先不判失败，继续等")
-            stage = "系统正在安装，继续等…"
-            scheduleTimeout(20_000)
-            return
+            if (extendWait()) {
+                log("系统还在装，「$reason」先不判失败，继续等")
+                stage = "系统正在安装，继续等…"
+                scheduleTimeout(20_000)
+                return
+            }
+            log("「正在安装」已续期 6 次，停止无限等待，按失败/包状态收尾")
         }
         // 收尾之前最后问一次系统：这个包其实已经装上了？
         // 页面上写着「取消/失败/卡住」都不算数，PackageManager 说装上了就是装上了。

@@ -261,7 +261,10 @@ class FileHubProvider : DocumentsProvider() {
 
     override fun renameDocument(documentId: String, displayName: String): String {
         val f = fileOf(documentId)
-        val target = File(f.parentFile, displayName)
+        // 外部应用能直接调 renameDocument。不校验的话 displayName 可以是 ../../xxx，
+        // 等于把任意文件搬出外部存储。先按 createDocument 同一套规则拒绝。
+        val safeName = safeDisplayName(displayName)
+        val target = File(f.parentFile, safeName)
         if (!allowed(target)) throw FileNotFoundException("不允许改名到该位置")
         if (!f.renameTo(target)) throw FileNotFoundException("改名失败")
         return encode(target)
