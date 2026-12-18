@@ -984,6 +984,7 @@ private fun LyricsPanel(
         lines.indices.lastOrNull { lines[it].timeMs >= 0 && lines[it].timeMs + baseOffset <= position } ?: -1
     } else -1
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     var userHoldUntil by remember(doc) { mutableStateOf(0L) }
 
     Box(
@@ -1084,10 +1085,9 @@ private fun LyricsPanel(
                 }
                 else -> if (timed) {
                     // 真正的列表滚动，不再用“固定 7 个槽位”硬把当前句钉死。
-                    // 当前句在舒适区里会自然往下走；接近底部时才整段上移，和普通音乐 App 一致。
+                    // 当前句每换一句就向上带一行，始终落在视口中间附近。
                     BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
                         val rowHeight = maxHeight / 7
-                        val rowPx = with(androidx.compose.ui.platform.LocalDensity.current) { rowHeight.toPx() }
                         // 用户手指一碰歌词列表就暂停自动跟随 4 秒；不依赖 isScrollInProgress，
                         // 避免程序自己的 animateScrollToItem 被误判成“用户在滑”而互相打断。
 
@@ -1097,27 +1097,12 @@ private fun LyricsPanel(
                             if (wait > 0L) delay(wait)
                             if (System.currentTimeMillis() < userHoldUntil) return@LaunchedEffect
 
-                            val info = listState.layoutInfo.visibleItemsInfo
-                                .firstOrNull { it.index == active }
-                            val viewportTop = listState.layoutInfo.viewportStartOffset
-                            val viewportHeight = listState.layoutInfo.viewportEndOffset - viewportTop
-                            val centerInViewport = info?.let {
-                                it.offset + it.size / 2f - viewportTop
-                            }
-                            // 当前句在上半屏就不动，让它自然往下走；走到中部偏下、
-                            // 或者跳播后不在屏内，才把列表滚到“当前句在第 4 行”。
-                            // 不再在列表上下塞空白行：开头第一句就在最上面，最后一句也不会贴底。
-                            val needScroll = info == null || centerInViewport == null ||
-                                centerInViewport < rowPx * 0.4f ||
-                                centerInViewport > viewportHeight * 0.64f
-                            if (needScroll) {
-                                // 列表第 0 项就是 line 0；要让当前句落在第 4 行，
-                                // firstVisible 应是 line active-3。
-                                val target = (active - 3).coerceAtLeast(0)
-                                try {
-                                    listState.animateScrollToItem(target)
-                                } catch (_: Throwable) {
-                                }
+                            // 跟普通音乐 App 一样：当前句始终往视口第 4 行带。
+                            // 每换一句只向上滚一行，不再等它掉到最底部才动。
+                            val target = (active - 3).coerceAtLeast(0)
+                            try {
+                                listState.animateScrollToItem(target)
+                            } catch (_: Throwable) {
                             }
                         }
 
@@ -1153,9 +1138,16 @@ private fun LyricsPanel(
                                     modifier = Modifier.height(rowHeight),
                                     onClick = {
                                         if (line.timeMs >= 0) {
-                                            // 先别让自动跟随立刻把用户点的这一句滚走；
-                                            // 4 秒内保持用户看到的位置，之后继续跟随播放。
+                                            // 点哪一句，就立刻把这一句送到视口第 4 行，
+                                            // 然后 4 秒内先不让自动跟随抢位置；之后从这一句继续跟着滚。
                                             userHoldUntil = System.currentTimeMillis() + 4000
+                                            val target = (i - 3).coerceAtLeast(0)
+                                            scope.launch {
+                                                try {
+                                                    listState.animateScrollToItem(target)
+                                                } catch (_: Throwable) {
+                                                }
+                                            }
                                             onSeek((line.timeMs + baseOffset).coerceIn(0L, duration.coerceAtLeast(0L)))
                                         }
                                     }
