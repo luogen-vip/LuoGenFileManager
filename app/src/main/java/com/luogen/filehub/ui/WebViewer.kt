@@ -316,7 +316,16 @@ private val DANGEROUS_LAUNCH_PACKAGES = setOf(
     "com.android.permissioncontroller",
     "com.google.android.permissioncontroller",
     "com.android.intentresolver",
-    "com.google.android.intentresolver"
+    "com.google.android.intentresolver",
+    // 厂商系统管家/安全中心：安装确认、权限授予等敏感页面
+    "com.huawei.systemmanager",
+    "com.hihonor.systemmanager",
+    "com.miui.securitycenter",
+    "com.miui.securityadd",
+    "com.oppo.safe",
+    "com.coloros.safecenter",
+    "com.vivo.permissionmanager",
+    "com.samsung.android.lool"
 )
 
 private fun isDangerousLaunchPackage(pkg: String): Boolean {
@@ -324,7 +333,8 @@ private fun isDangerousLaunchPackage(pkg: String): Boolean {
     val p = pkg.lowercase()
     // 各厂商的“手机管家/安装器/权限控制器”包名不统一，按语义兜底。
     return p.contains("packageinstaller") || p.contains("permissioncontroller") ||
-        p.contains("installer") || (p.contains("systemmanager") && p.contains("security"))
+        p.contains("installer") || p.contains("systemmanager") || p.contains("securitycenter") ||
+        p.contains("permissionmanager") || p.contains("safecenter")
 }
 
 private fun drawableToBitmap(d: android.graphics.drawable.Drawable?): android.graphics.Bitmap? {
@@ -370,8 +380,9 @@ private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): P
             // 网页只能发起“查看”类跳转；发短信/删除/授权等动作一律不接。
             if (i.action != null && i.action != Intent.ACTION_VIEW) return null
             if (i.action == null) i.action = Intent.ACTION_VIEW
-            // 网页不能指定 component/package 精确唤起某个私有 Activity（可绕过上面的包名黑名单）。
-            if (i.component != null || i.`package` != null) return null
+            // component 指向私有 Activity，网页一律不能指定；仅设置 package 的跳转允许，
+            // 但会走“允许打开”确认框，并在这里统一做危险包名/自身包名拦截。
+            if (i.component != null) return null
             fallback = try { i.getStringExtra("browser_fallback_url") } catch (_: Throwable) { null }
             // intent: 里的 S.* extras 可以伪造任意参数（包括授权 token、文件路径）。
             // 只保留浏览器回退地址，其余全部丢弃。
@@ -393,6 +404,8 @@ private fun buildPendingLaunch(ctx: Context, sourceUrl: String?, raw: String): P
         else -> { intent = Intent(Intent.ACTION_VIEW, uri) }
     }
     var i = intent ?: return null
+    // 所有 scheme 统一：网页不能精确指定 component/私有 Activity。
+    if (i.component != null) return null
     // intent: 解析后动作必须仍是 VIEW（有的链接会塞 S.action 之类的参数）
     if (i.action != null && i.action != Intent.ACTION_VIEW &&
         (scheme == "intent" || scheme == "android-app")

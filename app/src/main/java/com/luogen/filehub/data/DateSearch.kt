@@ -1,5 +1,6 @@
 package com.luogen.filehub.data
 
+import java.io.File
 import java.util.Calendar
 import java.util.Locale
 
@@ -207,4 +208,36 @@ object DateSearch {
         val modified = modifiedOverride ?: item.modified
         return nameHit || date?.matches(modified) == true
     }
+
+    /**
+     * 候选时间是否可能命中。媒体库 DATE_MODIFIED 偶尔差一天（时区/索引重建），
+     * 先按 ±1 天筛候选，再对候选做真实磁盘时间复核，避免全量 15k 逐条 stat。
+     */
+    fun nearMatch(millis: Long, date: Query, toleranceMs: Long = 86_400_000L): Boolean {
+        if (date.matches(millis)) return true
+        if (millis <= 0L) return false
+        return date.matches(millis - toleranceMs) || date.matches(millis + toleranceMs)
+    }
+
+    private data class DiskStamp(val at: Long, val modified: Long)
+    private val diskCache = object : LinkedHashMap<String, DiskStamp>(512, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DiskStamp>?): Boolean =
+            size > 5000
+    }
+    private val diskLock = Any()
+
+    /** 缓存磁盘修改时间，避免每次键入都对同一批文件重复 stat；20 秒内足够完成一轮搜索。 */
+    fun diskModified(path: String): Long {
+        if (path.isBlank()) return 0L
+        val now = System.currentTimeMillis()
+        synchronized(diskLock) {
+            val hit = diskCache[path]
+            if (hit != null && now - hit.at < 20_000L) return hit.modified
+        }
+        val t = try { File(path).lastModified() } catch (_: Throwable) { 0L }
+        synchronized(diskLock) { diskCache[path] = DiskStamp(now, t) }
+        return t
+    }
+
+    fun clearDiskCache() = synchronized(diskLock) { diskCache.clear() }
 }
