@@ -18,7 +18,6 @@ import java.io.File
  */
 object LocalScan {
     private const val TTL = 60_000L
-    private const val DOC_TTL = 5 * 60_000L
 
     private val lock = Any()
     private var docAt = 0L
@@ -360,7 +359,7 @@ object LocalScan {
                 docCache = loadDocs()
                 if (docCache.isNotEmpty()) docAt = now
             }
-            ready = docAt > 0 && now - docAt < DOC_TTL
+            ready = docAt > 0 && now - docAt < TTL
             empty = docCache.isEmpty()
             if (!ready && !docBuilding && !empty) {
                 docBuilding = true
