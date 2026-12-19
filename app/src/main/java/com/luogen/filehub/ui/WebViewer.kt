@@ -129,12 +129,12 @@ private const val WEB_CLIPBOARD_JS =
         "var clip=navigator.clipboard;" +
         "if(!clip){try{Object.defineProperty(navigator,'clipboard',{value:{},configurable:true});clip=navigator.clipboard;}catch(e){clip=null;}}" +
         "if(clip){clip.writeText=function(t){return new Promise(function(res,rej){if(w(t)){res();}else{rej(new DOMException('NotAllowedError','clipboard-write blocked'));}});};" +
-        "clip.readText=function(){return new Promise(function(res){res(r());});};" +
+        "clip.readText=function(){return new Promise(function(res,rej){try{if(AndroidBridge.canRead()!==true){rej(new DOMException('NotAllowedError','clipboard-read blocked'));return;}}catch(e){}res(r());});};" +
         "clip.write=function(it){try{it.forEach(function(c){try{c.getType('text/plain').then(function(b){b.text().then(function(t){w(t);});});}catch(e){}});}catch(e){}return Promise.resolve();};}" +
         "try{var q=navigator.permissions&&navigator.permissions.query;if(q){navigator.permissions.query=function(d){if(d&&(d.name==='clipboard-write'||d.name==='clipboard-read')){return Promise.resolve({state:'granted',onchange:null});}return q.apply(navigator.permissions,arguments);};}}catch(e){}" +
         "document.execCommand&&(window.__oldExec=document.execCommand);" +
         "document.execCommand=function(c){if(c==='copy'||c==='cut'){var s='';try{s=window.getSelection().toString();}catch(e){}" +
-        "if(s){return w(s)===true;}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
+        "if(s){var ok=w(s)===true;if(ok&&c==='cut'){try{window.getSelection().deleteFromDocument();}catch(e){}}return ok;}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
         "}catch(e){}})()"
 
 /** 网页里 blob: 下载（很多网页用 JS 现场生成文件）没法交给系统下载器，先转 base64 再落盘 */
@@ -228,6 +228,10 @@ private class BlobBridge(
      * 到我们这里就会提示“请开启剪贴板权限”。这里和 copyText 一样，只放行用户真实触摸后的调用，
      * 页面脚本不能在后台偷偷读剪贴板。
      */
+    /** 给 JS 一个明确的“这次读取被允许/被拒绝”，不能把拒绝伪装成空剪贴板 */
+    @JavascriptInterface
+    fun canRead(): Boolean = canCopy()
+
     @JavascriptInterface
     fun readText(): String {
         if (!canCopy()) return ""
@@ -642,11 +646,17 @@ fun WebViewerScreen(
     // 原生触摸时间。网页里的 isTrusted 标记可以被恶意 JS 伪造/包装，
     // 真正无法伪造的是 WebView 自己收到的 MotionEvent。
     val nativeTouchAt = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+    // 原生触摸发生在哪一页：剪贴板读取必须同时满足“触摸够新”和“还在同一页”，
+    // 否则点一下链接后 8 秒内跳到任意页面，落地页脚本都能读走剪贴板。
+    val nativeTouchPage = remember { java.util.concurrent.atomic.AtomicReference("") }
     val gestureTrusted = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val gestureIntent = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val gestureHref = remember { java.util.concurrent.atomic.AtomicReference("") }
     // 记录“点击发生的那一页”和“当前页”，跨页自动下载不能沿用上一页的点击
     val currentPageUrl = remember { java.util.concurrent.atomic.AtomicReference("") }
+    // 主页面正在加载（尚未 commit）：这段窗口里跨域证书错误更可能是主页面 302 跳转，
+    // 不能当成子资源静默 cancel，否则证书警告会被吞掉。
+    val mainFrameLoading = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
     val gesturePageUrl = remember { java.util.concurrent.atomic.AtomicReference("") }
     val gestureBridge = remember {
         WebGestureBridge(gestureToken) { trusted, intent, href ->
@@ -867,6 +877,8 @@ fun WebViewerScreen(
         gestureIntent.set(false)
         gesturePageUrl.set("")
         gestureHref.set("")
+        nativeTouchAt.set(0L)
+        nativeTouchPage.set("")
         currentPageUrl.set(u)
         webError = null
         httpAuthAsk = null
@@ -2147,6 +2159,7 @@ fun WebViewerScreen(
                             setOnTouchListener { _, ev ->
                                 if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
                                     nativeTouchAt.set(SystemClock.uptimeMillis())
+                                    nativeTouchPage.set(currentPageUrl.get())
                                 }
                                 false
                             }
@@ -2230,6 +2243,10 @@ fun WebViewerScreen(
                                     // 不在这里清点击记录：点击直链时 WebView 可能先报 onPageStarted 再报下载，
                                     // 清了就会把“用户手点”误判成自动下载。跨页判断改用 currentPageUrl/gesturePageUrl。
                                     currentPageUrl.set(url ?: "")
+                                    mainFrameLoading.set(true)
+                                    // 换页后上一页的触摸授权立即作废（剪贴板不能被新页面继承）
+                                    nativeTouchAt.set(0L)
+                                    nativeTouchPage.set("")
                                     // 换页了：上一页没答复的通知权限请求也要结束，并绑定新页面的来源
                                     cancelNotifyFlow()
                                     if (!url.isNullOrBlank()) {
@@ -2279,10 +2296,14 @@ fun WebViewerScreen(
                                     // 子资源（图片/脚本/CDN）证书错误不能把已经能正常显示的整页藏掉并拦截；
                                     // 只取消这一个子资源，主页面证书错误才进入风险确认流程。
                                     val mainFrame = try {
-                                        // SSL 错误回调没有 isForMainFrame 标记；按“同源 + 同路径”识别主页面，
-                                        // 子资源（CDN 图片/脚本）只取消它自己，不把整页藏掉。
+                                        // SSL 错误回调没有 isForMainFrame 标记：
+                                        //  - 同源同路径：确定是主页面；
+                                        //  - 主页面还在加载（onPageStarted 后、commit 前）：重定向证书错误按主页面处理；
+                                        //  - 同 host 不同 path：保守按主页面处理。
+                                        // 只有“已 commit 的跨域子资源”才静默 cancel，不再吞掉主页面的证书警告。
                                         val a = Uri.parse(u.orEmpty()); val b = Uri.parse(v?.url.orEmpty())
-                                        a.scheme == b.scheme && a.host == b.host && (a.path ?: "") == (b.path ?: "")
+                                        val same = a.scheme == b.scheme && a.host == b.host && (a.path ?: "") == (b.path ?: "")
+                                        same || mainFrameLoading.get() || (a.host != null && a.host == b.host)
                                     } catch (_: Throwable) { true }
                                     if (!mainFrame) {
                                         try { handler?.cancel() } catch (_: Throwable) {}
@@ -2375,6 +2396,7 @@ fun WebViewerScreen(
 
                                 override fun onPageCommitVisible(v: WebView?, url: String?) {
                                     super.onPageCommitVisible(v, url)
+                                    mainFrameLoading.set(false)
                                     // 页面已经有可显示内容；错误页/401/证书拦截时保持隐藏，交给 App 自己的面板
                                     if (webError == null && httpAuthAsk == null && sslBlock == null) {
                                         try { v?.visibility = View.VISIBLE } catch (_: Throwable) {}
@@ -2383,6 +2405,7 @@ fun WebViewerScreen(
 
                                 override fun onPageFinished(v: WebView?, url: String?) {
                                     super.onPageFinished(v, url)
+                                    mainFrameLoading.set(false)
                                     // 有些登录页（GitHub / Google 的授权中转页）不会回调 onPageCommitVisible，
                                     // 只靠 onPageStarted 里藏起来就会一直白屏。页面已经加载完成且没有错误时，
                                     // 这里必须兜底显示，否则用户看到的就是“空白一下就退回原 App”。
@@ -2536,9 +2559,15 @@ fun WebViewerScreen(
                                     canCopy = {
                                         val now = SystemClock.uptimeMillis()
                                         val touch = nativeTouchAt.get()
+                                        val touchPage = nativeTouchPage.get()
+                                        val cur = currentPageUrl.get()
                                         val jsClick = gestureAt.get()
-                                        (touch > 0L && now - touch in 0..8_000L) ||
-                                            (jsClick > 0L && gestureTrusted.get() && now - jsClick in 0..8_000L)
+                                        val clickPage = gesturePageUrl.get()
+                                        (touch > 0L && now - touch in 0..8_000L &&
+                                            cur.isNotBlank() && touchPage == cur) ||
+                                            (jsClick > 0L && gestureTrusted.get() &&
+                                                now - jsClick in 0..8_000L &&
+                                                cur.isNotBlank() && clickPage == cur)
                                     }
                                 ),
                                 "AndroidBridge"
@@ -2682,6 +2711,10 @@ fun WebViewerScreen(
                                         return false
                                     }
                                     val temp = WebView(ctx)
+                                    // 靠 window.open('', 'x') 再 document.write 的第三方登录页需要 JS；
+                                    // 内容仍然只受 shouldOverrideUrlLoading 管控，不会直接在我们的页面执行。
+                                    temp.settings.javaScriptEnabled = true
+                                    temp.settings.domStorageEnabled = true
                                     temp.webViewClient = object : WebViewClient() {
                                         override fun shouldOverrideUrlLoading(
                                             v: WebView?,
@@ -2720,6 +2753,12 @@ fun WebViewerScreen(
                                     }
                                     (resultMsg?.obj as? WebView.WebViewTransport)?.webView = temp
                                     resultMsg?.sendToTarget()
+                                    // 从不导航的空白弹窗会一直留着一个 WebView：30 秒兜底销毁
+                                    temp.postDelayed({
+                                        try {
+                                            if (temp.url.isNullOrBlank() || temp.url == "about:blank") temp.destroy()
+                                        } catch (_: Throwable) {}
+                                    }, 30_000L)
                                     return true
                                 }
                             }

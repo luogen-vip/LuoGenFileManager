@@ -348,7 +348,18 @@ object UninstallCenter {
         startFastPoll(pkg)
         val r = Runnable {
             if (!running || currentPkg != pkg) return@Runnable
-            noteFailed("点了卸载但系统没有完成（可能是系统应用被拒绝）")
+            val ctx = appCtx
+            // 删除正在进行时包还在：再等 1.2 秒，别在 PACKAGE_REMOVED 到达前就判失败，
+            // 否则会先入重试队列，广播落在 0.9 秒空档里导致成功记录丢失。
+            if (ctx != null && isInstalled(ctx, pkg)) {
+                main.postDelayed({
+                    if (running && currentPkg == pkg) {
+                        noteFailed("点了卸载但系统没有完成（可能是系统应用被拒绝）")
+                    }
+                }, 1200L)
+            } else {
+                noteFailed("点了卸载但系统没有完成（可能是系统应用被拒绝）")
+            }
         }
         clickDog = r
         main.postDelayed(r, 2200L)
@@ -445,11 +456,16 @@ object UninstallCenter {
             main.postDelayed({ verifyRemoved(pkg, name, 2) }, 140)
             return
         }
-        // 用户自己顺手在别处卸掉了其中一个，从队列里剔掉就行
+        // 队列里已经卸掉的（包括“点了但广播晚到”的重试项）：按成功记账，不能静默剔除。
+        // 否则应用确实卸掉了，结果列表和「已卸载 N 个」统计都会少一个。
         val idx = queue.indexOfFirst { it.pkg == pkg }
         if (idx >= 0) {
+            val name = queue[idx].label
             queue.removeAt(idx)
-            total = (total - 1).coerceAtLeast(doneCount)
+            finishOne(Result(name, pkg, true))
+            // 不在这里抢着 next：noteFailed 的重试流程已经排了 900ms 后的 next，
+            // 两边同时调用会把队列里的下一个应用直接跳过。
+            return
         }
     }
 

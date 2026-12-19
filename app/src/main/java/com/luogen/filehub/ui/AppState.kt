@@ -273,6 +273,8 @@ object AppState {
             if (hit) lists[key] = nl
         }
         try { com.luogen.filehub.data.LocalScan.invalidate() } catch (_: Throwable) {}
+        // 刚下载/刚删除的文件不能在搜索结果里滞后 30 秒
+        try { com.luogen.filehub.data.QuickFind.clear() } catch (_: Throwable) {}
         fileVersion++
     }
 
@@ -284,6 +286,8 @@ object AppState {
         // 新建/复制/移动/改名/删除后，本地目录兜底扫描也必须失效，
         // 否则 10 秒缓存里还是旧内容，新文件要等缓存过期才出现
         try { com.luogen.filehub.data.LocalScan.invalidate() } catch (_: Throwable) {}
+        // 刚下载/刚删除的文件不能在搜索结果里滞后 30 秒
+        try { com.luogen.filehub.data.QuickFind.clear() } catch (_: Throwable) {}
         // 注意：不 dropAllLists()——留旧数据继续显示，避免返回列表时先闪一帧空白再填回来
         staleKeys.addAll(lists.keys)
         countsDirty = true
@@ -324,6 +328,9 @@ object AppState {
         val data = withContext(Dispatchers.IO) {
             try { block() } catch (_: Throwable) { old ?: emptyList() }
         }
+        // 查询异常会被 FileRepo 吞成空列表：旧缓存非空时不能把“空”当成新数据缓存 15 分钟。
+        // 保留旧时间戳（下次仍判过期重试），继续显示旧内容。
+        if (data.isEmpty() && old?.isNotEmpty() == true && !force) return old to false
         put(key, data)
         return data to true
     }

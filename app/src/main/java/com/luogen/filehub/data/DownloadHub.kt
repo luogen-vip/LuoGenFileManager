@@ -170,7 +170,14 @@ object DownloadHub {
     private fun update(id: Long, f: (DlItem) -> DlItem) {
         main.post {
             val i = list.indexOfFirst { it.id == id }
-            if (i >= 0) list[i] = f(list[i])
+            if (i >= 0) {
+                val cur = list[i]
+                val next = f(cur)
+                // 取消后协程可能刚好走到收尾：任何 FAIL(已取消) 都不能被后到的 RUN/DONE 覆盖，
+                // 否则通知会从“已取消下载”变回“下载完成 · 立即安装”。
+                val cancelled = cur.status == DlItem.FAIL && cur.err == "已取消下载"
+                list[i] = if (cancelled && next.status != DlItem.FAIL && next.status != DlItem.WAIT) cur else next
+            }
         }
     }
 
@@ -498,22 +505,42 @@ object DownloadHub {
             segJobs.joinAll()
         }
 
-        // 合段
+        // 合段：这里也要有取消检查点，否则用户点取消后合段照跑，最后还会写 DONE 顶掉“已取消”
+        if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+            try { partsDir.deleteRecursively() } catch (_: Throwable) {}
+            throw kotlinx.coroutines.CancellationException("已取消")
+        }
         val target = unique(dir, safeName)
-        RandomAccessFile(target, "rw").use { raf ->
-            for (i in 0 until n) {
-                val f = File(partsDir, "p$i")
-                if (!f.exists()) throw IllegalStateException("第 ${i + 1} 段没下完")
-                // 分块拷贝，不把整段读进内存（大文件分段后一段也可能几十 MB）
-                java.io.FileInputStream(f).use { ins ->
-                    val buf = ByteArray(256 * 1024)
-                    while (true) {
-                        val r = ins.read(buf)
-                        if (r <= 0) break
-                        raf.write(buf, 0, r)
+        try {
+            RandomAccessFile(target, "rw").use { raf ->
+                for (i in 0 until n) {
+                    if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                        throw kotlinx.coroutines.CancellationException("已取消")
+                    }
+                    val f = File(partsDir, "p$i")
+                    if (!f.exists()) throw IllegalStateException("第 ${i + 1} 段没下完")
+                    // 分块拷贝，不把整段读进内存（大文件分段后一段也可能几十 MB）
+                    java.io.FileInputStream(f).use { ins ->
+                        val buf = ByteArray(256 * 1024)
+                        while (true) {
+                            if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                                throw kotlinx.coroutines.CancellationException("已取消")
+                            }
+                            val r = ins.read(buf)
+                            if (r <= 0) break
+                            raf.write(buf, 0, r)
+                        }
                     }
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 不能把写了一半的最终文件留在下载目录
+            try { target.delete() } catch (_: Throwable) {}
+            try { partsDir.deleteRecursively() } catch (_: Throwable) {}
+            throw e
+        } catch (e: Throwable) {
+            try { target.delete() } catch (_: Throwable) {}
+            throw e
         }
         val size = target.length()
         if (size != total) {
@@ -608,6 +635,9 @@ object DownloadHub {
                     part.delete()
                     continue
                 }
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    throw kotlinx.coroutines.CancellationException("已取消")
+                }
                 val target = unique(dir, safeName)
                 if (!part.renameTo(target)) {
                     // 不直接 copyTo 目标：失败会把最终文件名写成半截文件
@@ -618,6 +648,10 @@ object DownloadHub {
                         continue
                     }
                     part.delete()
+                }
+                if (!kotlinx.coroutines.currentCoroutineContext().isActive) {
+                    try { target.delete() } catch (_: Throwable) {}
+                    throw kotlinx.coroutines.CancellationException("已取消")
                 }
                 update(item.id) {
                     it.copy(
@@ -683,6 +717,8 @@ object DownloadHub {
         main.post {
             list.removeAll { it.id == id }
             save(ctx)
+            // APK 通知上的“立即安装”指向刚被删掉的文件：撤回，别让用户点出一句“解析包错误”
+            DownloadNotify.cancelItem(ctx, id)
         }
     }
 
@@ -699,6 +735,8 @@ object DownloadHub {
             if (target.exists() && target.absolutePath != old.absolutePath) return "这个名字已经有一个文件了，换一个"
             if (!old.renameTo(target)) return "改名失败：系统不让改这个文件"
             update(id) { it.copy(name = name, path = target.absolutePath) }
+            // 旧通知里的安装 URI 还指向旧文件名，撤回后让用户从下载管理重新打开
+            DownloadNotify.cancelItem(ctx, id)
         } else {
             update(id) { it.copy(name = name) }
         }

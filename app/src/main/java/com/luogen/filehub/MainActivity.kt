@@ -44,6 +44,8 @@ class MainActivity : ComponentActivity() {
     private var handledIntentUri: String? = null
     /** 外部传进来的网址（分享/用其他应用打开），只处理一次 */
     private var handledWebUrl: String? = null
+    /** 回前台时最近文件签名：只有真的变了才清缓存重扫，避免每次 resume 都全量重建文档分类 */
+    private var resumeSig: String? = null
 
     private val extScope = kotlinx.coroutines.CoroutineScope(
         kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate
@@ -182,7 +184,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         try {
             Prefs.saveNavRoutes(AppState.nav.routes())
-            Prefs.flush()
+            // commit 会卡主线程：留到 onStop（转场动画结束后）再落盘，别卡在转场帧里
         } catch (_: Throwable) {}
         super.onPause()
     }
@@ -201,8 +203,22 @@ class MainActivity : ComponentActivity() {
                 AppState.markDataChanged()
             }
         } catch (_: Throwable) {}
-        // 在别的 App 下载/删除/移动后回到本 App：立刻清缓存重读
-        try { AppState.markDataChanged() } catch (_: Throwable) {}
+        // 在别的 App 下载/删除/移动后回到本 App：先做一次很轻的“最近文件”探活，
+        // 只有签名真的变了才 markDataChanged（无条件清缓存会让每次回前台都同步重扫 1600 个目录）。
+        // 这个查询必须放 IO：MediaStore 忙的时候一次 recent(12) 也能卡住主线程近 1 秒。
+        try {
+            extScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val sig = try {
+                    com.luogen.filehub.data.FileRepo(this@MainActivity).recent(12)
+                        .joinToString("|") { it.path + ":" + it.size + ":" + it.modified }
+                } catch (_: Throwable) { null }
+                if (sig == null) return@launch
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    if (resumeSig != null && sig != resumeSig) AppState.markDataChanged()
+                    resumeSig = sig
+                }
+            }
+        } catch (_: Throwable) {}
         // 回到前台时顺手探一下目录索引的浅层，别的 App 刚建的文件夹马上能搜到
         try { com.luogen.filehub.data.DirIndex.probeAsync(this) } catch (_: Throwable) {}
         // FTP 开关状态变了，长按菜单里的那条快捷方式要跟着变
@@ -225,6 +241,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        try { Prefs.flush() } catch (_: Throwable) {}
         try { com.luogen.filehub.data.InstallCenter.setAppFg(false) } catch (_: Throwable) {}
         try { com.luogen.filehub.data.MediaWatcher.stop() } catch (_: Throwable) {}
         super.onStop()
