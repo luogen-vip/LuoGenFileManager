@@ -739,6 +739,13 @@ fun FileRow(
                         folder -> append("文件夹")
                         else -> {
                             append(item.size.toSizeText())
+                            // 安装包列表要直接看见版本号：同名/哈希名、同一个应用下了好几个版本时
+                            // 只看大小根本分不清哪个最新。版本放在类型前面，避免被长类型名挤掉。
+                            if (item.versionName.isNotEmpty() &&
+                                item.ext in setOf("apk", "xapk", "apks", "apkm")
+                            ) {
+                                append(" · 版本 ").append(item.versionName)
+                            }
                             if (item.ext.isNotEmpty()) append(" · ").append(com.luogen.filehub.data.TypeDetect.labelOf(item.name, item.mime, java.io.File(item.path)))
                         }
                     }

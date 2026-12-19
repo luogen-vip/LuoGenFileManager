@@ -323,11 +323,17 @@ private suspend fun appFiles(
             if (!f.isFile || f.name.startsWith(".")) continue
             val m = it.mime.ifEmpty { TypeDetect.mimeOf(it.name) }
             if (!mimeAllowed(m, patterns)) continue
-            if (seen.add(f.absolutePath)) out.add(entryOf(f))
+            // 安装包分类必须带真实应用名/版本号：直接用 repo.apkInfo，不要退回 entryOf 丢元信息
+            if (seen.add(f.absolutePath)) out.add(Entry(f, repo.apkInfo(f.absolutePath), Cat.APP))
         }
         // 刚下载的 APK/XAPK 媒体库可能还没索引到，再从 Download 目录补一遍
-        downloadFiles(ctx, listOf("*/*"), PickTab("安装包", PickKind.APP) { true }).forEach { e ->
-            if (seen.add(e.file.absolutePath)) out.add(e)
+        // 这里原来传的是“任何文件都收”的假 tab，结果 Download 里的 PDF、ZIP 全被塞进安装包分类。
+        // 必须用真正只认 apk/apks/xapk/apkm 的过滤条件再补扫。
+        downloadFiles(
+            ctx, listOf("*/*"),
+            PickTab("安装包", PickKind.APP) { it == "application/vnd.android.package-archive" }
+        ).forEach { e ->
+            if (seen.add(e.file.absolutePath)) out.add(Entry(e.file, repo.apkInfo(e.file.absolutePath), Cat.APP))
         }
     } catch (_: Throwable) {}
     out.sortedByDescending { it.file.lastModified() }
