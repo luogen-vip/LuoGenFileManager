@@ -217,9 +217,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         // APP 分类不要每次返回都清缓存重扫：上次列表还在就先显示，后台拿到新数据再替换。
         // 安装/卸载会触发 markDataChanged 的 staleKeys，数据仍然会刷新，但不会再闪一次转圈。
         if (AppState.cached(cacheKey) == null) loading = true
-        // 文档/压缩包这类目录索引最容易落后；但增删改都会 markDataChanged/invalidate，
-        // 没必要每分钟重走一遍目录扫描。缓存留 5 分钟，进页面先用缓存，改动后仍会刷新。
-        val ttl = if (cat == Cat.DOC) 5 * 60 * 1000L else 15 * 60 * 1000L
+        // 文档/压缩包这类目录索引最容易落后：缓存只留 60 秒，进页面就顺手刷一遍真实磁盘
+        val ttl = if (cat == Cat.DOC) 60 * 1000L else 15 * 60 * 1000L
         val pair = AppState.load(cacheKey, force = force > 0 || alwaysFresh, ttlMs = ttl) {
             when (cat) {
                 Cat.TRASH -> TrashStore.list(ctx).map { it.toItem(ctx) }

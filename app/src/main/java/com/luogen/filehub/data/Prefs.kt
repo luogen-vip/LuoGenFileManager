@@ -147,7 +147,10 @@ object Prefs {
         val arr = org.json.JSONArray()
         // 「格式自检」不记：万一它把进程搞崩过，下次启动就不会自动又跳回去再崩一遍
         routes.filterNot { it.startsWith("selftest") }.takeLast(24).forEach { arr.put(it) }
-        commit { putString("nav_routes", arr.toString()) }
+        // 导航变化非常频繁：这里不能 commit() 同步刷盘。commit 会卡主线程
+        // （慢存储上能卡近 1 秒），表现就是进文档/返回都要等一秒。
+        // apply 先更新内存、异步落盘；真正需要同步落盘时由 onPause 的 flush() 统一 commit。
+        soft { putString("nav_routes", arr.toString()) }
     }
 
     // ---------- 收藏 ----------

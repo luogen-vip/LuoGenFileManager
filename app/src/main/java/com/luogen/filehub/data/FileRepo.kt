@@ -384,8 +384,7 @@ class FileRepo(private val ctx: Context) {
         )
         val alive = existingOnly(merged)
         // 媒体库偶尔把 DATE_MODIFIED 记成 0，按时间排序时会沉底、被误认为最旧：用磁盘真实时间补上
-        // LocalScan.docs() 内部已有 recentDocsOverlay，不再额外跑一遍 recentByCat 的整盘扫描。
-        return alive.map { it2 ->
+        return mergeRecent(alive, Cat.DOC).map { it2 ->
             if (it2.modified > 0) it2 else {
                 val t = try { File(it2.path).lastModified() } catch (_: Throwable) { 0L }
                 if (t > 0) it2.copy(modified = t) else it2
