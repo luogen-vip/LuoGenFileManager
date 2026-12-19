@@ -102,31 +102,35 @@ object DownloadNotify {
         return b.build()
     }
 
-    /** 单个文件下完：APK 直接给「立即安装」 */
+    private fun installPending(ctx: Context, item: DlItem): PendingIntent? {
+        val path = item.path ?: return null
+        val ins = Intent(ctx, DownloadActionReceiver::class.java).apply {
+            action = DownloadActionReceiver.ACTION_INSTALL
+            putExtra("path", path)
+        }
+        return PendingIntent.getBroadcast(
+            ctx, item.id.toInt(), ins,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    /** 单个文件下完：APK 直接给「立即安装」，点通知正文也能直接装，不用再进下载管理 */
     fun done(ctx: Context, item: DlItem) {
         ensureChannels(ctx)
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
         val isApk = item.name.endsWith(".apk", true) ||
             item.mime.contains("android.package-archive")
+        val install = if (isApk) installPending(ctx, item) else null
         val b = NotificationCompat.Builder(ctx, CH_DONE)
             .setSmallIcon(R.drawable.ic_stat_download)
-            .setContentTitle(if (isApk) "下载完成，可以安装" else "下载完成")
+            .setContentTitle(if (isApk) "下载完成，点此立即安装" else "下载完成")
             .setContentText(item.name)
             .setAutoCancel(true)
-            .setContentIntent(openApp(ctx))
+            // APK：点正文 = 立即安装；其它文件：点正文 = 打开下载管理
+            .setContentIntent(install ?: openApp(ctx))
             .setStyle(NotificationCompat.BigTextStyle().bigText(item.name))
-        if (isApk && item.path != null) {
-            val ins = Intent(ctx, DownloadActionReceiver::class.java).apply {
-                action = DownloadActionReceiver.ACTION_INSTALL
-                putExtra("path", item.path)
-            }
-            b.addAction(
-                0, "立即安装",
-                PendingIntent.getBroadcast(
-                    ctx, item.id.toInt(), ins,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                )
-            )
+        if (install != null) {
+            b.addAction(0, "立即安装", install)
         }
         try {
             nm.notify((item.id % 100000).toInt() + 1000, b.build())
@@ -134,9 +138,21 @@ object DownloadNotify {
         }
     }
 
-    fun cancelled(ctx: Context, id: Long) {
+    /** 用户取消：进度条那条马上收起，同时留一条“已取消下载”，反馈是实时的 */
+    fun cancelled(ctx: Context, id: Long, name: String? = null) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
-        try { nm.cancel((id % 100000).toInt() + 1000) } catch (_: Throwable) {}
+        val notifyId = (id % 100000).toInt() + 1000
+        try { nm.cancel(notifyId) } catch (_: Throwable) {}
+        if (name.isNullOrBlank()) return
+        ensureChannels(ctx)
+        val b = NotificationCompat.Builder(ctx, CH_DONE)
+            .setSmallIcon(R.drawable.ic_stat_download)
+            .setContentTitle("已取消下载")
+            .setContentText(name)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openApp(ctx))
+        try { nm.notify(notifyId, b.build()) } catch (_: Throwable) {}
     }
 
     /** 通知里点“安装”用：把文件交给系统安装器 */

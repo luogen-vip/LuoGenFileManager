@@ -116,6 +116,27 @@ private fun jsQuote(s: String): String {
     return sb.append('"').toString()
 }
 
+/**
+ * 网页剪贴板桥：WebView 默认把 navigator.clipboard 判成没有权限，
+ * 抖音等站点点“复制链接”就会提示“请开启浏览器剪贴板权限”。
+ * 这里把 writeText / readText / write / permissions 全部转到 AndroidBridge，
+ * 由原生侧校验“用户真实触摸后 8 秒内”才执行，网页不能后台偷偷读写。
+ */
+private const val WEB_CLIPBOARD_JS =
+    "(function(){try{" +
+        "var w=function(t){try{return AndroidBridge.copyText(''+t)===true;}catch(e){return false;}};" +
+        "var r=function(){try{return AndroidBridge.readText()||'';}catch(e){return '';}};" +
+        "var clip=navigator.clipboard;" +
+        "if(!clip){try{Object.defineProperty(navigator,'clipboard',{value:{},configurable:true});clip=navigator.clipboard;}catch(e){clip=null;}}" +
+        "if(clip){clip.writeText=function(t){return new Promise(function(res,rej){if(w(t)){res();}else{rej(new DOMException('NotAllowedError','clipboard-write blocked'));}});};" +
+        "clip.readText=function(){return new Promise(function(res){res(r());});};" +
+        "clip.write=function(it){try{it.forEach(function(c){try{c.getType('text/plain').then(function(b){b.text().then(function(t){w(t);});});}catch(e){}});}catch(e){}return Promise.resolve();};}" +
+        "try{var q=navigator.permissions&&navigator.permissions.query;if(q){navigator.permissions.query=function(d){if(d&&(d.name==='clipboard-write'||d.name==='clipboard-read')){return Promise.resolve({state:'granted',onchange:null});}return q.apply(navigator.permissions,arguments);};}}catch(e){}" +
+        "document.execCommand&&(window.__oldExec=document.execCommand);" +
+        "document.execCommand=function(c){if(c==='copy'||c==='cut'){var s='';try{s=window.getSelection().toString();}catch(e){}" +
+        "if(s){return w(s)===true;}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
+        "}catch(e){}})()"
+
 /** 网页里 blob: 下载（很多网页用 JS 现场生成文件）没法交给系统下载器，先转 base64 再落盘 */
 private class BlobBridge(
     private val ctx: Context,
@@ -2215,6 +2236,8 @@ fun WebViewerScreen(
                                         notifyBridge.bind(WebPermissionStore.originOf(url), url)
                                         notifyBridge.inject(v)
                                         injectGesture(v)
+                                        // 页面一开始就挂上剪贴板桥，防止站点在 onPageFinished 之前缓存了原生 clipboard 引用
+                                        try { v?.evaluateJavascript(WEB_CLIPBOARD_JS, null) } catch (_: Throwable) {}
                                     }
                                     blobTokens.clear()
                                     if (!addrEditing && !url.isNullOrBlank() && !url.startsWith("about:")) addr = url
@@ -2395,18 +2418,7 @@ fun WebViewerScreen(
                                     // 同时把 clipboard-write 权限查询伪装成 granted，避免网页在调用前就先弹“没权限”。
                                     try {
                                         v?.evaluateJavascript(
-                                            "(function(){try{" +
-                                                "var w=function(t){try{return AndroidBridge.copyText(''+t)===true;}catch(e){return false;}};" +
-                                                "var clip=navigator.clipboard;" +
-                                                "if(!clip){try{Object.defineProperty(navigator,'clipboard',{value:{},configurable:true});clip=navigator.clipboard;}catch(e){clip=null;}}" +
-                                                "if(clip){clip.writeText=function(t){return new Promise(function(res,rej){if(w(t)){res();}else{rej(new DOMException('NotAllowedError','clipboard-write blocked'));}});};" +
-                                                "clip.readText=function(){return new Promise(function(res,rej){try{var t=AndroidBridge.readText();res(t||'');}catch(e){rej(new DOMException('NotAllowedError','clipboard-read blocked'));}});};" +
-                                                "clip.write=function(it){try{it.forEach(function(c){try{c.getType('text/plain').then(function(b){b.text().then(function(t){w(t);});});}catch(e){}});}catch(e){}return Promise.resolve();};}" +
-                                                "try{var q=navigator.permissions&&navigator.permissions.query;if(q){navigator.permissions.query=function(d){if(d&&(d.name==='clipboard-write'||d.name==='clipboard-read')){return Promise.resolve({state:'granted',onchange:null});}return q.apply(navigator.permissions,arguments);};}}catch(e){}" +
-                                                "document.execCommand&&(window.__oldExec=document.execCommand);" +
-                                                "document.execCommand=function(c){if(c==='copy'){var s='';try{s=window.getSelection().toString();}catch(e){}" +
-                                                "if(s){return w(s)===true;}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
-                                                "}catch(e){}})()",
+                                            WEB_CLIPBOARD_JS,
                                             null
                                         )
                                     } catch (_: Throwable) {}
@@ -2522,8 +2534,11 @@ fun WebViewerScreen(
                                     // 不再无条件放行。复制必须发生在用户真实触摸后 3 秒内，
                                     // 否则任意网页脚本可在后台静默读剪贴板/覆盖剪贴板内容。
                                     canCopy = {
-                                        val t = nativeTouchAt.get()
-                                        t > 0L && SystemClock.uptimeMillis() - t in 0..8_000L
+                                        val now = SystemClock.uptimeMillis()
+                                        val touch = nativeTouchAt.get()
+                                        val jsClick = gestureAt.get()
+                                        (touch > 0L && now - touch in 0..8_000L) ||
+                                            (jsClick > 0L && gestureTrusted.get() && now - jsClick in 0..8_000L)
                                     }
                                 ),
                                 "AndroidBridge"

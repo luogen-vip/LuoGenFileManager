@@ -281,7 +281,7 @@ object DownloadHub {
         }
         update(id) { it.copy(status = DlItem.FAIL, err = "已取消下载") }
         save(ctx)
-        DownloadNotify.cancelled(ctx, id)
+        DownloadNotify.cancelled(ctx, id, d?.name)
     }
 
     private fun open(base: String, cookie: String?, ua: String?, range: String?, referer: String? = null): HttpURLConnection {

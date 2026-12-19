@@ -40,12 +40,21 @@ fun AppNav(ctx: Context, nav: NavStack) {
     val cur = nav.current
     val under = nav.stack.getOrNull(nav.stack.size - 2)
     val imgOverlay = if (cur is Screen.ImageView && under != null) cur else null
+    // 文档/文本查看页也做成“盖在列表上”，不要销毁下面的文档列表再重建。
+    // 文档页一旦把 WebView 加载出来，返回时销毁/重建列表正是那一秒卡顿的来源；
+    // 覆盖层返回只是把上面这层揭掉，列表还在原地。
+    val docOverlay = if (cur is Screen.DocView && under != null) cur else null
+    val textOverlay = if (cur is Screen.TextView && under != null) cur else null
+    val overlay: Screen? = imgOverlay ?: docOverlay ?: textOverlay
     Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalPageCovered provides (imgOverlay != null)) {
-            ScreenBody(ctx, nav, repo, if (imgOverlay != null) under!! else cur)
+        CompositionLocalProvider(LocalPageCovered provides (overlay != null)) {
+            ScreenBody(ctx, nav, repo, if (overlay != null) under!! else cur)
         }
-        if (imgOverlay != null) {
-            ImageViewerScreen(nav, imgOverlay.paths, imgOverlay.start, imgOverlay.scope)
+        when (overlay) {
+            is Screen.ImageView -> ImageViewerScreen(nav, overlay.paths, overlay.start, overlay.scope)
+            is Screen.DocView -> DocViewerScreen(nav, overlay.path)
+            is Screen.TextView -> TextViewerScreen(nav, overlay.path, readOnly = overlay.readOnly)
+            else -> {}
         }
     }
 }
