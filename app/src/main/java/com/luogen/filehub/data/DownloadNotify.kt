@@ -2,6 +2,10 @@ package com.luogen.filehub.data
 
 import android.app.Notification
 import android.app.NotificationChannel
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -102,6 +106,37 @@ object DownloadNotify {
         return b.build()
     }
 
+    private data class ApkBadge(val label: String, val version: String, val icon: Bitmap?)
+
+    /** 从已下载的 APK 里读真实应用名/版本号/图标；坏包或不是 APK 返回 null */
+    private fun apkBadge(ctx: Context, path: String?): ApkBadge? {
+        if (path.isNullOrBlank()) return null
+        val f = File(path)
+        if (!f.isFile) return null
+        return try {
+            val pi = ctx.packageManager.getPackageArchiveInfo(path, 0) ?: return null
+            val ai = pi.applicationInfo ?: return null
+            ai.sourceDir = path
+            ai.publicSourceDir = path
+            val label = try { ctx.packageManager.getApplicationLabel(ai).toString() } catch (_: Throwable) { "" }
+            val icon = try { drawableToBitmap(ai.loadIcon(ctx.packageManager)) } catch (_: Throwable) { null }
+            ApkBadge(label.ifBlank { f.name }, pi.versionName.orEmpty(), icon)
+        } catch (_: Throwable) { null }
+    }
+
+    private fun drawableToBitmap(d: Drawable): Bitmap? {
+        if (d is BitmapDrawable && d.bitmap != null) return d.bitmap
+        val w = d.intrinsicWidth.takeIf { it > 0 } ?: 96
+        val h = d.intrinsicHeight.takeIf { it > 0 } ?: 96
+        return try {
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            d.setBounds(0, 0, w, h)
+            d.draw(c)
+            bmp
+        } catch (_: Throwable) { null }
+    }
+
     private fun installPending(ctx: Context, item: DlItem): PendingIntent? {
         val path = item.path ?: return null
         val f = File(path)
@@ -131,14 +166,48 @@ object DownloadNotify {
         val isApk = item.name.endsWith(".apk", true) ||
             item.mime.contains("android.package-archive")
         val install = if (isApk) installPending(ctx, item) else null
+        val badge = if (isApk) apkBadge(ctx, item.path) else null
+        val title = when {
+            !isApk -> "下载完成"
+            install == null -> "下载完成：文件已不存在，无法安装"
+            badge != null -> "下载完成：${badge.label}"
+            else -> "下载完成：无法识别的安装包"
+        }
+        val text = when {
+            !isApk -> item.name
+            install == null -> item.name
+            badge != null -> buildString {
+                if (badge.version.isNotBlank()) append("版本 ").append(badge.version).append(" · ")
+                append("点此立即安装")
+            }
+            // 不是有效 APK / 已损坏：明确告诉用户，而不是假装是正常应用
+            else -> "文件损坏或不是有效 APK · 点此仍可尝试安装"
+        }
+        val big = when {
+            badge != null -> buildString {
+                append(badge.label)
+                if (badge.version.isNotBlank()) append(" · 版本 ").append(badge.version)
+                append("\n").append(item.name)
+            }
+            isApk -> "$text\n${item.name}"
+            else -> item.name
+        }
         val b = NotificationCompat.Builder(ctx, CH_DONE)
             .setSmallIcon(R.drawable.ic_stat_download)
-            .setContentTitle(if (isApk) "下载完成，点此立即安装" else "下载完成")
-            .setContentText(item.name)
+            .setContentTitle(title)
+            .setContentText(text)
             .setAutoCancel(true)
             // APK：点正文 = 立即安装；其它文件：点正文 = 打开下载管理
             .setContentIntent(install ?: openApp(ctx))
-            .setStyle(NotificationCompat.BigTextStyle().bigText(item.name))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(big))
+        // 通知栏直接显示真实应用图标：用户一眼知道下的是不是自己要的那个应用。
+        // 解析不出来（坏包/不是 APK）就用系统通用应用图标兜底，同时文案明确提示“无法识别”。
+        if (isApk) {
+            val icon = badge?.icon ?: try {
+                android.graphics.BitmapFactory.decodeResource(ctx.resources, android.R.drawable.sym_def_app_icon)
+            } catch (_: Throwable) { null }
+            if (icon != null) b.setLargeIcon(icon)
+        }
         if (install != null) {
             b.addAction(0, "立即安装", install)
         }

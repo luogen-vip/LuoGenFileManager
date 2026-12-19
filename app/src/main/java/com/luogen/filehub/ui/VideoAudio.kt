@@ -1142,7 +1142,8 @@ private fun LyricsPanel(
                                     timed = true,
                                     position = position,
                                     baseOffset = baseOffset,
-                                    modifier = Modifier.height(rowHeight),
+                                    // 高亮句可能换行：用最小行高而不是固定行高，长句才能完整展开
+                                    modifier = Modifier.heightIn(min = rowHeight),
                                     onClick = {
                                         if (line.timeMs >= 0) {
                                             // 点哪一句，就立刻把这一句居中，
@@ -1244,8 +1245,10 @@ private fun LyricLineView(
                             ) { append(w.text) }
                         }
                     },
-                    fontSize = 16.sp, lineHeight = 18.sp, textAlign = TextAlign.Center,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    fontSize = 16.sp, lineHeight = 19.sp, textAlign = TextAlign.Center,
+                    // 当前正在唱的这句不省略：允许按宽度自动换行，完整显示整句
+                    maxLines = if (isActive) Int.MAX_VALUE else 2,
+                    overflow = if (isActive) TextOverflow.Clip else TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth()
                 )
             } else {
@@ -1259,10 +1262,11 @@ private fun LyricLineView(
                     },
                     fontSize = if (isActive) 16.sp else 13.5.sp,
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                    lineHeight = if (isActive) 18.sp else 17.sp,
+                    lineHeight = if (isActive) 19.sp else 17.sp,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    // 当前句完整显示（长歌词自动换行），其它句保持单行/两行不占太多高度
+                    maxLines = if (isActive) Int.MAX_VALUE else 2,
+                    overflow = if (isActive) TextOverflow.Clip else TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
