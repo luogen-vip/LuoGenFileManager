@@ -104,11 +104,21 @@ object DownloadNotify {
 
     private fun installPending(ctx: Context, item: DlItem): PendingIntent? {
         val path = item.path ?: return null
-        val ins = Intent(ctx, DownloadActionReceiver::class.java).apply {
-            action = DownloadActionReceiver.ACTION_INSTALL
-            putExtra("path", path)
+        val f = File(path)
+        if (!f.exists()) return null
+        val uri = try {
+            FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+        } catch (_: Throwable) {
+            return null
         }
-        return PendingIntent.getBroadcast(
+        // 必须用 getActivity 直接拉起系统安装器。
+        // 原来用广播转一手再 startActivity，在 Android 10+ 可能被“后台启动 Activity”限制拦掉，
+        // 表现就是点通知里的“立即安装”没反应。
+        val ins = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return PendingIntent.getActivity(
             ctx, item.id.toInt(), ins,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
