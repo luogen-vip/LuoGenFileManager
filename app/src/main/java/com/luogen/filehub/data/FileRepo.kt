@@ -384,7 +384,9 @@ class FileRepo(private val ctx: Context) {
         )
         val alive = existingOnly(merged)
         // 媒体库偶尔把 DATE_MODIFIED 记成 0，按时间排序时会沉底、被误认为最旧：用磁盘真实时间补上
-        return mergeRecent(alive, Cat.DOC).map { it2 ->
+        // LocalScan.docs() 内部已经做“最近文档”兜底；再 mergeRecent 会重复整盘扫描，
+        // 每次进文档分类/返回都要多等一次。这里只补齐磁盘时间，不再重复扫描。
+        return alive.map { it2 ->
             if (it2.modified > 0) it2 else {
                 val t = try { File(it2.path).lastModified() } catch (_: Throwable) { 0L }
                 if (t > 0) it2.copy(modified = t) else it2

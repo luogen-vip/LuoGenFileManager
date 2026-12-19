@@ -369,25 +369,29 @@ object LocalScan {
         if (docAt == 0L) {
             // 刚被 invalidate（新建/下载/改名后）：必须同步重建，不能先拿旧列表，
             // 否则就是“刚下载的文档搜索能看到、文档分类里没有”
-            val fresh = buildDocs(limit)
+            val fresh = recentDocsOverlay(buildDocs(limit))
             synchronized(lock) { docCache = fresh; docAt = System.currentTimeMillis() }
             saveDocs(fresh)
-            return recentDocsOverlay(fresh)
+            return fresh
         }
-        if (ready) return recentDocsOverlay(synchronized(lock) { docCache })
+        // 关键：缓存命中时直接返回，绝不能再跑 recentDocsOverlay（它要翻 600 个目录）。
+        // 原来每次进文档分类、每次从文档返回都同步扫一遍，慢存储上正好卡 1 秒多。
+        // 新的“最近文档”由后台重建线程补进来，界面先用缓存秒开。
+        if (ready) return synchronized(lock) { docCache }
         if (empty) {
-            val fresh = buildDocs(limit)
+            val fresh = recentDocsOverlay(buildDocs(limit))
             synchronized(lock) { docCache = fresh; docAt = System.currentTimeMillis() }
             saveDocs(fresh)
-            return recentDocsOverlay(fresh)
+            return fresh
         }
-        return recentDocsOverlay(synchronized(lock) { docCache })
+        return synchronized(lock) { docCache }
     }
 
     private fun startDocsRebuild(limit: Int) {
         Thread {
             try {
-                val fresh = buildDocs(limit)
+                // 最近文档补扫放在后台线程，绝不阻塞第一次进入/返回
+                val fresh = recentDocsOverlay(buildDocs(limit))
                 synchronized(lock) {
                     docCache = fresh
                     docAt = System.currentTimeMillis()
