@@ -365,13 +365,14 @@ object LocalScan {
             }
             val ready = docAt > 0 && now - docAt < TTL
             if (!ready && !docBuilding) {
-                if (docAt == 0L) {
-                    // 刚被 invalidate（新建/下载/改名后）：同步重建一次，保证看到真实内容。
+                if (docAt == 0L && docCache.isEmpty()) {
+                    // 真正的首次建立（还没有任何旧结果）：只能同步扫一次，界面显示转圈。
                     docBuilding = true
                     syncBuild = true
                     gen = docGen
                 } else if (docCache.isNotEmpty()) {
-                    // 有旧结果：先给旧列表，后台只重建一次。
+                    // 关键：即使刚被 invalidate（下载/改名/回前台），只要手上还有旧列表，
+                    // 也先秒开旧列表，后台只重建一次。同步重建正是“点文档分类固定等 1 秒”的来源。
                     docBuilding = true
                     startBg = true
                     gen = docGen
