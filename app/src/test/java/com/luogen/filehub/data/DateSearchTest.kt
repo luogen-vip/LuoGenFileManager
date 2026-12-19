@@ -126,6 +126,15 @@ class DateSearchTest {
     }
 
     @Test
+    fun nearMatchToleratesOneDayMediaStoreSkew() {
+        val q = DateSearch.parse("今天", now())!!
+        // 媒体库时间偏早一天，磁盘真实时间仍是今天：候选应保留，复核后仍命中。
+        assertTrue(DateSearch.nearMatch(at(2026, 12, 17, 12, 0), q))
+        assertTrue(DateSearch.nearMatch(at(2026, 12, 19, 12, 0), q))
+        assertFalse(DateSearch.nearMatch(at(2026, 12, 10, 12, 0), q))
+    }
+
+    @Test
     fun nameOrDateMatches() {
         val q = DateSearch.parse("今天", now())!!
         val named = FileItem(path = "/x/今天.txt", name = "今天.txt", modified = at(2020, 1, 1))

@@ -266,7 +266,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             return@LaunchedEffect
         }
         val q = query
-        kotlinx.coroutines.delay(150)
+        kotlinx.coroutines.delay(400)
         if (q != query) return@LaunchedEffect
         // 第一段：常用目录，几百毫秒内先出结果（刚建的文件/文件夹基本都在这里）
         val dateQ = DateSearch.parse(q)
@@ -298,17 +298,21 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         }
         val q = query
         dateItems = withContext(Dispatchers.IO) {
+            val nameKey = q.trim()
             items.asSequence()
                 .filter { cat == Cat.FILE || !it.isDir }
                 .mapNotNull { item ->
-                    if (item.isDir) item else {
-                        val f = File(item.path)
-                        val t = runCatching { f.lastModified() }.getOrDefault(0L)
-                        // 已经删掉但媒体库还没清掉的幽灵条目，不能因为旧日期又出现在搜索结果里
-                        if (t > 0L && f.exists()) {
-                            if (t != item.modified) item.copy(modified = t) else item
-                        } else null
-                    }
+                    // 媒体库时间差一天很常见，先按 ±1 天筛候选；全量逐条 stat 会在万级设备上卡十几秒。
+                    val candidate = item.isDir || item.name.contains(nameKey, true) ||
+                        item.label.contains(nameKey, true) || item.packageName.contains(nameKey, true) ||
+                        DateSearch.nearMatch(item.modified, searchDate)
+                    if (!candidate) return@mapNotNull null
+                    // 缓存磁盘时间：换日期/改关键字时不再对同一批文件重复 stat。
+                    val t = DateSearch.diskModified(item.path)
+                    // 已经删掉但媒体库还没清掉的幽灵条目，不能因为旧日期又出现在搜索结果里
+                    if (t > 0L) {
+                        if (t != item.modified) item.copy(modified = t) else item
+                    } else null
                 }
                 .filter { DateSearch.matches(it, q, searchDate) }
                 .toList()

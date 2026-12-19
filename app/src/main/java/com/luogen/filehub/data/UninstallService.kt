@@ -1090,24 +1090,26 @@ class UninstallService : AccessibilityService() {
         val all = texts.joinToString(" ").lowercase()
         val label = UninstallCenter.currentLabel
 
-        // 自动模式必须确认眼前的弹窗就是 expectedPackage 的那一个。
-        // 系统卸载框一般显示应用名；拿不到包名/应用名时不点“卸载/确定”，
-        // 只走后面的失败/结果页关闭逻辑，宁可不卸也不能卸错应用。
-        if (auto && !UninstallCenter.dismissMode) {
-            val expected = UninstallCenter.expectedPackage ?: return
-            val exp = expected.lowercase()
-            val lbl = label.lowercase()
-            val matches = all.contains(exp) || (lbl.isNotBlank() && all.contains(lbl))
-            if (!matches) return
-        }
-
         // 一页一页地判断类型：失败页 / 结果页 / 确认页
         val isFailure = failureCtx.any { all.contains(it) }
         val isResult = doneCtx.any { all.contains(it) }
         if (isFailure || isResult) UninstallCenter.noteResultSeen()
+
+        // 自动模式必须确认眼前的「卸载确认页」就是 expectedPackage 的那一个。
+        // 结果页/失败页只点关闭，无需包名校验；真正会删数据的确认页才做归属核对。
+        // 系统卸载框一般显示应用名；拿不到包名/应用名时不点“卸载/确定”，
+        // 宁可不卸也不能卸错应用。dismissMode 只控制是否允许点收尾按钮，不能拿来跳过校验。
         val target = when {
             isFailure || isResult -> pickDismiss(root, all)
-            auto -> pickConfirm(root, all, label)
+            auto -> {
+                val expected = UninstallCenter.expectedPackage ?: return
+                val exp = expected.lowercase()
+                // 包名是唯一的；应用名要求整段文本精确相等，避免“微信”误命中“微信分身”。
+                val labelHit = label.isNotBlank() && texts.any { it.trim().equals(label, true) }
+                val matches = all.contains(exp) || labelHit
+                if (!matches) return
+                pickConfirm(root, all, label)
+            }
             else -> null
         } ?: return
 

@@ -254,13 +254,29 @@ class FileRepo(private val ctx: Context) {
      * 日期搜索的 MediaStore 部分。
      *
      * MediaStore.DATE_MODIFIED 和文件详情里的 lastModified 并不总是一致（索引重建、
-     * 拷贝/改名、部分 ROM 的时区处理都会让它偏一天），所以这里不再拿媒体库时间当准，
-     * 而是以磁盘真实修改时间逐条复核；有年份时也先取全量再筛，避免范围查询把
-     * “媒体库时间旧、磁盘时间新”的文件提前漏掉。同名的文件/文件夹仍然保留。
+     * 拷贝/改名、部分 ROM 的时区处理都会让它偏一天），所以这里不拿媒体库时间当准：
+     * 先按范围/±1 天筛候选，再以磁盘真实修改时间复核；范围外偏得更多的由 QuickFind
+     * 整盘扫描兜底。同名的文件仍然保留。
      */
     private fun searchAllByDate(key: String, date: DateSearch.Query, limit: Int): List<FileItem> {
         val uri = MediaStore.Files.getContentUri("external")
-        val all = query(uri, sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")
+        // 有年份（包括“今天/昨天”）时先按 DATE_MODIFIED 范围收窄，再对候选做磁盘复核；
+        // 没年份（8月23日）只能全表扫，但只 stat“±1 天可能命中”的候选，避免 15k 逐条 stat。
+        val range = date.exactYearRange()
+        val pad = 86_400_000L
+        val all = if (range != null) {
+            query(
+                uri,
+                selection = "${MediaStore.MediaColumns.DATE_MODIFIED} >= ? AND ${MediaStore.MediaColumns.DATE_MODIFIED} < ?",
+                selectionArgs = arrayOf(
+                    ((range.first - pad).coerceAtLeast(0L) / 1000L).toString(),
+                    (((range.last + 1 + pad) / 1000L) + 1L).toString()
+                ),
+                sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+            )
+        } else {
+            query(uri, sort = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC")
+        }
         val out = ArrayList<FileItem>()
         val seen = HashSet<String>()
         fun add(item: FileItem, actual: Long) {
@@ -270,8 +286,10 @@ class FileRepo(private val ctx: Context) {
         }
         for (item in all) {
             if (seen.size >= limit) break
-            val actual = try { File(item.path).lastModified() } catch (_: Throwable) { 0L }
-            if (date.matches(if (actual > 0L) actual else item.modified) || item.name.contains(key, true)) {
+            val nameHit = item.name.contains(key, true)
+            if (range == null && !nameHit && !DateSearch.nearMatch(item.modified, date)) continue
+            val actual = DateSearch.diskModified(item.path)
+            if (date.matches(if (actual > 0L) actual else item.modified) || nameHit) {
                 add(item, actual)
             }
         }
@@ -286,7 +304,7 @@ class FileRepo(private val ctx: Context) {
         for (item in byName) {
             if (seen.size >= limit) break
             if (seen.add(item.path)) {
-                val actual = try { File(item.path).lastModified() } catch (_: Throwable) { 0L }
+                val actual = DateSearch.diskModified(item.path)
                 out.add(if (actual > 0L) item.copy(modified = actual) else item)
             }
         }

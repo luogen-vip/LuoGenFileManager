@@ -708,7 +708,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             return@LaunchedEffect
         }
         loading = true
-        delay(180)
+        delay(400)
         val r = withContext(Dispatchers.IO) {
             val date = com.luogen.filehub.data.DateSearch.parse(q)
             val media = try { repo.searchAll(q, if (date != null) 1000 else 200) } catch (_: Throwable) { emptyList() }
