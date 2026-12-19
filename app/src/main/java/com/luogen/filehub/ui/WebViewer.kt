@@ -201,6 +201,26 @@ private class BlobBridge(
         }
     }
 
+    /**
+     * 网页的“粘贴/读取剪贴板”走这里。
+     * WebView 的 navigator.clipboard.readText() 默认同样会被系统拒绝，浏览器里能用的粘贴按钮
+     * 到我们这里就会提示“请开启剪贴板权限”。这里和 copyText 一样，只放行用户真实触摸后的调用，
+     * 页面脚本不能在后台偷偷读剪贴板。
+     */
+    @JavascriptInterface
+    fun readText(): String {
+        if (!canCopy()) return ""
+        return try {
+            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip ?: return ""
+            if (clip.itemCount <= 0) return ""
+            val text = clip.getItemAt(0).coerceToText(ctx)?.toString().orEmpty()
+            if (text.length > 1024 * 1024) "" else text
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
     @JavascriptInterface
     fun fail(token: String?, reason: String) {
         if (!consumeToken(token)) return
@@ -2380,8 +2400,9 @@ fun WebViewerScreen(
                                                 "var clip=navigator.clipboard;" +
                                                 "if(!clip){try{Object.defineProperty(navigator,'clipboard',{value:{},configurable:true});clip=navigator.clipboard;}catch(e){clip=null;}}" +
                                                 "if(clip){clip.writeText=function(t){return new Promise(function(res,rej){if(w(t)){res();}else{rej(new DOMException('NotAllowedError','clipboard-write blocked'));}});};" +
+                                                "clip.readText=function(){return new Promise(function(res,rej){try{var t=AndroidBridge.readText();res(t||'');}catch(e){rej(new DOMException('NotAllowedError','clipboard-read blocked'));}});};" +
                                                 "clip.write=function(it){try{it.forEach(function(c){try{c.getType('text/plain').then(function(b){b.text().then(function(t){w(t);});});}catch(e){}});}catch(e){}return Promise.resolve();};}" +
-                                                "try{var q=navigator.permissions&&navigator.permissions.query;if(q){navigator.permissions.query=function(d){if(d&&d.name==='clipboard-write'){return Promise.resolve({state:'granted',onchange:null});}return q.apply(navigator.permissions,arguments);};}}catch(e){}" +
+                                                "try{var q=navigator.permissions&&navigator.permissions.query;if(q){navigator.permissions.query=function(d){if(d&&(d.name==='clipboard-write'||d.name==='clipboard-read')){return Promise.resolve({state:'granted',onchange:null});}return q.apply(navigator.permissions,arguments);};}}catch(e){}" +
                                                 "document.execCommand&&(window.__oldExec=document.execCommand);" +
                                                 "document.execCommand=function(c){if(c==='copy'){var s='';try{s=window.getSelection().toString();}catch(e){}" +
                                                 "if(s){return w(s)===true;}return window.__oldExec?window.__oldExec.apply(document,arguments):false;};" +
@@ -2502,7 +2523,7 @@ fun WebViewerScreen(
                                     // 否则任意网页脚本可在后台静默读剪贴板/覆盖剪贴板内容。
                                     canCopy = {
                                         val t = nativeTouchAt.get()
-                                        t > 0L && SystemClock.uptimeMillis() - t in 0..3_000L
+                                        t > 0L && SystemClock.uptimeMillis() - t in 0..8_000L
                                     }
                                 ),
                                 "AndroidBridge"

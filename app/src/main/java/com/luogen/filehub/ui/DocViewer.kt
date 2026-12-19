@@ -651,7 +651,15 @@ fun DocViewerScreen(nav: NavStack, path: String) {
                     update = { w ->
                         if (w.tag != key) { w.tag = key; w.loadDataWithBaseURL(null, body, "text/html", "UTF-8", null) }
                     },
-                    onRelease = { w -> try { w.loadUrl("about:blank"); w.destroy() } catch (_: Throwable) {} }
+                    // 返回时先把页面切走，WebView 的销毁放到下一拍再做。
+                    // loadUrl("about:blank") + destroy() 在部分机器上会同步卡 1 秒，
+                    // 表现就是“按返回要等一秒才回去”。页面先回去，销毁异步做。
+                    onRelease = { w ->
+                        try { w.stopLoading() } catch (_: Throwable) {}
+                        Handler(Looper.getMainLooper()).postDelayed({
+                            try { w.destroy() } catch (_: Throwable) {}
+                        }, 120)
+                    }
                 )
                 if (saving) {
                     Surface(color = SurfaceDark, shape = RoundedCornerShape(12.dp), modifier = Modifier.align(Alignment.Center)) {
