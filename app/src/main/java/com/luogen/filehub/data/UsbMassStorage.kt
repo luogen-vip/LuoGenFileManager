@@ -298,7 +298,7 @@ class UsbTransport(
         if (dataOut != null) {
             bulkOut(dataOut)
         } else if (dataIn > 0) {
-            input = bulkIn(dataIn)
+            input = bulkInData(dataIn)
         }
         val csw = bulkIn(13)
         if (csw.size < 13 || u32(csw, 0) != 0x53425355L || u32(csw, 4) != nowTag.toLong()) {
@@ -339,6 +339,29 @@ class UsbTransport(
             }
             off += n
         }
+    }
+
+    /**
+     * 数据相读取：BOT 允许设备少发数据并用 CSW 的 residue 报告。
+     * 收到短包就应当结束数据相去读 CSW，不能死等满额直到 15 秒超时。
+     */
+    private fun bulkInData(length: Int): ByteArray {
+        val out = ByteArray(length)
+        var off = 0
+        while (off < length) {
+            val req = minOf(65536, length - off)
+            val n = try { conn.bulkTransfer(epIn, out, off, req, timeout) } catch (_: Throwable) { -1 }
+            if (n <= 0) {
+                // 已经收到一部分：按短包处理，交给 CSW 的 residue 判定
+                if (off > 0) break
+                clearHalt()
+                throw IOException("读取 U 盘时 USB 传输失败（可能已拔出）")
+            }
+            off += n
+            // 短包表示设备这一相已经没有更多数据
+            if (n < req) break
+        }
+        return if (off == length) out else out.copyOf(off)
     }
 
     private fun bulkIn(length: Int): ByteArray {

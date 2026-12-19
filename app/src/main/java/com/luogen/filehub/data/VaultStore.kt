@@ -128,16 +128,34 @@ object VaultStore {
             try { out.delete() } catch (_: Throwable) {}
             return "还原失败（文件损坏或密钥不匹配）"
         }
-        if (!deleteChecked(ctx, entry)) return "文件已还原，但保险箱记录没移除；请再点一次，别重复还原"
+        if (!deleteChecked(ctx, entry)) {
+            // 索引已经移除、只是密文没删掉：在同一调用里补删一次，别让用户“再点一次还原”又解出第二份
+            val stillIndexed = list(ctx).any { it.id == entry.id }
+            if (!stillIndexed) {
+                val enc = File(dir(ctx), entry.id)
+                try {
+                    if (!enc.exists() || enc.delete()) {
+                        FileOps.purgeIndex(ctx, enc.absolutePath)
+                        return null
+                    }
+                } catch (_: Throwable) {}
+            }
+            return "文件已还原，但保险箱记录没移除；请重试"
+        }
         return null
     }
 
     private fun deleteChecked(ctx: Context, entry: Entry): Boolean {
-        val ok = save(ctx, list(ctx).filterNot { it.id == entry.id })
+        val old = list(ctx)
+        val ok = save(ctx, old.filterNot { it.id == entry.id })
         // 先改索引再删密文：索引失败时密文还在，文件不会凭空消失
         if (!ok) return false
         val enc = File(dir(ctx), entry.id)
-        if (enc.exists() && !enc.delete()) return false
+        if (enc.exists() && !enc.delete()) {
+            // 密文删不掉就把索引加回去，避免留下用户再也处理不了的孤儿 .enc
+            try { save(ctx, old) } catch (_: Throwable) {}
+            return false
+        }
         // 直接 File.delete 不会清 MediaStore 索引，旧记录会一直挂在系统相册/下载列表
         FileOps.purgeIndex(ctx, enc.absolutePath)
         return true

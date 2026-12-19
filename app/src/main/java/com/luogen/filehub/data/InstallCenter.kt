@@ -391,6 +391,8 @@ object InstallCenter {
         cur = job
         launchToken++
         currentLabel = job.label
+        // 上一单的「正在安装」快照必须清掉，否则单页消失后 25 秒看门狗永远认为还在装
+        lastPageText = ""
         closing = false
         stage = when (job.channel) {
             1 -> "换通道重试（Session）：正在交给系统安装器…"
@@ -723,6 +725,7 @@ object InstallCenter {
         stage = "已安装成功，准备下一个"
         results = results + Result(job.label, job.path, true)
         doneCount += 1
+        lastPageText = ""
         closing = true
         cur = null
         cancelTimeout()
@@ -776,6 +779,7 @@ object InstallCenter {
             results = results + Result(job.label, job.path, false, reason, cancelled)
             doneCount += 1
         }
+        lastPageText = ""
         closing = true
         cur = null
         cancelTimeout()

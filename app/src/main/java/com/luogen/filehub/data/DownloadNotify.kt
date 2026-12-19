@@ -148,6 +148,12 @@ object DownloadNotify {
         }
     }
 
+    /** 文件被删除/改名：下载完成通知里的安装 PendingIntent 已失效，必须撤回，避免点了报“解析包错误” */
+    fun cancelItem(ctx: Context, id: Long) {
+        val nm = ctx.getSystemService(NotificationManager::class.java) ?: return
+        try { nm.cancel((id % 100000).toInt() + 1000) } catch (_: Throwable) {}
+    }
+
     /** 用户取消：进度条那条马上收起，同时留一条“已取消下载”，反馈是实时的 */
     fun cancelled(ctx: Context, id: Long, name: String? = null) {
         val nm = ctx.getSystemService(NotificationManager::class.java) ?: return

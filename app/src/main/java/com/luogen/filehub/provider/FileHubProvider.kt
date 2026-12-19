@@ -37,8 +37,25 @@ class FileHubProvider : DocumentsProvider() {
             Document.COLUMN_MIME_TYPE,
             Document.COLUMN_SIZE,
             Document.COLUMN_LAST_MODIFIED,
-            Document.COLUMN_FLAGS
+            Document.COLUMN_FLAGS,
+            Document.COLUMN_SUMMARY
         )
+
+        /** SAF 选择器里给 APK 附上真实版本号：同名/哈希名的安装包一眼能分清哪个最新 */
+        private val versionCache = object : android.util.LruCache<String, String>(32) {}
+        private fun apkVersion(f: File): String {
+            if (f.isDirectory || !f.name.endsWith(".apk", true)) return ""
+            val key = f.absolutePath + "|" + f.length() + "|" + f.lastModified()
+            versionCache.get(key)?.let { return it }
+            val v = try {
+                val peek = com.luogen.filehub.data.ManifestPeek.read(f)
+                peek?.versionName.orEmpty().ifBlank {
+                    peek?.versionCode?.toString().orEmpty()
+                }
+            } catch (_: Throwable) { "" }
+            if (v.isNotBlank()) versionCache.put(key, v)
+            return v
+        }
 
         /** 给别的 App 用的文件地址（SD 卡等 FileProvider 覆盖不到的路径走这里） */
         fun uriFor(ctx: android.content.Context, f: File): android.net.Uri {
@@ -127,13 +144,14 @@ class FileHubProvider : DocumentsProvider() {
     // ---------------- 单个文档 ----------------
 
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor {
-        val c = MatrixCursor(projection ?: DEFAULT_PROJECTION)
+        val c = MatrixCursor(withSummary(projection))
         includeFile(c, fileOf(documentId))
         return c
     }
 
     private fun includeFile(c: MatrixCursor, f: File) {
         val id = encode(f)
+        val version = apkVersion(f)
         var flags = 0
         if (f.isDirectory) {
             flags = flags or Document.FLAG_DIR_PREFERS_GRID or Document.FLAG_DIR_SUPPORTS_CREATE
@@ -148,6 +166,14 @@ class FileHubProvider : DocumentsProvider() {
             .add(Document.COLUMN_SIZE, if (f.isFile) f.length() else null)
             .add(Document.COLUMN_LAST_MODIFIED, f.lastModified())
             .add(Document.COLUMN_FLAGS, flags)
+            .add(Document.COLUMN_SUMMARY, if (version.isNotBlank()) "版本 $version" else null)
+    }
+
+    /** 不覆盖调用方要的列，只额外补一列 summary（客户端会忽略不认识的列） */
+    private fun withSummary(projection: Array<out String>?): Array<String> {
+        val base = (projection ?: DEFAULT_PROJECTION).map { it }
+        return if (base.contains(Document.COLUMN_SUMMARY)) base.toTypedArray()
+        else (base + Document.COLUMN_SUMMARY).toTypedArray()
     }
 
     override fun getDocumentType(documentId: String): String = mimeOf(fileOf(documentId))
@@ -160,7 +186,7 @@ class FileHubProvider : DocumentsProvider() {
         sortOrder: String?
     ): Cursor {
         val parent = fileOf(parentDocumentId)
-        val c = MatrixCursor(projection ?: DEFAULT_PROJECTION)
+        val c = MatrixCursor(withSummary(projection))
         val list = try {
             parent.listFiles()?.toList() ?: emptyList()
         } catch (_: Throwable) {
@@ -177,7 +203,7 @@ class FileHubProvider : DocumentsProvider() {
         query: String?,
         projection: Array<out String>?
     ): Cursor {
-        val c = MatrixCursor(projection ?: DEFAULT_PROJECTION)
+        val c = MatrixCursor(withSummary(projection))
         val q = (query ?: "").trim()
         if (q.isEmpty()) return c
         val base = Environment.getExternalStorageDirectory()

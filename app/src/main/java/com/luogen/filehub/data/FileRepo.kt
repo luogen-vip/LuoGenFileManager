@@ -281,6 +281,8 @@ class FileRepo(private val ctx: Context) {
         val seen = HashSet<String>()
         fun add(item: FileItem, actual: Long) {
             if (seen.size >= limit) return
+            // 媒体库的幽灵条目：磁盘 stat 失败（文件已删）就不能进日期结果，否则点开报“文件不存在”
+            if (actual <= 0L && !try { File(item.path).isFile } catch (_: Throwable) { false }) return
             val fixed = if (actual > 0L && actual != item.modified) item.copy(modified = actual) else item
             if (seen.add(fixed.path)) out.add(fixed)
         }
@@ -303,8 +305,9 @@ class FileRepo(private val ctx: Context) {
         )
         for (item in byName) {
             if (seen.size >= limit) break
+            val actual = DateSearch.diskModified(item.path)
+            if (actual <= 0L && !try { File(item.path).isFile } catch (_: Throwable) { false }) continue
             if (seen.add(item.path)) {
-                val actual = DateSearch.diskModified(item.path)
                 out.add(if (actual > 0L) item.copy(modified = actual) else item)
             }
         }
@@ -362,15 +365,36 @@ class FileRepo(private val ctx: Context) {
      */
     fun docs(): List<FileItem> {
         // 先只查文档类 MIME，避免每次都把上万条媒体记录全读一遍；查不到再退回全量过滤
+        // MediaStore 对 docx/xlsx/pptx/odt/epub 的 MIME 填写很不统一，只按 MIME 查会漏。
+        // 和 apkFiles() 一样再按 DISPLAY_NAME 后缀查一遍，两批取并集；后缀是用户能看见的稳定事实。
+        val docQueryExts = listOf(
+            "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "log", "md", "rtf",
+            "csv", "tsv", "json", "xml", "html", "htm", "epub", "mobi", "azw", "azw3", "fb2",
+            "odt", "ods", "odp", "odg", "pages", "numbers", "key", "wps", "et", "dps",
+            "srt", "ass", "ssa", "vtt", "tex", "typ", "rst", "org"
+        )
         val fast = try {
-            query(
+            val byMime = try { query(
                 MediaStore.Files.getContentUri("external"),
                 selection = "${MediaStore.MediaColumns.MIME_TYPE} LIKE ? OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? " +
                     "OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? " +
-                    "OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? OR ${MediaStore.MediaColumns.MIME_TYPE} = ?",
-                selectionArgs = arrayOf("text/%", "application/pdf", "application/json", "application/xml", "application/rtf", "application/msword")
-            )
+                    "OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? OR ${MediaStore.MediaColumns.MIME_TYPE} = ? " +
+                    "OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ? " +
+                    "OR ${MediaStore.MediaColumns.MIME_TYPE} LIKE ?",
+                selectionArgs = arrayOf(
+                    "text/%", "application/pdf", "application/json", "application/xml", "application/rtf",
+                    "application/msword", "application/vnd.openxmlformats-%", "application/vnd.ms-%",
+                    "application/vnd.oasis.%"
+                )
+            ) } catch (_: Throwable) { emptyList() }
+            val bySuffix = try { query(
+                MediaStore.Files.getContentUri("external"),
+                selection = docQueryExts.joinToString(" OR ") { "LOWER(${MediaStore.MediaColumns.DISPLAY_NAME}) LIKE ?" },
+                selectionArgs = docQueryExts.map { "%.$it" }.toTypedArray()
+            ) } catch (_: Throwable) { emptyList() }
+            (byMime + bySuffix).distinctBy { it.path }
         } catch (_: Throwable) { emptyList() }
+        // 两个查询都空（极少数 ROM 不支持这些 selection）才退回全量，避免“目录里明明有却空白”
         val media = mergeLgx((if (fast.isNotEmpty()) fast else allMediaFiles()).filter(docFilter), Cat.DOC)
         val local = try { LocalScan.docs() } catch (_: Throwable) { emptyList() }
         val localByPath = local.associateBy { it.path }
@@ -428,10 +452,21 @@ class FileRepo(private val ctx: Context) {
         val rows = if (fast.isEmpty()) allMediaFiles().filter(apkFilter) else fast
         return mergeRecent(withExtless(
             existingOnly(rows)
+                // 有的下载站把 PDF 存成 .apk（文件头仍是 %PDF），这类假安装包不能进「安装包」分类
+                .filter { !looksLikePdf(File(it.path)) }
                 .map { it.copy(modified = File(it.path).lastModified().takeIf { m -> m > 0 } ?: it.modified) },
             Cat.APP
         ), Cat.APP).sortedByDescending { it.modified }
     }
+
+    /** 下载站有时把 PDF 直接存成 .apk：认清文件头，避免假安装包混进「安装包」分类 */
+    private fun looksLikePdf(f: File): Boolean = try {
+        java.io.RandomAccessFile(f, "r").use { raf ->
+            val b = ByteArray(5)
+            raf.read(b) == 5 && b[0].toInt() == 0x25 && b[1].toInt() == 0x50 &&
+                b[2].toInt() == 0x44 && b[3].toInt() == 0x46 && b[4].toInt() == 0x2D
+        }
+    } catch (_: Throwable) { false }
 
     /** 数据库/附属日志这类系统文件不该混进「下载」列表（就是 .db 老是跳到最上面的原因） */
     private fun looksSystemData(f: File): Boolean {

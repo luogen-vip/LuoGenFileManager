@@ -211,7 +211,18 @@ object SplitApk {
         // 按路径串行化，另一个入口复用 planCache。
         synchronized(lockFor(path)) {
         val cachedKey = "$path|${container.length()}|${container.lastModified()}"
-        synchronized(planCache) { planCache[cachedKey]?.let { return@runCatching it } }
+        synchronized(planCache) {
+            val cached = planCache[cachedKey]
+            if (cached != null) {
+                // workDir 在 cacheDir，系统/清理工具随时可能清掉。文件没了还复用 Plan，
+                // 安装时只会一遍遍报「基础包读不到」，退出重进也还是同一个缓存。
+                val alive = cached.workDir.isDirectory &&
+                    cached.items.any { it.isBase && it.file.isFile }
+                if (alive) return@runCatching cached
+                planCache.remove(cachedKey)
+                try { cached.workDir.deleteRecursively() } catch (_: Throwable) {}
+            }
+        }
         if (!container.isFile || container.length() <= 0L) throw IllegalMessage("文件不存在或大小为 0")
         if (!isContainer(path)) throw IllegalMessage("这不是 XAPK / APKS / APKM 容器")
         val ext = container.name.substringAfterLast('.', "").lowercase()

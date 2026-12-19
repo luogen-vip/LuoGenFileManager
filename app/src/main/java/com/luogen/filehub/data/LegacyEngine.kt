@@ -117,6 +117,9 @@ object LegacyEngine {
             checkPending = false
             lastBackSig = ""
             backTimes = 0
+            // 卡页计时必须跟着新任务重新起算，不能拿上一个包的旧时间戳立刻判“卡住”
+            pageSigText = ""
+            pageSigAt = System.currentTimeMillis()
         }
         if (System.currentTimeMillis() < quietUntil) return true
         val nodes = ArrayList<N>()
@@ -272,8 +275,12 @@ object LegacyEngine {
             val edit = nodes.firstOrNull { it.editable }
             if (edit?.node != null) {
                 try {
+                    // 荣耀/华为等 ROM 会校验输入内容与页面上显示的应用名一致；
+                    // 固定填“应用”永远过不去。用当前任务的应用名，去掉版本号后缀。
+                    val raw = InstallCenter.currentLabel.ifBlank { "应用" }
+                    val name = raw.substringBeforeLast('.').replace(Regex("(?i)[-_ ]?v?\\d+(\\.\\d+)*.*$"), "").ifBlank { raw.substringBeforeLast('.') }
                     val args = Bundle()
-                    args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "应用")
+                    args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, name)
                     edit.node?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
                 } catch (_: Exception) {
                 }
@@ -300,6 +307,13 @@ object LegacyEngine {
 
         // 兜底：页面一直在但什么都没点到 → 往回勾一次
         if (hasCheckContext) checkByStrategies(svc, nodes, hasCheckContext = true)
+        // 卡页跳过：整页文字 25 秒没有任何变化、也不是「正在安装/正在检测」，
+        // 说明这一屏我们确实点不动（自绘勾选、厂商风险页）。及时跳过并给出原因，
+        // 不能让批量安装干等到 150 秒总超时。这是原来旧逻辑里 noteStuck 的活路径。
+        if (nowMs - pageSigAt > 25_000L && !containsAny(allText, WAIT_KEYS)) {
+            try { InstallCenter.noteStuck(allText) } catch (_: Throwable) {}
+            return true
+        }
         return true
     }
 
@@ -331,7 +345,7 @@ object LegacyEngine {
             InstallCenter.log("勾选第 ${(checkIdx + 9) % 10 + 1} 招没生效，换第 ${checkIdx + 1} 招")
         }
         for (tryIdx in 0 until 10) {
-            val idx = (checkIdx + tryIdx) % 6
+            val idx = (checkIdx + tryIdx) % 10
             if (doCheck(svc, nodes, hasCheckContext, idx)) {
                 checkIdx = idx
                 checkPending = true

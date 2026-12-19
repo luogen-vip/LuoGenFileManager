@@ -38,6 +38,9 @@ object QuickFind {
         cache[k] = System.currentTimeMillis() to list
     }
 
+    /** 下载/删除/改名后立刻失效，别让搜索结果滞后 30 秒 */
+    fun clear() = synchronized(cacheLock) { cache.clear() }
+
     fun dirsFor(cat: Cat): List<File> {
         val download = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val root = Environment.getExternalStorageDirectory()

@@ -24,6 +24,8 @@ object LocalScan {
     private var docCache: List<FileItem> = emptyList()
     private var docLoaded = false
     private var docBuilding = false
+    private var docGen = 0
+    private val docBuildMutex = java.util.concurrent.locks.ReentrantLock()
 
     private var arcAt = 0L
     private var arcCache: List<FileItem> = emptyList()
@@ -43,6 +45,7 @@ object LocalScan {
     fun invalidate() {
         synchronized(lock) {
             docAt = 0L
+            docGen++
             arcAt = 0L
             bareAt = 0L
             recAt = 0L
@@ -351,55 +354,83 @@ object LocalScan {
 
     fun docs(limit: Int = 600): List<FileItem> {
         val now = System.currentTimeMillis()
-        val ready: Boolean
-        val empty: Boolean
+        var syncBuild = false
+        var startBg = false
+        var gen = 0
         synchronized(lock) {
             if (!docLoaded) {
                 docLoaded = true
                 docCache = loadDocs()
                 if (docCache.isNotEmpty()) docAt = now
             }
-            ready = docAt > 0 && now - docAt < TTL
-            empty = docCache.isEmpty()
-            if (!ready && !docBuilding && !empty) {
-                docBuilding = true
-                startDocsRebuild(limit)
+            val ready = docAt > 0 && now - docAt < TTL
+            if (!ready && !docBuilding) {
+                if (docAt == 0L) {
+                    // 刚被 invalidate（新建/下载/改名后）：同步重建一次，保证看到真实内容。
+                    docBuilding = true
+                    syncBuild = true
+                    gen = docGen
+                } else if (docCache.isNotEmpty()) {
+                    // 有旧结果：先给旧列表，后台只重建一次。
+                    docBuilding = true
+                    startBg = true
+                    gen = docGen
+                }
+            }
+            if (ready) return docCache
+        }
+        if (syncBuild) {
+            // 单飞：同步路径和后台线程绝不能同时 buildDocs（原来每次失效都跑两遍，
+            // 1600 目录 × 2 + 最近文档 600 目录 × 2，正是文档分类卡 1 秒多的根因）。
+            docBuildMutex.lock()
+            try {
+                synchronized(lock) {
+                    if (docAt > 0 && System.currentTimeMillis() - docAt < TTL && docCache.isNotEmpty()) {
+                        return docCache
+                    }
+                    gen = docGen
+                }
+                val fresh = recentDocsOverlay(buildDocs(limit))
+                synchronized(lock) {
+                    if (docGen == gen || docAt == 0L) {
+                        docCache = fresh
+                        docAt = System.currentTimeMillis()
+                    }
+                }
+                saveDocs(fresh)
+                return fresh
+            } finally {
+                docBuildMutex.unlock()
+                synchronized(lock) { docBuilding = false }
             }
         }
-        if (docAt == 0L) {
-            // 刚被 invalidate（新建/下载/改名后）：必须同步重建，不能先拿旧列表，
-            // 否则就是“刚下载的文档搜索能看到、文档分类里没有”
-            val fresh = recentDocsOverlay(buildDocs(limit))
-            synchronized(lock) { docCache = fresh; docAt = System.currentTimeMillis() }
-            saveDocs(fresh)
-            return fresh
-        }
-        // 关键：缓存命中时直接返回，绝不能再跑 recentDocsOverlay（它要翻 600 个目录）。
-        // 原来每次进文档分类、每次从文档返回都同步扫一遍，慢存储上正好卡 1 秒多。
-        // 新的“最近文档”由后台重建线程补进来，界面先用缓存秒开。
-        if (ready) return synchronized(lock) { docCache }
-        if (empty) {
-            val fresh = recentDocsOverlay(buildDocs(limit))
-            synchronized(lock) { docCache = fresh; docAt = System.currentTimeMillis() }
-            saveDocs(fresh)
-            return fresh
-        }
+        if (startBg) startDocsRebuild(limit, gen)
+        // 缓存命中/后台重建中：立刻返回旧列表，绝不再跑 recentDocsOverlay。
         return synchronized(lock) { docCache }
     }
 
-    private fun startDocsRebuild(limit: Int) {
+    private fun startDocsRebuild(limit: Int, gen: Int) {
         Thread {
+            docBuildMutex.lock()
             try {
-                // 最近文档补扫放在后台线程，绝不阻塞第一次进入/返回
+                // 构建期间又被 invalidate：这份结果已经过期，直接丢弃，别覆盖新数据
+                synchronized(lock) { if (docGen != gen) return@Thread }
                 val fresh = recentDocsOverlay(buildDocs(limit))
+                var published = false
                 synchronized(lock) {
-                    docCache = fresh
-                    docAt = System.currentTimeMillis()
+                    if (docGen == gen) {
+                        docCache = fresh
+                        docAt = System.currentTimeMillis()
+                        published = true
+                    }
                 }
-                saveDocs(fresh)
-                notifyFresh()
+                if (published) {
+                    saveDocs(fresh)
+                    notifyFresh()
+                }
             } catch (_: Throwable) {
             } finally {
+                docBuildMutex.unlock()
                 synchronized(lock) { docBuilding = false }
             }
         }.start()
@@ -456,8 +487,9 @@ object LocalScan {
     private fun encode(list: List<FileItem>): String {
         val sb = StringBuilder(list.size * 40)
         list.forEach {
-            sb.append(it.path.replace('\n', ' ')).append('\t')
-                .append(it.name.replace('\n', ' ')).append('\t')
+            // 文件名里合法可以带 Tab：不替换会让 TSV 列错位，冷启动读成 0 B / 乱序
+            sb.append(it.path.replace('\n', ' ').replace('\t', ' ')).append('\t')
+                .append(it.name.replace('\n', ' ').replace('\t', ' ')).append('\t')
                 .append(it.size).append('\t')
                 .append(it.modified).append('\t')
                 .append(it.mime).append('\n')
@@ -485,7 +517,7 @@ object LocalScan {
     }
 
     private fun saveArc(list: List<FileItem>) {
-        try { cacheFile("ls_arc.txt")?.writeText(encode(list)) } catch (_: Throwable) { }
+        try { cacheFile("ls_arc.txt")?.let { AtomicWrite.text(it, encode(list)) } } catch (_: Throwable) { }
     }
 
     private fun loadArc(): List<FileItem> {
@@ -497,7 +529,7 @@ object LocalScan {
     }
 
     private fun saveDocs(list: List<FileItem>) {
-        try { cacheFile("ls_docs.txt")?.writeText(encode(list)) } catch (_: Throwable) { }
+        try { cacheFile("ls_docs.txt")?.let { AtomicWrite.text(it, encode(list)) } } catch (_: Throwable) { }
     }
 
     private fun loadDocs(): List<FileItem> {
@@ -519,7 +551,7 @@ object LocalScan {
                         .append(item.mime).append('\n')
                 }
             }
-            cacheFile("ls_bare.txt")?.writeText(sb.toString())
+            cacheFile("ls_bare.txt")?.let { AtomicWrite.text(it, sb.toString()) }
         } catch (_: Throwable) { }
     }
 

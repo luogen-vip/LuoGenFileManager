@@ -183,7 +183,7 @@ object DiskFs {
                 var name = lfn.toString().ifEmpty { nameRaw.toString() + if (ext.isNotEmpty()) ".$ext" else "" }
                 lfn = StringBuilder()
                 if (name.isEmpty() || name == "." || name == ".." || (attr and 0x08) != 0) { i += 32; continue }
-                val hiWord = ((buf[i + 20].toInt() and 0xFF) shl 8) or (buf[i + 21].toInt() and 0xFF)
+                val hiWord = (buf[i + 20].toInt() and 0xFF) or ((buf[i + 21].toInt() and 0xFF) shl 8)
                 val loWord = (buf[i + 26].toInt() and 0xFF) or ((buf[i + 27].toInt() and 0xFF) shl 8)
                 val cluster = (hiWord.toLong() shl 16) or loWord.toLong()
                 val size = ((buf[i + 28].toInt() and 0xFF).toLong()) or
@@ -226,7 +226,7 @@ object DiskFs {
                 val name = lfn.toString().ifEmpty { nm.toString() + if (ex.isNotEmpty()) ".$ex" else "" }
                 lfn = StringBuilder()
                 if (name.isEmpty() || name == "." || name == ".." || (attr and 0x08) != 0) { i += 32; continue }
-                val hiWord = ((data[i + 20].toInt() and 0xFF) shl 8) or (data[i + 21].toInt() and 0xFF)
+                val hiWord = (data[i + 20].toInt() and 0xFF) or ((data[i + 21].toInt() and 0xFF) shl 8)
                 val loWord = (data[i + 26].toInt() and 0xFF) or ((data[i + 27].toInt() and 0xFF) shl 8)
                 val cluster = (hiWord.toLong() shl 16) or loWord.toLong()
                 val size = ((data[i + 28].toInt() and 0xFF).toLong()) or
@@ -269,8 +269,8 @@ object DiskFs {
             val ch = chain(e.start)
             if (ch.isEmpty()) return false
             dest.parentFile?.mkdirs()
+            var left = e.size
             java.io.FileOutputStream(dest).use { out ->
-                var left = e.size
                 for (c in ch) {
                     if (left <= 0) break
                     val n = minOf(clusterBytes, left).toInt()
@@ -280,7 +280,7 @@ object DiskFs {
                     if (got > 0) { out.write(buf, 0, got); left -= got }
                 }
             }
-            return true
+            return left <= 0
         }
 
         fun close() { try { raf.close() } catch (_: Throwable) {} }

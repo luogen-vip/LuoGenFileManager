@@ -984,7 +984,7 @@ object ArchiveUtil {
                         ?: return ArchiveResult(false, "光盘镜像里没有这个文件")
                     if (ent.isDir) { target.mkdirs(); return ArchiveResult(true, "已创建目录", count = 0) }
                     target.parentFile?.mkdirs()
-                    iso.extractTo(ent, target)
+                    if (!iso.extractTo(ent, target)) return ArchiveResult(false, "光盘镜像里的文件不完整（镜像可能被截断）")
                     return ArchiveResult(true, "已解出 $entryName", count = 1)
                 } finally { try { iso.close() } catch (_: Throwable) {} }
             } else if (e == "img" || e == "bin" || e == "dd" || e == "ima") {
@@ -1004,7 +1004,7 @@ object ArchiveUtil {
                         return ArchiveResult(true, "已创建目录", count = 0)
                     }
                     target.parentFile?.mkdirs()
-                    iso.extractTo(ent, target)
+                    if (!iso.extractTo(ent, target)) return ArchiveResult(false, "光盘镜像里的文件不完整（镜像可能被截断）")
                     return ArchiveResult(true, "已解出 $entryName", count = 1)
                 } finally {
                     try { iso.close() } catch (_: Throwable) {}
@@ -1085,6 +1085,7 @@ object ArchiveUtil {
         onProgress: (Long, Long, String) -> Unit
     ): Int {
         var count = 0
+        val budget = extractBudget(dest)
         CpioArchiveInputStream(BufferedInputStream(FileInputStream(file))).use { cis ->
             var e: CpioArchiveEntry? = cis.nextEntry
             val buf = ByteArray(64 * 1024)
@@ -1092,14 +1093,21 @@ object ArchiveUtil {
                 val target = safeTarget(dest, e.name)
                 if (e.isDirectory) target.mkdirs()
                 else {
+                    val declared = try { e.size } catch (_: Throwable) { -1L }
+                    if (declared > budget || done[0] + declared > budget) {
+                        throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防压缩炸弹）")
+                    }
                     target.parentFile?.mkdirs()
-                    FileOutputStream(target).use { fos ->
-                        var r = cis.read(buf)
-                        while (r > 0) {
-                            fos.write(buf, 0, r)
-                            done[0] += r
-                            onProgress(done[0], total, e.name)
-                            r = cis.read(buf)
+                    writingTarget(target) {
+                        FileOutputStream(target).use { fos ->
+                            var r = cis.read(buf)
+                            while (r > 0) {
+                                done[0] += r
+                                if (done[0] > budget) throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防压缩炸弹）")
+                                fos.write(buf, 0, r)
+                                onProgress(done[0], total, e.name)
+                                r = cis.read(buf)
+                            }
                         }
                     }
                     count++
@@ -1115,19 +1123,27 @@ object ArchiveUtil {
         onProgress: (Long, Long, String) -> Unit
     ): Int {
         var count = 0
+        val budget = extractBudget(dest)
         ArArchiveInputStream(BufferedInputStream(FileInputStream(file))).use { ais ->
             var e: ArArchiveEntry? = ais.nextEntry
             val buf = ByteArray(64 * 1024)
             while (e != null) {
                 val target = safeTarget(dest, e.name)
+                val declared = try { e.size } catch (_: Throwable) { -1L }
+                if (declared > budget || done[0] + declared > budget) {
+                    throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防压缩炸弹）")
+                }
                 target.parentFile?.mkdirs()
-                FileOutputStream(target).use { fos ->
-                    var r = ais.read(buf)
-                    while (r > 0) {
-                        fos.write(buf, 0, r)
-                        done[0] += r
-                        onProgress(done[0], total, e.name)
-                        r = ais.read(buf)
+                writingTarget(target) {
+                    FileOutputStream(target).use { fos ->
+                        var r = ais.read(buf)
+                        while (r > 0) {
+                            done[0] += r
+                            if (done[0] > budget) throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防压缩炸弹）")
+                            fos.write(buf, 0, r)
+                            onProgress(done[0], total, e.name)
+                            r = ais.read(buf)
+                        }
                     }
                 }
                 count++
@@ -1153,15 +1169,19 @@ object ArchiveUtil {
         }
         stream.use { ins ->
             val target = safeTarget(dest, inner)
+            val budget = extractBudget(dest)
             target.parentFile?.mkdirs()
-            FileOutputStream(target).use { fos ->
-                val buf = ByteArray(64 * 1024)
-                var r = ins.read(buf)
-                while (r > 0) {
-                    fos.write(buf, 0, r)
-                    done[0] += r
-                    onProgress(done[0], total, inner)
-                    r = ins.read(buf)
+            writingTarget(target) {
+                FileOutputStream(target).use { fos ->
+                    val buf = ByteArray(64 * 1024)
+                    var r = ins.read(buf)
+                    while (r > 0) {
+                        done[0] += r
+                        if (done[0] > budget) throw ArchiveTooLarge("解压后超过可用空间/安全上限，已停止（防压缩炸弹）")
+                        fos.write(buf, 0, r)
+                        onProgress(done[0], total, inner)
+                        r = ins.read(buf)
+                    }
                 }
             }
         }
@@ -1208,6 +1228,16 @@ object ArchiveUtil {
     private class ArchiveTooLarge(message: String) : java.io.IOException(message)
 
     /** 解压预算：按剩余空间留足余量，同时硬顶 16 GB，防止 zip 炸弹把手机存储写满 */
+    /** 写目标文件失败（损坏/ENOSPC）时删掉半截文件，别让它混进真实文件列表 */
+    private inline fun <T> writingTarget(target: File, block: () -> T): T {
+        try {
+            return block()
+        } catch (t: Throwable) {
+            try { target.delete() } catch (_: Throwable) {}
+            throw t
+        }
+    }
+
     private fun extractBudget(dest: File): Long {
         val free = try { dest.usableSpace } catch (_: Throwable) { 0L }
         val byDisk = if (free > 0) free / 3 * 2 else 8L * 1024 * 1024 * 1024
@@ -1403,16 +1433,18 @@ object ArchiveUtil {
                     }
                     target.parentFile?.mkdirs()
                     val entryStart = done[0]
-                    FileOutputStream(target).use { fos ->
-                        var r = tis.read(buf)
-                        while (r > 0) {
-                            done[0] += r
-                            if (done[0] > budget || done[0] - entryStart > budget) {
-                                throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防 zip 炸弹）")
+                    writingTarget(target) {
+                        FileOutputStream(target).use { fos ->
+                            var r = tis.read(buf)
+                            while (r > 0) {
+                                done[0] += r
+                                if (done[0] > budget || done[0] - entryStart > budget) {
+                                    throw ArchiveTooLarge("压缩包解压后超过可用空间/安全上限，已停止（防 zip 炸弹）")
+                                }
+                                fos.write(buf, 0, r)
+                                onProgress(done[0], total, t.name)
+                                r = tis.read(buf)
                             }
-                            fos.write(buf, 0, r)
-                            onProgress(done[0], total, t.name)
-                            r = tis.read(buf)
                         }
                     }
                     count++
@@ -1435,17 +1467,19 @@ object ArchiveUtil {
             val budget = extractBudget(dest)
             target.parentFile?.mkdirs()
             val entryStart = done[0]
-            FileOutputStream(target).use { fos ->
-                val buf = ByteArray(64 * 1024)
-                var r = gz.read(buf)
-                while (r > 0) {
-                    done[0] += r
-                    if (done[0] > budget || done[0] - entryStart > budget) {
-                        throw ArchiveTooLarge("解压后超过可用空间/安全上限，已停止（防压缩炸弹）")
+            writingTarget(target) {
+                FileOutputStream(target).use { fos ->
+                    val buf = ByteArray(64 * 1024)
+                    var r = gz.read(buf)
+                    while (r > 0) {
+                        done[0] += r
+                        if (done[0] > budget || done[0] - entryStart > budget) {
+                            throw ArchiveTooLarge("解压后超过可用空间/安全上限，已停止（防压缩炸弹）")
+                        }
+                        fos.write(buf, 0, r)
+                        onProgress(done[0], total, innerName)
+                        r = gz.read(buf)
                     }
-                    fos.write(buf, 0, r)
-                    onProgress(done[0], total, innerName)
-                    r = gz.read(buf)
                 }
             }
             return 1
@@ -1463,15 +1497,19 @@ object ArchiveUtil {
         if (isTar) return extractTar(ins, dest, total, done, onProgress)
         ins.use { stream ->
             val target = safeTarget(dest, innerName)
+            val budget = extractBudget(dest)
             target.parentFile?.mkdirs()
-            FileOutputStream(target).use { fos ->
-                val buf = ByteArray(64 * 1024)
-                var r = stream.read(buf)
-                while (r > 0) {
-                    fos.write(buf, 0, r)
-                    done[0] += r
-                    onProgress(done[0], total, innerName)
-                    r = stream.read(buf)
+            writingTarget(target) {
+                FileOutputStream(target).use { fos ->
+                    val buf = ByteArray(64 * 1024)
+                    var r = stream.read(buf)
+                    while (r > 0) {
+                        done[0] += r
+                        if (done[0] > budget) throw ArchiveTooLarge("解压后超过可用空间/安全上限，已停止（防压缩炸弹）")
+                        fos.write(buf, 0, r)
+                        onProgress(done[0], total, innerName)
+                        r = stream.read(buf)
+                    }
                 }
             }
             return 1
@@ -1536,14 +1574,16 @@ object ArchiveUtil {
                     try { safeTarget(dest, ent.path).mkdirs() } catch (t: Throwable) { if (!skipBroken) throw t; onBroken() }
                     continue
                 }
+                var target: File? = null
                 try {
-                    val target = safeTarget(dest, ent.path)
+                    target = safeTarget(dest, ent.path)
                     target.parentFile?.mkdirs()
                     if (!fat.extract(ent, target)) throw java.io.IOException("读不出 ${ent.path}")
                     done[0] += ent.size
                     onProgress(done[0], total, ent.path)
                     count++
                 } catch (t: Throwable) {
+                    try { target?.delete() } catch (_: Throwable) {}
                     if (!skipBroken) throw t
                     onBroken()
                 }
@@ -1564,14 +1604,16 @@ object ArchiveUtil {
             val entries = iso.listAll()
             entries.forEach { ent ->
                 if (!ent.isDir) {
+                    var target: File? = null
                     try {
-                        val target = safeTarget(dest, ent.path)
+                        target = safeTarget(dest, ent.path)
                         target.parentFile?.mkdirs()
-                        iso.extractTo(ent, target)
+                        if (!iso.extractTo(ent, target)) throw java.io.IOException("读不出 ${ent.path}")
                         done[0] += ent.size
                         onProgress(done[0], total, ent.path)
                         count++
                     } catch (t: Throwable) {
+                        try { target?.delete() } catch (_: Throwable) {}
                         if (!skipBroken) throw t
                         onBroken()
                     }

@@ -176,7 +176,8 @@ class Iso9660(private val file: File) {
             val recLen = u8(data[pos])
             if (recLen == 0) {
                 // 跳到下一个扇区边界
-                val next = ((pos / sectorSize) + 1) * sectorSize
+                // 缓冲区里始终是 2048 字节用户数据；物理扇区 2352/2336 已在 readDirData 里剥离
+                val next = ((pos / 2048) + 1) * 2048
                 if (next >= data.size) break
                 pos = next
                 continue
@@ -210,7 +211,7 @@ class Iso9660(private val file: File) {
         }
     }
 
-    fun extractTo(entry: IsoEntry, target: File) {
+    fun extractTo(entry: IsoEntry, target: File): Boolean {
         FileOutputStream(target).use { fos ->
             var left = entry.dataLen
             var sector = entry.lba
@@ -223,7 +224,10 @@ class Iso9660(private val file: File) {
                 var got = 0
                 while (got < want) {
                     val n = raf.read(buf, got, want - got)
-                    if (n <= 0) return
+                    if (n <= 0) {
+                        try { target.delete() } catch (_: Throwable) {}
+                        return false
+                    }
                     got += n
                 }
                 fos.write(buf, 0, got)
@@ -231,6 +235,7 @@ class Iso9660(private val file: File) {
                 sector++
             }
         }
+        return true
     }
 
     fun close() {

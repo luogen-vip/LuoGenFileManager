@@ -56,6 +56,10 @@ object UsbImageProbe {
             if (n <= 0) break
             headPos += n
         }
+        // 镜像本来就只有这么小，却提前断流：可以确定是坏流，必须在覆盖 U 盘之前拒绝
+        if (headPos < headSize && headSize.toLong() == fileSize) {
+            return Result(false, message = "镜像读取提前结束（文件只有 $headPos/$fileSize 字节），可能是云盘断流或文件损坏")
+        }
         fun read(offset: Long, len: Int): ByteArray {
             if (offset < 0 || len <= 0 || offset >= head.size) return ByteArray(0)
             val from = offset.toInt()
@@ -141,6 +145,15 @@ object UsbImageProbe {
             }
             if (avdp == null && fileSize >= 524288L + 16L) {
                 val a = read(524288, 16)
+                if (u16(a, 0) == 2L && u32(a, 12) == 256L) avdp = a
+            }
+            // 1KB / 4KB 逻辑块的合法 UDF：AVDP 在逻辑扇区 256
+            if (avdp == null && fileSize >= 262144L + 16L) {
+                val a = read(262144, 16)
+                if (u16(a, 0) == 2L && u32(a, 12) == 256L) avdp = a
+            }
+            if (avdp == null && fileSize >= 1048576L + 16L) {
+                val a = read(1048576, 16)
                 if (u16(a, 0) == 2L && u32(a, 12) == 256L) avdp = a
             }
             if (avdp == null) {
@@ -453,9 +466,13 @@ object UsbImageWriter {
         if (total < cap.bytes && cap.sectors > 34) {
             val tailLba = cap.sectors - 34
             val writtenBlocks = (total + block - 1) / block
-            if (writtenBlocks <= tailLba) {
+            // 镜像可能只差 1~34 个扇区就覆盖到盘尾：不能整体跳过，只清零镜像没覆盖到的部分，
+            // 否则新主 GPT + 旧备份 GPT 同时自洽，幽灵分区仍然存在。
+            val cleanFrom = maxOf(tailLba, writtenBlocks)
+            if (cleanFrom < cap.sectors) {
                 try {
-                    transport.write(tailLba, ByteArray((34 * block).toInt()))
+                    val blocksToClear = (cap.sectors - cleanFrom).coerceAtMost(34L)
+                    transport.write(cleanFrom, ByteArray((blocksToClear * block).toInt()))
                     transport.sync()
                 } catch (_: Throwable) {}
             }

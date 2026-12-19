@@ -36,6 +36,7 @@ object TrashStore {
         }
     }
 
+    @Synchronized
     fun list(ctx: Context): List<Entry> {
         val f = metaFile(ctx)
         if (!f.exists()) return emptyList()
@@ -70,6 +71,7 @@ object TrashStore {
         return out.sortedByDescending { it.time }
     }
 
+    @Synchronized
     private fun save(ctx: Context, list: List<Entry>): Boolean {
         val arr = JSONArray()
         list.forEach { e ->
@@ -87,6 +89,7 @@ object TrashStore {
     }
 
     /** 把文件移入回收站；成功返回 null，失败返回原因（人话） */
+    @Synchronized
     fun moveToTrash(ctx: Context, src: File): String? {
         val path = src.absolutePath
         if (PathGuardCheck.locked(path)) return PathGuardCheck.reason(path)
@@ -106,9 +109,10 @@ object TrashStore {
         // 文件夹也要记真实占用：以前记 0，清理页显示“可释放 0 B”
         val size = if (wasDir) (dirStats?.second ?: 0L) else src.length()
         var copyErr = ""
+        var movedByRename = false
         val moved = try {
             when {
-                src.renameTo(target) -> true
+                src.renameTo(target) -> { movedByRename = true; true }
                 else -> {
                     val copied = copyRecursive(src, target)
                     if (copied) {
@@ -137,11 +141,14 @@ object TrashStore {
             try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
             return if (copyErr.isNotEmpty()) "移不进去：$copyErr" else "移不进去：系统拒绝写入（可能没有权限或文件被占用）"
         }
-        // 只核对回收站副本是否完整；源文件哪怕只删掉一部分，也保留这份完整副本，不能再删它
-        val dirOk = if (wasDir && dirStats != null) treeStats(target) == dirStats else true
-        if (!target.exists() || (!wasDir && target.length() != size) || !dirOk) {
-            try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
-            return "移不进去：复制结果不完整（可能存储空间不足）"
+        // 完整性校验只用于 copy 回退：rename 是同一文件系统改名，成功后 target 就是唯一副本。
+        // 文件可能还在被别的 App 追加写入，大小变化不能当成“复制不完整”把唯一副本删掉。
+        if (!movedByRename) {
+            val dirOk = if (wasDir && dirStats != null) treeStats(target) == dirStats else true
+            if (!target.exists() || (!wasDir && target.length() != size) || !dirOk) {
+                try { if (target.exists()) deleteRecursive(target) } catch (_: Throwable) {}
+                return "移不进去：复制结果不完整（可能存储空间不足）"
+            }
         }
         list.add(
             Entry(
@@ -205,6 +212,7 @@ object TrashStore {
     }
 
     /** 还原到原位置；返回 null 表示成功，否则返回失败原因 */
+    @Synchronized
     fun restore(ctx: Context, entry: Entry): String? {
         val src = File(dir(ctx), entry.id)
         if (!src.exists()) {
@@ -313,6 +321,7 @@ object TrashStore {
     }
 
     /** 彻底删除；只有磁盘上真的删掉了才移除索引，返回是否成功 */
+    @Synchronized
     fun deletePermanent(ctx: Context, entry: Entry): Boolean {
         val f = File(dir(ctx), entry.id)
         if (f.exists()) deleteRecursive(f)
@@ -320,11 +329,13 @@ object TrashStore {
         return removeMeta(ctx, entry.id)
     }
 
+    @Synchronized
     private fun removeMeta(ctx: Context, id: String): Boolean {
         val list = list(ctx).filterNot { it.id == id }
         return save(ctx, list)
     }
 
+    @Synchronized
     fun clear(ctx: Context) {
         // 先确认空索引写盘成功，再删文件；反过来失败会把记录变成指向空文件的幽灵
         val old = list(ctx)

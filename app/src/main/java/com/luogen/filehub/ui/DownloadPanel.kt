@@ -262,6 +262,50 @@ private fun catOfDl(d: DlItem): String = when (TypeDetect.catOf(d.name, d.mime))
     else -> "其他"
 }
 
+/** 下载记录里的 APK/容器元信息：真实应用名 + 版本号，避免一堆哈希文件名分不清哪个最新 */
+private data class DlMeta(val label: String = "", val version: String = "")
+
+private object DlMetaCache {
+    private val cache = object : LinkedHashMap<String, DlMeta>(8, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DlMeta>?) = size > 32
+    }
+    fun get(key: String): DlMeta? = synchronized(cache) { cache[key] }
+    fun put(key: String, v: DlMeta) = synchronized(cache) { cache[key] = v }
+
+    suspend fun load(ctx: Context, path: String, name: String): DlMeta = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val f = File(path)
+        if (!f.isFile) return@withContext DlMeta()
+        val key = "$path|${f.length()}|${f.lastModified()}"
+        get(key)?.let { return@withContext it }
+        val ext = name.substringAfterLast('.', "").lowercase()
+        if (ext !in setOf("", "apk", "xapk", "apks", "apkm")) return@withContext DlMeta()
+        val basePath = if (ext == "apk" || ext.isEmpty()) path else try {
+            com.luogen.filehub.data.SplitApk.baseApkForMeta(ctx, f)?.absolutePath
+        } catch (_: Throwable) { null }
+        if (basePath.isNullOrBlank()) return@withContext DlMeta()
+        var label = ""
+        var version = ""
+        try {
+            val pi = ctx.packageManager.getPackageArchiveInfo(basePath, 0)
+            version = pi?.versionName.orEmpty()
+            val ai = pi?.applicationInfo
+            if (ai != null) {
+                ai.sourceDir = basePath
+                ai.publicSourceDir = basePath
+                label = try { ctx.packageManager.getApplicationLabel(ai).toString() } catch (_: Throwable) { "" }
+            }
+        } catch (_: Throwable) {}
+        if (version.isBlank() || label.isBlank()) {
+            try {
+                val peek = com.luogen.filehub.data.ManifestPeek.read(File(basePath))
+                if (version.isBlank()) version = peek?.versionName.orEmpty()
+                if (label.isBlank()) label = peek?.label.orEmpty()
+            } catch (_: Throwable) {}
+        }
+        DlMeta(label, version).also { put(key, it) }
+    }
+}
+
 private fun sizeText(n: Long): String = when {
     n < 0 -> "大小未知"
     n < 1024 -> "$n B"
@@ -295,6 +339,25 @@ private fun DlRow(
         val n = p.lowercase()
         n.endsWith(".apk") || n.endsWith(".xapk") || n.endsWith(".apks") || n.endsWith(".apkm")
     } == true
+    val ctx = LocalContext.current
+    val fileItem = remember(d.path, d.name, d.done, d.mime) {
+        val p = d.path.orEmpty()
+        FileItem(
+            path = p, name = d.name,
+            size = if (d.done > 0) d.done else d.total,
+            modified = if (p.isNotEmpty()) try { File(p).lastModified() } catch (_: Throwable) { 0L } else 0L,
+            mime = d.mime
+        )
+    }
+    val ext = d.name.substringAfterLast('.', "").lowercase()
+    val apkExt = ext in setOf("apk", "xapk", "apks", "apkm") ||
+        d.mime.contains("android.package-archive", true)
+    var meta by remember(d.path) { mutableStateOf<DlMeta?>(null) }
+    LaunchedEffect(d.path, d.status) {
+        if (d.status == DlItem.DONE && apkExt && d.path != null) {
+            meta = DlMetaCache.load(ctx, d.path, d.name)
+        }
+    }
     Surface(
         color = SurfaceDark2.copy(alpha = 0.6f), shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth().combinedClickable(
@@ -303,8 +366,45 @@ private fun DlRow(
         )
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Text(d.name, fontSize = 13.5.sp, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(5.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                // 真实封面/缩略图/应用图标：图片走缩略图，视频走首帧，音频走内嵌封面，
+                // APK 走真实应用图标，其它类型走对应文件类型图标；解析不出来才显示兜底图标。
+                ThumbBox(Modifier.size(46.dp), fileItem, corner = 9)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    val title = if (apkExt && !meta?.label.isNullOrBlank()) meta!!.label else d.name
+                    Text(title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (apkExt && (!meta?.label.isNullOrBlank() || !meta?.version.isNullOrBlank())) {
+                        Text(
+                            buildString {
+                                if (!meta?.label.isNullOrBlank()) append("安装包")
+                                if (!meta?.version.isNullOrBlank()) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("版本 ").append(meta!!.version)
+                                }
+                            },
+                            fontSize = 11.5.sp, color = BrandBlue, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    } else {
+                        Text(
+                            when (val c = catOfDl(d)) {
+                                "应用" -> "安装包"
+                                "图片" -> "图片"
+                                "视频" -> "视频"
+                                "音频" -> "音频"
+                                "文档" -> "文档"
+                                "压缩包" -> "压缩包"
+                                else -> "文件"
+                            },
+                            fontSize = 11.5.sp, color = TextDim, maxLines = 1
+                        )
+                    }
+                    if (!meta?.label.isNullOrBlank() && d.name != meta!!.label) {
+                        Text(d.name, fontSize = 10.5.sp, color = TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             if (d.status == DlItem.RUN || (d.status == DlItem.FAIL && d.total > 0)) {
                 LinearProgressIndicator(
                     progress = { d.percent },

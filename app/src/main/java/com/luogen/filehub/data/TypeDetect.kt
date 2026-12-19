@@ -209,8 +209,9 @@ object TypeDetect {
             // 罗根自己的 LGX1 容器：后缀决定外壳类别（里面是什么由头部 kind 决定）
             e in Lgx.EXTS -> Lgx.catOfExt(e)
             // apk / xapk 本质是 zip，但类型必须显示成应用，不能被当成压缩包
-            e == "apk" || e == "xapk" || e == "apks" || e == "apkm" ||
-                mime == "application/vnd.android.package-archive" -> Cat.APP
+            // 只认后缀/真实包结构，不再只凭 MIME：部分 ROM 会把 PDF 的 MIME 错报成
+            // application/vnd.android.package-archive，结果 PDF 混进「安装包」分类。
+            e == "apk" || e == "xapk" || e == "apks" || e == "apkm" -> Cat.APP
             // 华为 HWT / 小米 MTZ 是主题包外壳，vivo ITZ 里既可能是字体包也可能是音轨；
             // 不能一律丢进压缩包或音频，列表先按字体/主题包展示，打开时再按包内结构判断
             e == "hwt" || e == "mtz" -> Cat.DOC
@@ -312,6 +313,12 @@ object TypeDetect {
         // .dts 既是 DTS 音频也是设备树源码：真去读内容，文本就按代码打开，别甩给播放器
         if (byName == Cat.AUDIO && f.name.substringAfterLast('.', "").lowercase() == "dts") {
             try { if (looksText(f)) return Cat.DOC } catch (_: Throwable) {}
+        }
+        // 下载站/脚本常把 PDF 直接改名成 .apk：后缀不可信，文件头是 %PDF 就必须按文档走，
+        // 不能凭 .apk 后缀塞进「安装包」分类。真正的 APK 文件头是 ZIP，不会命中这里。
+        if (byName == Cat.APP) {
+            val headKind = try { detectByMagic(f) } catch (_: Throwable) { null }
+            if (headKind == "pdf") return Cat.DOC
         }
         if (byName != Cat.FILE) return byName
         val magic = try { detectByMagic(f) } catch (_: Throwable) { null } ?: return Cat.FILE

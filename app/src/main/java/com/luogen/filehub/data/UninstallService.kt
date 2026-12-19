@@ -1104,9 +1104,15 @@ class UninstallService : AccessibilityService() {
             auto -> {
                 val expected = UninstallCenter.expectedPackage ?: return
                 val exp = expected.lowercase()
-                // 包名是唯一的；应用名要求整段文本精确相等，避免“微信”误命中“微信分身”。
-                val labelHit = label.isNotBlank() && texts.any { it.trim().equals(label, true) }
-                val matches = all.contains(exp) || labelHit
+                // 包名按“完整词”匹配，不能再用子串：com.a.b 会误命中 com.a.b.c 的确认框。
+                val pkgHit = texts.any { packageTokenHit(it, exp) }
+                // 应用名：整段相等，或作为带引号的独立名称出现（「微信」/“微信”）。
+                // 不再用宽松 contains，避免“微信”误命中“微信分身”。
+                val labelHit = label.isNotBlank() && texts.any {
+                    val t = it.trim()
+                    t.equals(label, true) || t.contains("「$label」") || t.contains("“$label”") || t.contains("\"$label\"")
+                }
+                val matches = pkgHit || labelHit
                 if (!matches) return
                 pickConfirm(root, all, label)
             }
@@ -1165,6 +1171,23 @@ class UninstallService : AccessibilityService() {
     private val weakWords = listOf(
         "确定", "确认", "继续", "下一步", "下一个", "好的", "好", "是", "ok", "okay", "yes", "next"
     )
+
+    /** 包名整词命中：前后不能紧贴字母/数字/下划线/点，避免前缀包含误命中 */
+    private fun packageTokenHit(text: String, pkg: String): Boolean {
+        val t = text.lowercase()
+        var from = 0
+        while (true) {
+            val i = t.indexOf(pkg, from)
+            if (i < 0) return false
+            val before = if (i == 0) ' ' else t[i - 1]
+            val afterIdx = i + pkg.length
+            val after = if (afterIdx >= t.length) ' ' else t[afterIdx]
+            val okBefore = !(before.isLetterOrDigit() || before == '_' || before == '.')
+            val okAfter = !(after.isLetterOrDigit() || after == '_' || after == '.')
+            if (okBefore && okAfter) return true
+            from = i + 1
+        }
+    }
 
     private data class Cand(val node: AccessibilityNodeInfo, val score: Int)
 
