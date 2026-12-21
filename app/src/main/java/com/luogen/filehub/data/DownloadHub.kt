@@ -206,9 +206,15 @@ object DownloadHub {
         }
     }
 
-    /** 同一个地址已经在下载/已完成：别再重复排一次 */
+    /**
+     * 只有「正在下载 / 排队中」才拦重复，避免同一次网页爆发把同一个文件排好几遍。
+     * 已经下载完成（或失败）的链接再次粘贴进来，必须当成一次全新的下载 ——
+     * 用户重新点下载就是想再下一份，不能因为历史记录里有一条就什么都不做。
+     */
     fun findSame(url: String): DlItem? =
-        list.firstOrNull { it.url == url && it.status != DlItem.FAIL }
+        list.firstOrNull {
+            it.url == url && (it.status == DlItem.RUN || it.status == DlItem.WAIT)
+        }
 
     fun enqueue(
         ctx: Context,
@@ -244,6 +250,22 @@ object DownloadHub {
             }
             if (add.isNotEmpty()) finalName += add
         }
+        // 同一个名字已经下过（列表里还有记录）：新的一次下载带上 (2)/(3) 序号。
+        // 只靠落盘时的 unique() 也能避免覆盖，但列表里会出现两条同名记录，
+        // 用户根本分不清哪条是新下的，所以从入队就把名字区分开。
+        try {
+            if (list.any { it.name == finalName }) {
+                val base = finalName.substringBeforeLast('.', finalName)
+                val dot = if (finalName.contains('.')) "." + finalName.substringAfterLast('.') else ""
+                var n = 2
+                var cand = "$base ($n)$dot"
+                while (list.any { it.name == cand } && n < 999) {
+                    n++
+                    cand = "$base ($n)$dot"
+                }
+                finalName = cand
+            }
+        } catch (_: Throwable) {}
         val item = DlItem(
             id = id, url = url, name = finalName, mime = mime, status = DlItem.WAIT,
             cookie = cookie?.takeIf { it.isNotBlank() }, ua = ua,
