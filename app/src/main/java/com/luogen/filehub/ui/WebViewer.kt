@@ -86,6 +86,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.luogen.filehub.data.BrowseHistory
+import com.luogen.filehub.data.DlItem
 import com.luogen.filehub.data.DownloadHub
 import com.luogen.filehub.data.SearchIntent
 import com.luogen.filehub.data.WebUa
@@ -1217,10 +1218,13 @@ fun WebViewerScreen(
                 try {
                     val same = DownloadHub.findSame(u)
                     if (same != null) {
+                        // 只有真的还在下载/排队才拦重复；已经下完的链接再点，会当成新的一次下载。
                         showDownloads = true
-                        dlHint = "这个文件已经在下载列表里，没有重复下载"
+                        dlHint = if (same.status == DlItem.RUN)
+                            "这个文件正在下载中（${(same.percent * 100).toInt()}%），不用重复添加"
+                        else "这个文件已在下载队列里排队，不用重复添加"
                     } else {
-                        DownloadHub.enqueue(
+                        val item = DownloadHub.enqueue(
                             ctx, u, p.name, p.mime,
                             CookieManager.getInstance().getCookie(u),
                             webRef?.settings?.userAgentString ?: "",
@@ -1228,7 +1232,7 @@ fun WebViewerScreen(
                             webRef?.url
                         )
                         showDownloads = true
-                        dlHint = "已加入下载：${p.name}"
+                        dlHint = "已开始新的下载：${item.name}"
                     }
                 } catch (e: Throwable) {
                     dlHint = "下载失败：${e.message ?: "未知原因"}"
