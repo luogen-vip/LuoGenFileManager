@@ -206,16 +206,6 @@ object DownloadHub {
         }
     }
 
-    /**
-     * 只有「正在下载 / 排队中」才拦重复，避免同一次网页爆发把同一个文件排好几遍。
-     * 已经下载完成（或失败）的链接再次粘贴进来，必须当成一次全新的下载 ——
-     * 用户重新点下载就是想再下一份，不能因为历史记录里有一条就什么都不做。
-     */
-    fun findSame(url: String): DlItem? =
-        list.firstOrNull {
-            it.url == url && (it.status == DlItem.RUN || it.status == DlItem.WAIT)
-        }
-
     fun enqueue(
         ctx: Context,
         url: String,
