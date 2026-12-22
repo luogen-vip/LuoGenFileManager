@@ -15,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -26,6 +27,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.luogen.filehub.data.SvgPreview
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -50,6 +54,8 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
     var exportedPath by remember { mutableStateOf<String?>(null) }
     var exportedMsg by remember { mutableStateOf("") }
     var editing by remember(path) { mutableStateOf(false) }
+    var saving by remember(path) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var editText by remember(path) { mutableStateOf("") }
     var web by remember { mutableStateOf<WebView?>(null) }
 
@@ -101,23 +107,36 @@ fun SvgViewerScreen(nav: NavStack, path: String) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (editing) {
-                    ActionPill("保存", Color(0xFF9BD67A)) {
+                    ActionPill(if (saving) "保存中…" else "保存", Color(0xFF9BD67A)) {
+                        if (saving) return@ActionPill
                         val s = editText
                         if (s.isBlank() || !SvgPreview.looksValid(s)) {
                             toast = "这段内容不是有效的 SVG，没保存（要包含 <svg> … </svg>）"
                         } else {
-                            try {
-                                val ok = com.luogen.filehub.data.AtomicWrite.text(f, s)
-                                if (!ok) throw java.io.IOException("写入失败，原文件未改动（可能空间不足或被占用）")
-                                src = s
-                                valid = true
-                                sizeLen = f.length()
-                                editing = false
-                                tab = 0
-                                loadInto(web, s)
-                                toast = "已保存 · 当前大小 " + SvgPreview.sizeText(sizeLen) + "，预览已按新内容刷新"
-                            } catch (e: Throwable) {
-                                toast = "保存失败：${e.message ?: e.javaClass.simpleName}"
+                            // 写盘 + fsync 不能放主线程：大一点的文件会把界面冻住几秒
+                            saving = true
+                            scope.launch {
+                                val err = withContext(Dispatchers.IO) {
+                                    try {
+                                        val ok = com.luogen.filehub.data.AtomicWrite.text(f, s)
+                                        if (!ok) throw java.io.IOException("写入失败，原文件未改动（可能空间不足或被占用）")
+                                        null
+                                    } catch (e: Throwable) {
+                                        "保存失败：${e.message ?: e.javaClass.simpleName}"
+                                    }
+                                }
+                                saving = false
+                                if (err != null) {
+                                    toast = err
+                                } else {
+                                    src = s
+                                    valid = true
+                                    sizeLen = f.length()
+                                    editing = false
+                                    tab = 0
+                                    loadInto(web, s)
+                                    toast = "已保存 · 当前大小 " + SvgPreview.sizeText(sizeLen) + "，预览已按新内容刷新"
+                                }
                             }
                         }
                     }
