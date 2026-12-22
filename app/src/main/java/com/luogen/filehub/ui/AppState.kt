@@ -260,6 +260,30 @@ object AppState {
         if (changed) fileVersion++
     }
 
+    /**
+     * 跨目录 / 跨搜索的勾选池：存 FileItem 本身而不是 key，
+     * 这样换个搜索词、进到别的文件夹（甚至别的分类）已选的东西都不会丢，
+     * 收集齐了一次性复制 / 移动 / 删除。
+     */
+    val picked = androidx.compose.runtime.mutableStateMapOf<String, com.luogen.filehub.model.FileItem>()
+
+    fun pickToggle(item: com.luogen.filehub.model.FileItem) {
+        val k = item.key
+        if (picked.containsKey(k)) picked.remove(k) else picked[k] = item
+    }
+
+    fun pickAdd(items: List<com.luogen.filehub.model.FileItem>) {
+        items.forEach { picked[it.key] = it }
+    }
+
+    fun pickRemove(items: List<com.luogen.filehub.model.FileItem>) {
+        items.forEach { picked.remove(it.key) }
+    }
+
+    fun pickClear() = picked.clear()
+
+    fun isPicked(item: com.luogen.filehub.model.FileItem) = picked.containsKey(item.key)
+
     fun patchFile(path: String) {
         val f = java.io.File(path)
         val size = if (f.isFile) f.length() else 0L

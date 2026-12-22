@@ -750,38 +750,44 @@ fun SubtitleLine(item: FileItem) {
     val ver = item.versionName.trim()
     val time = if (item.modified > 0) item.modified.toRelativeTime() else ""
 
-    // 版本前面那一段：已安装应用 / 文件夹 / 文件大小
+    // 版本前面那一段：文件夹 / 文件大小（已安装应用不再重复写“已安装应用”，
+    // 顶上的分类标签已经说明白了，这几个字反而把版本号挤没了）
     val lead = when {
-        pkgEntry -> "已安装应用"
+        pkgEntry -> ""
         folder -> "文件夹"
         else -> item.size.toSizeText()
     }
-    // 版本后面那一段：来源标记或类型 + 时间
-    val tailParts = ArrayList<String>(3)
+    // 版本后面那一段：系统/第三方标记，或时间（安装包不再跟一长串类型名，
+    // 后缀已经说明是安装包，挤出来只会变成“A…”这种看不懂的半截）
+    val tailParts = ArrayList<String>(2)
     if (pkgEntry) {
         if (item.extra.isNotEmpty()) tailParts.add(item.extra)
-    } else if (!folder && item.ext.isNotEmpty()) {
-        tailParts.add(com.luogen.filehub.data.TypeDetect.labelOf(item.name, item.mime, java.io.File(item.path)))
+    } else {
+        // 安装包不再跟一长串类型名（后缀本身就说明是安装包），其它文件照常显示类型
+        if (!isPkg && !folder && item.ext.isNotEmpty()) {
+            tailParts.add(com.luogen.filehub.data.TypeDetect.labelOf(item.name, item.mime, java.io.File(item.path)))
+        }
+        if (time.isNotEmpty()) tailParts.add(time)
     }
-    if (time.isNotEmpty()) tailParts.add(time)
 
     val showVer = ver.isNotEmpty() && (pkgEntry || isPkg)
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (!showVer) {
             Text(
-                (listOf(lead) + tailParts).joinToString(" · "),
+                (listOf(lead) + tailParts).filter { it.isNotEmpty() }.joinToString(" · "),
                 color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
         } else {
-            Text(
-                lead, color = TextDim, fontSize = 12.sp, maxLines = 1, softWrap = false
-            )
+            // 版本号不参与“平分剩余空间”：先按它自己的宽度完整排，
+            // 只有它自己真的长到放不下才省略；后面的类型/时间吃剩下的空间。
+            if (lead.isNotEmpty()) {
+                Text(lead, color = TextDim, fontSize = 12.sp, maxLines = 1, softWrap = false)
+            }
             Text(
                 " · 版本 " + ver,
                 color = TextDim, fontSize = 12.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
+                overflow = TextOverflow.Ellipsis
             )
             if (tailParts.isNotEmpty()) {
                 Text(
