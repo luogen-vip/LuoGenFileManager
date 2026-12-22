@@ -136,7 +136,6 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     // 勾选放进全局池：换个搜索词、进别的文件夹、甚至换个分类，已经选中的都不会丢。
     // 以前换搜索词就把勾选清空，导致“搜到 A、再搜 B”根本没法一起操作。
     val picked = AppState.picked
-    val selected: Set<String> = picked.keys
     var force by remember { mutableStateOf(0) }
     var gridMode by remember(cat) { mutableStateOf(AppState.catGrid(cat)) }
     var sortExpanded by remember { mutableStateOf(false) }
@@ -174,13 +173,12 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         AppState.put(cacheKey, nl)
     }
 
-    // 返回键：勾选 → 清搜索词回到分类内容 → 再按才退出
-    BackHandler(enabled = !LocalPageCovered.current && (selected.isNotEmpty() || query.isNotBlank())) {
-        if (selected.isNotEmpty()) AppState.pickClear()
-        else {
+    // 返回键：先退出搜索（勾选留着，还能回去接着选）→ 再清勾选 → 最后退出本页
+    BackHandler(enabled = !LocalPageCovered.current && (picked.isNotEmpty() || query.isNotBlank())) {
+        if (query.isNotBlank()) {
             query = ""
             AppState.setCatQuery(cat, "")
-        }
+        } else AppState.pickClear()
     }
 
     /** 索引慢一步时，刚建/刚改的文件不能被一次刷新冲掉：新数据里没它、但磁盘上确实在的，补回来 */
@@ -643,7 +641,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
 
     // 没有勾选、也没有搜索词时，系统返回就是要离开分类页：走之前先把位置记死，
     // 这样从首页再进来一定是刚离开的那一处，不依赖 onDispose 谁先谁后
-    BackHandler(enabled = !LocalPageCovered.current && selected.isEmpty() && query.isBlank()) {
+    BackHandler(enabled = !LocalPageCovered.current && picked.isEmpty() && query.isBlank()) {
         saveAnchor()
         nav.pop()
     }
@@ -668,7 +666,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     Spacer(Modifier.height(8.dp))
                 }
                 // 只在文档分类里给「新建文件」：这里建出来就能直接编辑
-                if (cat == Cat.DOC && selected.isEmpty()) {
+                if (cat == Cat.DOC && picked.isEmpty()) {
                     SmallFloatingActionButton(onClick = { showNewDoc = true }) {
                         Icon(Icons.Filled.NoteAdd, null)
                     }
@@ -681,12 +679,12 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     title = {
                         Column {
                             Text(
-                                if (selected.isEmpty()) catTitle(cat, appTab) else "已选 ${selected.size} 项",
+                                if (picked.isEmpty()) catTitle(cat, appTab) else "已选 ${picked.size} 项",
                                 fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain
                             )
                             Text(
-                                if (selected.isNotEmpty()) {
-                                    if (offViewCount > 0) "共选 ${selected.size} 项 · 其中 $offViewCount 项在别的文件夹/搜索结果里"
+                                if (picked.isNotEmpty()) {
+                                    if (offViewCount > 0) "共选 ${picked.size} 项 · 其中 $offViewCount 项在别的文件夹/搜索结果里"
                                     else "换个搜索词或进别的文件夹继续勾选，已选不会丢"
                                 } else if (loading) "正在加载…" else if (sortMode == SortMode.TIME && !asc)
                                     "共 ${display.size} 项 · 最新在前" else "共 ${display.size} 项",
@@ -696,11 +694,11 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (selected.isNotEmpty()) AppState.pickClear()
-                            else if (query.isNotBlank()) {
+                            if (query.isNotBlank()) {
                                 query = ""
                                 AppState.setCatQuery(cat, "")
-                            } else {
+                            } else if (picked.isNotEmpty()) AppState.pickClear()
+                            else {
                                 // 退出这个分类页之前先把当前位置钉死：不靠 onDispose 的时序，
                                 // 返回首页再点进来才是刚才那个位置
                                 saveAnchor()
@@ -710,7 +708,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     },
                     actions = {
                         IconButton(onClick = {
-                            if (selected.isNotEmpty() && display.all { picked.containsKey(it.key) }) AppState.pickClear()
+                            if (picked.isNotEmpty() && display.all { picked.containsKey(it.key) }) AppState.pickClear()
                             else AppState.pickAdd(display)
                         }) { Icon(Icons.Filled.Checklist, null, tint = TextMain) }
                         IconButton(onClick = {
@@ -833,7 +831,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             }
         },
         bottomBar = {
-            if (selected.isNotEmpty()) {
+            if (picked.isNotEmpty()) {
                 fun apkViewAction(): ActionSpec? {
                     val one = singleApk(selItems) ?: return null
                     return ActionSpec("查看包内", Icons.Filled.Inventory2) {
@@ -974,7 +972,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         badge = if (it0.key == newestKey) newestBadge else null,
                                         audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                         selected = picked.containsKey(it0.key),
-                                        selectionMode = selected.isNotEmpty(),
+                                        selectionMode = picked.isNotEmpty(),
                                         onOpen = { saveAnchor(); openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
                                         onToggle = { AppState.pickToggle(it0) },
                                         onLongPress = { AppState.pickToggle(it0) }
@@ -989,7 +987,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     badge = if (it0.key == newestKey) newestBadge else null,
                                     audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                     selected = picked.containsKey(it0.key),
-                                    selectionMode = selected.isNotEmpty(),
+                                    selectionMode = picked.isNotEmpty(),
                                     onOpen = { saveAnchor(); openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
                                     onToggle = { AppState.pickToggle(it0) },
                                     onLongPress = { AppState.pickToggle(it0) }
@@ -1010,7 +1008,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         badge = if (it0.key == newestKey) newestBadge else null,
                                         audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                         selected = picked.containsKey(it0.key),
-                                        selectionMode = selected.isNotEmpty(),
+                                        selectionMode = picked.isNotEmpty(),
                                         onToggle = { AppState.pickToggle(it0) },
                                         onLongPress = { AppState.pickToggle(it0) },
                                         onInfo = { showInfo = it },
@@ -1031,7 +1029,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     badge = if (it0.key == newestKey) newestBadge else null,
                                     audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                     selected = picked.containsKey(it0.key),
-                                    selectionMode = selected.isNotEmpty(),
+                                    selectionMode = picked.isNotEmpty(),
                                     onToggle = { AppState.pickToggle(it0) },
                                     onLongPress = { AppState.pickToggle(it0) },
                                     onInfo = { showInfo = it },
@@ -1669,7 +1667,12 @@ private fun ListCell(
         onLongClick = { if (!selectionMode) onLongPress() },
         trailing = {
             Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null, tint = TextDim) }
+                // 紧凑的「更多」：IconButton 默认 48dp 触控区，图标只占 24dp，
+                // 两边各空 12dp，把副标题（尤其版本号）挤得要省略。这里收到 30dp 再把内边距让出来。
+                Box(
+                    Modifier.size(30.dp).clip(RoundedCornerShape(15.dp)).clickable { menu = true },
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Filled.MoreVert, null, tint = TextDim, modifier = Modifier.size(18.dp)) }
                 if (menu) {
                     DropdownMenu(
                     expanded = menu,

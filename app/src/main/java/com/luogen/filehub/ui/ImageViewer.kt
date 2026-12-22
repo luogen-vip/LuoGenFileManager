@@ -645,7 +645,8 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     // 搜索结果也支持长按勾选 + 底部同样的那排操作
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
-    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 勾选放进全局池：这里选了，退回文件夹/别的分类也还在，能接着凑齐再一次性操作
+    val picked = AppState.picked
     // 勾选态单独记：取消全选只是取消勾选，仍然停在勾选状态，只有返回/左上角箭头才退出
     var selMode by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableStateOf(0) }
@@ -670,13 +671,12 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         AppState.searchResults = emptyList()
     }
 
-    // 搜索页返回：勾选态先退回普通态 → 再清空搜索词 → 最后才退出这一页，绝不一步跳回首页
-    BackHandler(enabled = selMode || query.isNotBlank()) {
-        if (selMode) {
-            selMode = false
-            selected = emptySet()
-        } else clearSearch()
-    }
+    // 勾选态跟着选择池走：池里有东西就是勾选态（从别的页面带着勾选回来也一致）
+    LaunchedEffect(picked.size) { selMode = picked.isNotEmpty() }
+
+    // 返回只处理搜索词，不再顺手把勾选清掉：
+    // 勾选是“要办的事”，跨页面保留，要清自己点底部「清空选择」。
+    BackHandler(enabled = query.isNotBlank()) { clearSearch() }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) {
@@ -767,29 +767,6 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     // 输入的是真实路径：文件就列这一个文件，文件夹就把它里面的内容全列出来
     // 搜索词变化时的勾选规则，和分类页保持完全一致：
     // 进搜索先暂存并隐藏勾选，退出搜索（清空搜索词）再把原来的勾选原样恢复
-    var lastQuery by remember { mutableStateOf(query) }
-    var stashSel by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var stashMode by remember { mutableStateOf(false) }
-    LaunchedEffect(query) {
-        if (query != lastQuery) {
-            val leaving = lastQuery.isNotBlank() && query.isBlank()
-            val entering = lastQuery.isBlank() && query.isNotBlank()
-            if (entering) {
-                stashSel = selected
-                stashMode = selMode
-                selected = emptySet()
-                selMode = false
-            } else if (leaving) {
-                // 搜索页清空搜索词后本来就是空白页，勾选先留着不显示，避免空页上出现“已选 N 项”
-                selected = emptySet()
-                selMode = false
-            } else {
-                selected = emptySet()
-                selMode = false
-            }
-            lastQuery = query
-        }
-    }
     val isPathQuery = PathJump.looksLikePath(query)
     var pathItems by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var pathNote by remember { mutableStateOf("") }
@@ -808,7 +785,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         }
     }
     val shown = if (pathItems.isNotEmpty()) pathShown else filteredShown
-    val selItems = remember(selected, shown) { shown.filter { selected.contains(it.key) } }
+    val selItems = remember(picked.size, shown) { picked.values.toList() }
     val rootPath = android.os.Environment.getExternalStorageDirectory().absolutePath
 
     fun refreshResults() {
@@ -828,7 +805,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             }
             prog = null
             toast = msg
-            selected = emptySet()
+            AppState.pickClear()
             selMode = false
             refreshResults()
         }
@@ -874,51 +851,47 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                         when {
                             selMode -> {
                                 selMode = false
-                                selected = emptySet()
+                                AppState.pickClear()
                             }
                             query.isNotBlank() -> clearSearch()
                             else -> nav.pop()
                         }
                     }) { Icon(Icons.Filled.ArrowBack, null, tint = TextMain) }
-                    if (selMode) {
-                        Text(
-                            "已选 ${selected.size} 项", color = TextMain,
-                            fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(onClick = {
-                            selected = if (shown.isNotEmpty() && selected.size == shown.size) emptySet()
-                            else shown.map { it.key }.toSet()
-                        }) { Icon(Icons.Filled.Checklist, null, tint = TextMain) }
-                    } else {
-                        Row(
-                            Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .clip(RoundedCornerShape(22))
-                                .background(SurfaceDark2)
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Filled.Search, null, tint = TextDim, modifier = Modifier.size(17.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Box(Modifier.weight(1f)) {
-                                BasicTextField(
-                                    value = query,
-                                    onValueChange = {
-                                        query = it
-                                        AppState.searchQuery = it.trim()
-                                    },
-                                    singleLine = true,
-                                    modifier = Modifier.focusRequester(focus),
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextMain, fontSize = 14.sp)
-                                )
-                                if (query.isEmpty()) Text("文件名、今天、2026-08-28…", color = TextDim, fontSize = 13.sp)
-                            }
-                            if (query.isNotEmpty()) {
-                                Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(17.dp).clickable { clearSearch() })
-                            }
+                    // 搜索框一直都在：勾选状态下也能继续换关键词，把不同名字的文件都选进来，
+                    // 否则长按第一个之后搜索框消失，就再也搜不了、只能返回（返回又会清掉勾选）。
+                    Row(
+                        Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .clip(RoundedCornerShape(22))
+                            .background(SurfaceDark2)
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.Search, null, tint = TextDim, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Box(Modifier.weight(1f)) {
+                            BasicTextField(
+                                value = query,
+                                onValueChange = {
+                                    query = it
+                                    AppState.searchQuery = it.trim()
+                                },
+                                singleLine = true,
+                                modifier = Modifier.focusRequester(focus),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = TextMain, fontSize = 14.sp)
+                            )
+                            if (query.isEmpty()) Text("文件名、今天、2026-08-28…", color = TextDim, fontSize = 13.sp)
                         }
+                        if (query.isNotEmpty()) {
+                            Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(17.dp).clickable { clearSearch() })
+                        }
+                    }
+                    if (selMode) {
+                        IconButton(onClick = {
+                            if (shown.isNotEmpty() && shown.all { picked.containsKey(it.key) }) AppState.pickClear()
+                            else AppState.pickAdd(shown)
+                        }) { Icon(Icons.Filled.Checklist, null, tint = TextMain) }
                     }
                 }
                 if (!selMode && query.isNotBlank()) PathJumpBar(nav, query, Cat.FILE)
@@ -935,7 +908,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 Text(
                     when {
                         loading -> "正在搜索…"
-                        selMode -> if (selected.isEmpty()) "点任意一项勾选，或点右上角全选" else "点右上角可全选 / 取消全选"
+                        selMode -> "已选 ${picked.size} 项 · 换个关键词继续选，已选不会丢 · 右上角可全选"
                         pathItems.isNotEmpty() -> "路径下共 ${pathItems.size} 项 · 可长按勾选"
                         isPathQuery && searched -> pathNote.ifEmpty { "这个文件夹是空的" }
                         searched -> "找到 ${shown.size} 个结果"
@@ -946,7 +919,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             }
         },
         bottomBar = {
-            if (selMode && selected.isNotEmpty()) {
+            if (selMode && picked.isNotEmpty()) {
                 val apkView = singleApk(selItems)?.let { one ->
                     ActionSpec("查看包内", Icons.Filled.Inventory2) { nav.push(Screen.ArchiveView(one.path)) }
                 }
@@ -958,7 +931,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                             else {
                                 val n = AudioHub.enqueue(audio.map { it.path }, ctx)
                                 toast = if (n > 0) "已加入 $n 首到播放列表" else "这些歌已经在列表里了"
-                                selected = emptySet()
+                                AppState.pickClear()
                             }
                         },
                         ActionSpec("分享", Icons.Filled.Share) { FileOps.share(ctx, selItems) },
@@ -973,7 +946,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                             AppState.markDataChanged()
                             AppState.countsDirty = true
                             toast = "收藏状态已更新"
-                            selected = emptySet()
+                            AppState.pickClear()
                             selMode = false
                         },
                         ActionSpec(
@@ -986,7 +959,8 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                         ActionSpec("加密文件", Icons.Filled.Lock) { encryptItems = selItems },
                         ActionSpec("详情", Icons.Filled.Info) {
                             if (selItems.size == 1) showInfo = selItems[0] else toast = "只能看单个文件详情"
-                        }
+                        },
+                        ActionSpec("清空选择", Icons.Filled.Clear) { AppState.pickClear() }
                     )
                 )
             }
@@ -1007,18 +981,18 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                         val item = shown[idx]
                         FileRow(
                             item = item,
-                            selected = selected.contains(item.key),
+                            selected = picked.containsKey(item.key),
                             selectionMode = selMode,
                             onClick = {
                                 if (selMode) {
-                                    toggleSel(selected, item.key) { selected = it }
+                                    AppState.pickToggle(item)
                                     // 手动把最后一个勾去掉 → 自动回到普通态（点“全选/取消全选”清空则不算）
-                                    if (selected.isEmpty()) selMode = false
+                                    if (picked.isEmpty()) selMode = false
                                 } else openItem(ctx, nav, item, shown)
                             },
                             onLongClick = {
                                 selMode = true
-                                selected = selected + item.key
+                                AppState.pickAdd(listOf(item))
                             },
                             trailing = { Text(itemCat(item).title, color = TextDim, fontSize = 11.sp) }
                         )
@@ -1034,7 +1008,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             showRename = null
             val err = FileOps.rename(item, nn)
             toast = err ?: "已重命名"
-            selected = emptySet()
+            AppState.pickClear()
             selMode = false
             refreshResults()
         })
@@ -1049,7 +1023,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 var ok = 0
                 pairs.forEach { (item, newName) -> if (FileOps.rename(item, newName) == null) ok++ }
                 toast = "批量重命名完成：$ok/${pairs.size}"
-                selected = emptySet()
+                AppState.pickClear()
                 selMode = false
                 refreshResults()
             }
@@ -1118,7 +1092,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             onDismiss = { compressItems = null },
             onFinished = { msg, path ->
                 compressItems = null
-                selected = emptySet()
+                AppState.pickClear()
                 selMode = false
                 refreshResults()
                 archiveDone = msg to path
@@ -1156,7 +1130,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             onDismiss = { encryptItems = null },
             onFinished = { msg, dir ->
                 encryptItems = null
-                selected = emptySet()
+                AppState.pickClear()
                 selMode = false
                 refreshResults()
                 encryptDone = msg to dir
