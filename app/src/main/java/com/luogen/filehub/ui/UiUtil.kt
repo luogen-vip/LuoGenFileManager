@@ -761,7 +761,16 @@ fun SubtitleLine(item: FileItem) {
     // 后缀已经说明是安装包，挤出来只会变成“A…”这种看不懂的半截）
     val tailParts = ArrayList<String>(2)
     if (pkgEntry) {
-        if (item.extra.isNotEmpty()) tailParts.add(item.extra)
+        // 「第三方应用 / 系统应用」缩成「第三方 / 系统」：一行里省下两个字，够把版本号完整排下
+        if (item.extra.isNotEmpty()) {
+            tailParts.add(
+                when (item.extra) {
+                    "第三方应用" -> "第三方"
+                    "系统应用" -> "系统"
+                    else -> item.extra
+                }
+            )
+        }
     } else {
         // 安装包不再跟一长串类型名（后缀本身就说明是安装包），其它文件照常显示类型
         if (!isPkg && !folder && item.ext.isNotEmpty()) {
@@ -785,7 +794,7 @@ fun SubtitleLine(item: FileItem) {
                 Text(lead, color = TextDim, fontSize = 12.sp, maxLines = 1, softWrap = false)
             }
             Text(
-                " · 版本 " + ver,
+                (if (lead.isEmpty()) "版本 " else " · 版本 ") + ver,
                 color = TextDim, fontSize = 12.sp, maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

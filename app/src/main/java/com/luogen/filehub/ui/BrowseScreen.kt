@@ -72,25 +72,8 @@ fun BrowseScreen(
     // 目录浏览用自己的排序，不跟分类页互相影响
     var sortMode by remember { mutableStateOf(Prefs.sortMode("browse")) }
     var asc by remember { mutableStateOf(Prefs.sortAsc("browse")) }
-    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
-    // 同一套规则：搜索时勾选暂存、退出搜索恢复，搜索内容不会带乱原来的勾选
-    var lastQuery by remember { mutableStateOf(query) }
-    var stashSel by remember { mutableStateOf<Set<String>>(emptySet()) }
-    LaunchedEffect(query) {
-        if (query != lastQuery) {
-            val leaving = lastQuery.isNotBlank() && query.isBlank()
-            val entering = lastQuery.isBlank() && query.isNotBlank()
-            if (entering) {
-                stashSel = selected
-                selected = emptySet()
-            } else if (leaving) {
-                selected = stashSel
-            } else {
-                selected = emptySet()
-            }
-            lastQuery = query
-        }
-    }
+    // 勾选放进全局池：换搜索词、进别的文件夹都保留，收集齐了一次性操作
+    val picked = AppState.picked
     var refresh by remember { mutableStateOf(0) }
     var showNewFolder by remember { mutableStateOf(false) }
     var showNewFile by remember { mutableStateOf(false) }
@@ -155,9 +138,7 @@ fun BrowseScreen(
     // 切目录：先把当前目录的搜索词存起来，再把目标目录上次的搜索词恢复出来
     fun goTo(dir: File) {
         saveQuery()
-        // 换文件夹是全新的一屏，勾选全部清掉，不继承上一目录的勾选
-        selected = emptySet()
-        stashSel = emptySet()
+        // 换文件夹不再清勾选：就是要在不同文件夹里凑齐文件再一起操作
         val q = AppState.browseQuery(stateKey, dir.absolutePath)
         query = q
         current = dir
@@ -180,11 +161,11 @@ fun BrowseScreen(
     // 系统返回键：勾选 → 清搜索 → 上一级目录 → 退出，绝不从深层直接跳回总目录
     BackHandler(enabled = !LocalPageCovered.current) {
         when {
-            selected.isNotEmpty() -> selected = emptySet()
             query.isNotBlank() -> {
                 AppState.setBrowseQuery(stateKey, current.absolutePath, "")
                 query = ""
             }
+            picked.isNotEmpty() -> AppState.pickClear()
             current.absolutePath != startPath && current.absolutePath != rootPath && current.parentFile != null ->
                 goParent()
             else -> nav.pop()
@@ -299,7 +280,7 @@ fun BrowseScreen(
         }
         restoring = false
     }
-    val selItems = remember(selected, display) { display.filter { selected.contains(it.key) } }
+    val selItems = remember(picked.size, display) { picked.values.toList() }
 
     fun runOp(title: String, block: suspend (p: (Float, String) -> Unit) -> String) {
         scope.launch {
@@ -308,7 +289,7 @@ fun BrowseScreen(
             prog = null
             toast = msg
             AppState.markDataChanged()
-            selected = emptySet()
+            AppState.pickClear()
         }
     }
 
@@ -328,12 +309,11 @@ fun BrowseScreen(
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (selected.isNotEmpty()) {
-                                selected = emptySet()
-                            } else if (query.isNotBlank()) {
+                            if (query.isNotBlank()) {
                                 AppState.setBrowseQuery(stateKey, current.absolutePath, "")
                                 query = ""
-                            } else if (current.absolutePath != startPath && current.absolutePath != rootPath && current.parentFile != null) {
+                            } else if (picked.isNotEmpty()) AppState.pickClear()
+                            else if (current.absolutePath != startPath && current.absolutePath != rootPath && current.parentFile != null) {
                                 goParent()
                             } else {
                                 nav.pop()
@@ -342,7 +322,8 @@ fun BrowseScreen(
                     },
                     actions = {
                         IconButton(onClick = {
-                            selected = if (selected.size == display.size) emptySet() else display.map { it.key }.toSet()
+                            if (display.isNotEmpty() && display.all { picked.containsKey(it.key) }) AppState.pickClear()
+                            else AppState.pickAdd(display)
                         }) { Icon(Icons.Filled.Checklist, null, tint = TextMain) }
                         Box {
                             IconButton(onClick = { sortExpanded = true }) { Icon(Icons.Filled.Sort, null, tint = TextMain) }
@@ -430,7 +411,7 @@ fun BrowseScreen(
             }
         },
         bottomBar = {
-            if (selected.isNotEmpty()) {
+            if (picked.isNotEmpty()) {
                 // 只要选中的全是 apk，就多一个「安装」：单个/多个都行，进去再选手动还是自动
                 val allApk = selItems.isNotEmpty() && selItems.all { it.name.lowercase().endsWith(".apk") }
                 val insAction = if (allApk) listOf(
@@ -447,7 +428,7 @@ fun BrowseScreen(
                             else {
                                 val n = AudioHub.enqueue(audio.map { it.path }, ctx)
                                 toast = if (n > 0) "已加入 $n 首到播放列表" else "这些歌已经在列表里了"
-                                selected = emptySet()
+                                AppState.pickClear()
                             }
                         },
                         ActionSpec("分享", Icons.Filled.Share) { FileOps.share(ctx, selItems) },
@@ -463,7 +444,7 @@ fun BrowseScreen(
                             AppState.markDataChanged()
                             AppState.countsDirty = true
                             toast = "已更新收藏"
-                            selected = emptySet()
+                            AppState.pickClear()
                         },
                         ActionSpec(
                             if (selItems.size == 1 && isArchiveFile(selItems[0])) "查看 / 解压 / 压缩" else "压缩",
@@ -477,7 +458,8 @@ fun BrowseScreen(
                             else toast = "一次转换一个文件；多选请先只选一个"
                         },
                         ActionSpec("加密文件", Icons.Filled.Lock) { encryptItems = selItems },
-                        ActionSpec("详情", Icons.Filled.Info) { if (selItems.size == 1) showInfo = selItems[0] }
+                        ActionSpec("详情", Icons.Filled.Info) { if (selItems.size == 1) showInfo = selItems[0] },
+                        ActionSpec("清空选择", Icons.Filled.Clear) { AppState.pickClear() }
                     )
                 )
             }
@@ -531,11 +513,11 @@ fun BrowseScreen(
                         var menu by remember { mutableStateOf(false) }
                         FileRow(
                             item = item,
-                            selected = selected.contains(item.key),
-                            selectionMode = selected.isNotEmpty(),
+                            selected = picked.containsKey(item.key),
+                            selectionMode = picked.isNotEmpty(),
                             onClick = {
                                 when {
-                                    selected.isNotEmpty() -> toggleSel(selected, item.key) { selected = it }
+                                    picked.isNotEmpty() -> AppState.pickToggle(item)
                                     item.isDir -> goTo(File(item.path))
                                     item.path.endsWith(".apk", true) -> {
                                         // 单点 = 普通安装，交给系统安装器正常流程
@@ -544,7 +526,7 @@ fun BrowseScreen(
                                     else -> openItem(ctx, nav, item, display)
                                 }
                             },
-                            onLongClick = { if (selected.isEmpty()) selected = setOf(item.key) },
+                            onLongClick = { if (picked.isEmpty()) AppState.pickAdd(listOf(item)) },
                             trailing = {
                                 Box {
                                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null, tint = TextDim) }
@@ -669,7 +651,7 @@ fun BrowseScreen(
             onDismiss = { batchInstall = null },
             onFinished = {
                 batchInstall = null
-                selected = emptySet()
+                AppState.pickClear()
                 AppState.markDataChanged()
                 AppState.countsDirty = true
                 refresh++
@@ -769,7 +751,7 @@ fun BrowseScreen(
             onDismiss = { compressItems = null },
             onFinished = { msg, path ->
                 compressItems = null
-                selected = emptySet()
+                AppState.pickClear()
                 refresh++
                 AppState.markDataChanged()
                 AppState.countsDirty = true
@@ -808,7 +790,7 @@ fun BrowseScreen(
             onDismiss = { encryptItems = null },
             onFinished = { msg, dir ->
                 encryptItems = null
-                selected = emptySet()
+                AppState.pickClear()
                 refresh++
                 AppState.markDataChanged()
                 AppState.countsDirty = true
