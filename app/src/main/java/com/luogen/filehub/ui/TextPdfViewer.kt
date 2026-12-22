@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
@@ -42,6 +43,7 @@ import com.luogen.filehub.model.FileItem
 import com.luogen.filehub.model.toFullTime
 import com.luogen.filehub.model.toSizeText
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -64,6 +66,9 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
     var truncated by remember(path) { mutableStateOf(false) }
     var bigFile by remember(path) { mutableStateOf(false) }
     var askExit by remember { mutableStateOf(false) }
+    // 保存要写盘 + fsync + 回读校验，全部在后台线程做；保存中禁用按钮，避免连点排一串
+    var saving by remember { mutableStateOf(false) }
+    val saveScope = rememberCoroutineScope()
     var toast by remember { mutableStateOf<String?>(null) }
     var openInfo by remember { mutableStateOf(false) }
     // 原文件编码 + BOM：保存时按原样写回，GBK / UTF-16 不会被转成 UTF-8 变乱码
@@ -131,6 +136,38 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
         else "原编码 ${enc.name()} 存不下新内容，已按 UTF-8 保存"
     }
 
+    /**
+     * 真正执行一次保存：编码 → 原子写 → fsync → 回读校验 → 更新列表，全在 IO 线程。
+     * 这些之前都在点击回调里同步跑，写盘 fsync 一慢整个界面就冻住几秒（长按松手时最明显）。
+     */
+    fun doSave(onDone: (String?) -> Unit) {
+        if (saving) return
+        saving = true
+        saveScope.launch {
+            val body = text
+            val msg = try {
+                withContext(Dispatchers.IO) {
+                    val m = saveNow()
+                    // 回读校验，确保真的写进磁盘
+                    val back = try { file.readText() } catch (_: Throwable) { "" }
+                    if (enc == Charsets.UTF_8 && back != body) {
+                        throw IllegalStateException("写入后校验不一致（可能没有写入权限）")
+                    }
+                    m
+                }
+            } catch (t: Throwable) {
+                "保存失败：${t.message ?: t.javaClass.simpleName}"
+            }
+            if (!msg.startsWith("保存失败")) {
+                original = body
+                editing = false
+                AppState.patchFile(path)
+            }
+            saving = false
+            onDone(msg)
+        }
+    }
+
     BackHandler {
         when {
             editing && text != original -> askExit = true
@@ -173,20 +210,14 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                     }
                     if (editable) {
                         if (editing) {
-                            IconButton(onClick = {
-                                try {
-                                    val msg = saveNow()
-                                    // 回读校验，确保真的写进磁盘
-                                    val back = try { file.readText() } catch (_: Throwable) { "" }
-                                    if (enc == Charsets.UTF_8 && back != text) throw IllegalStateException("写入后校验不一致（可能没有写入权限）")
-                                    original = text
-                                    editing = false
-                                    AppState.patchFile(path)
-                                    toast = msg
-                                } catch (t: Throwable) {
-                                    toast = "保存失败：${t.message ?: t.javaClass.simpleName}"
-                                }
-                            }) { Icon(Icons.Filled.Save, null, tint = GoodGreen) }
+                            IconButton(
+                                enabled = !saving,
+                                onClick = { doSave { msg -> toast = msg } }
+                            ) {
+                                if (saving) CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = GoodGreen
+                                ) else Icon(Icons.Filled.Save, null, tint = GoodGreen)
+                            }
                         } else {
                             IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, null) }
                         }
@@ -303,16 +334,8 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
             text = { Text("你修改了内容但没有保存。要保存吗？两个选择都会回到预览页。") },
             confirmButton = {
                 TextButton(onClick = {
-                    try {
-                        val msg = saveNow()
-                        original = text
-                        AppState.patchFile(path)
-                        toast = msg
-                    } catch (t: Throwable) {
-                        toast = "保存失败：${t.message ?: t.javaClass.simpleName}"
-                    }
-                    editing = false
                     askExit = false
+                    doSave { msg -> toast = msg }
                 }) { Text("保存") }
             },
             dismissButton = {

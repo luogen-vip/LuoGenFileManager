@@ -1484,7 +1484,24 @@ object TypeDetect {
         }
     }
 
+    // 列表里同一个文件每次重绘都会要一次标签，而 labelOf 会读文件头（sfnt/zip/cue…）。
+    // 不缓存的话滑动列表就是一遍遍主线程读盘，越滑越卡。按 路径|大小|修改时间 记 400 条。
+    private val labelCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?) = size > 400
+    }
+
     fun labelOf(name: String, mime: String = "", file: File? = null): String {
+        val key = try {
+            if (file != null) name + "|" + mime + "|" + file.length() + "|" + file.lastModified()
+            else name + "|" + mime + "|"
+        } catch (_: Throwable) { name + "|" + mime }
+        synchronized(labelCache) { labelCache[key]?.let { return it } }
+        val r = computeLabelOf(name, mime, file)
+        synchronized(labelCache) { labelCache[key] = r }
+        return r
+    }
+
+    private fun computeLabelOf(name: String, mime: String = "", file: File? = null): String {
         val e = extOf(name)
         val lname = name.trim().lowercase()
         // 后缀被改过的字体：内容就是 sfnt，标签直接按字体说，不再叫“文件”

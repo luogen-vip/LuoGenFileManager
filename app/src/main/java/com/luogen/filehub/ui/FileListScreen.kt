@@ -1080,12 +1080,15 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             onDismiss = { showBatch = null },
             onConfirm = { pairs ->
                 showBatch = null
-                var ok = 0
-                pairs.forEach { (item, newName) -> if (FileOps.rename(item, newName) == null) ok++ }
-                toast = "批量重命名完成：$ok/${pairs.size}"
-                AppState.markDataChanged()
-                selected = emptySet()
-                force++
+                val list = pairs.toList()
+                // 几十上百个文件逐个 rename，放主线程会整页卡一下；改成后台跑完再回报
+                runOp("正在重命名") {
+                    withContext(Dispatchers.IO) {
+                        var ok = 0
+                        list.forEach { (item, newName) -> if (FileOps.rename(item, newName) == null) ok++ }
+                        "批量重命名完成：$ok/${list.size}"
+                    }
+                }
             }
         )
     }

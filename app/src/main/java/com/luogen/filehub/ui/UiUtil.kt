@@ -727,38 +727,71 @@ fun FileRow(
                 }
             }
             Spacer(Modifier.height(3.dp))
-            Text(
-                buildString {
-                    val folder = isFolder(item)
-                    when {
-                        isAppPackageEntry(item) -> {
-                            append("已安装应用")
-                            if (item.versionName.isNotEmpty()) append(" · 版本 ").append(item.versionName)
-                            if (item.extra.isNotEmpty()) append(" · ").append(item.extra)
-                        }
-                        folder -> append("文件夹")
-                        else -> {
-                            append(item.size.toSizeText())
-                            // 安装包列表要直接看见版本号：同名/哈希名、同一个应用下了好几个版本时
-                            // 只看大小根本分不清哪个最新。版本放在类型前面，避免被长类型名挤掉。
-                            if (item.versionName.isNotEmpty() &&
-                                item.ext in setOf("apk", "xapk", "apks", "apkm")
-                            ) {
-                                append(" · 版本 ").append(item.versionName)
-                            }
-                            if (item.ext.isNotEmpty()) append(" · ").append(com.luogen.filehub.data.TypeDetect.labelOf(item.name, item.mime, java.io.File(item.path)))
-                        }
-                    }
-                    if (item.modified > 0) append(" · ").append(item.modified.toRelativeTime())
-                },
-                color = TextDim,
-                fontSize = 12.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            SubtitleLine(item)
         }
         if (trailing != null) trailing()
     }
+    }
+}
+
+
+/**
+ * 列表副标题：大小 / 版本 / 类型 / 时间。
+ *
+ * 版本号单独成段，占用和后半段同等的权重：
+ * 短版本号（1.0.7 这种）永远是整段显示，只有真的长到一行放不下才会省略，
+ * 不会再出现“版本 1.0…”这种明明还有空白却只露一位的截断。
+ */
+@Composable
+fun SubtitleLine(item: FileItem) {
+    val folder = isFolder(item)
+    val pkgEntry = isAppPackageEntry(item)
+    val isPkg = item.ext in setOf("apk", "xapk", "apks", "apkm")
+    val ver = item.versionName.trim()
+    val time = if (item.modified > 0) item.modified.toRelativeTime() else ""
+
+    // 版本前面那一段：已安装应用 / 文件夹 / 文件大小
+    val lead = when {
+        pkgEntry -> "已安装应用"
+        folder -> "文件夹"
+        else -> item.size.toSizeText()
+    }
+    // 版本后面那一段：来源标记或类型 + 时间
+    val tailParts = ArrayList<String>(3)
+    if (pkgEntry) {
+        if (item.extra.isNotEmpty()) tailParts.add(item.extra)
+    } else if (!folder && item.ext.isNotEmpty()) {
+        tailParts.add(com.luogen.filehub.data.TypeDetect.labelOf(item.name, item.mime, java.io.File(item.path)))
+    }
+    if (time.isNotEmpty()) tailParts.add(time)
+
+    val showVer = ver.isNotEmpty() && (pkgEntry || isPkg)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        if (!showVer) {
+            Text(
+                (listOf(lead) + tailParts).joinToString(" · "),
+                color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+        } else {
+            Text(
+                lead, color = TextDim, fontSize = 12.sp, maxLines = 1, softWrap = false
+            )
+            Text(
+                " · 版本 " + ver,
+                color = TextDim, fontSize = 12.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            if (tailParts.isNotEmpty()) {
+                Text(
+                    " · " + tailParts.joinToString(" · "),
+                    color = TextDim, fontSize = 12.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+            }
+        }
     }
 }
 
