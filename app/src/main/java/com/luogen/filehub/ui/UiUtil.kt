@@ -784,10 +784,12 @@ fun SubtitleLine(item: FileItem) {
     }
 
     val showVer = ver.isNotEmpty() && (pkgEntry || isPkg)
-    val segs = ArrayList<String>(4)
-    if (lead.isNotEmpty()) segs.add(lead)
-    if (showVer) segs.add("版本 $ver")
-    segs.addAll(tailParts)
+    // 每段带一个“放不下能不能只显示半截”的标记：只有版本号值得半截显示（并补“…”），
+    // 大小/类型/时间放不下就整段不显示——不能在版本号后面留一个孤零零的“·…”让人以为版本被截了
+    val segs = ArrayList<Pair<String, Boolean>>(4)
+    if (lead.isNotEmpty()) segs.add(lead to false)
+    if (showVer) segs.add("版本 $ver" to true)
+    for (t in tailParts) segs.add(t to false)
 
     val style = TextStyle(fontSize = 12.sp, color = TextDim)
     BoxWithConstraints {
@@ -804,26 +806,34 @@ private fun textWidthPx(m: TextMeasurer, st: TextStyle, s: String): Int =
 
 /**
  * 把几段文字按优先级塞进一行：
- * 整段放得下就整段放；某段放不下时，把这一段从尾部一个字一个字地退，
- * 退到刚好放下再补“…”；这样省略号永远出现在真正放不下的那个字上，不会提前。
+ * 整段放得下就整段放；放不下时——
+ * · 这一段允许半截显示（只有版本号）→ 从尾部一个字一个字退，退到刚好放下再补“…”；
+ * · 这一段不允许半截显示（大小/类型/时间）→ 整段丢掉，直接结束，不留“·…”这种尾巴。
+ * 这样“版本 2.17.80”显示完就是结束了，后面不会再跟点。
  */
-private fun fitSubtitle(m: TextMeasurer, st: TextStyle, segs: List<String>, maxPx: Int): String {
+private fun fitSubtitle(
+    m: TextMeasurer,
+    st: TextStyle,
+    segs: List<Pair<String, Boolean>>,
+    maxPx: Int
+): String {
     if (maxPx <= 0) return ""
-    val parts = segs.filter { it.isNotEmpty() }
+    val parts = segs.filter { it.first.isNotEmpty() }
     if (parts.isEmpty()) return ""
     var head = ""
-    for (seg in parts) {
+    for ((seg, mayPartial) in parts) {
         val cand = if (head.isEmpty()) seg else "$head · $seg"
         if (textWidthPx(m, st, cand) <= maxPx) {
             head = cand
             continue
         }
+        if (!mayPartial) return head
         val sep = if (head.isEmpty()) "" else " · "
         for (n in seg.length - 1 downTo 1) {
             val t = head + sep + seg.substring(0, n) + "…"
             if (textWidthPx(m, st, t) <= maxPx) return t
         }
-        return if (head.isEmpty()) "…" else head + sep + "…"
+        return head
     }
     return head
 }
