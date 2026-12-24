@@ -282,6 +282,16 @@ object AppState {
 
     fun pickClear() = picked.clear()
 
+    /**
+     * 勾选态（是否显示复选框、点按是勾选还是打开）是全局的：
+     * 进文件夹、跨页面回来都保持，不会“点进一个文件夹就退回普通态、选中的东西也没了”。
+     * 退出方式：返回、或页面顶部/底部明确退出。
+     */
+    var selMode by androidx.compose.runtime.mutableStateOf(false)
+
+    fun enterSel() { selMode = true }
+    fun exitSel() { selMode = false }
+
     fun isPicked(item: com.luogen.filehub.model.FileItem) = picked.containsKey(item.key)
 
     fun patchFile(path: String) {
