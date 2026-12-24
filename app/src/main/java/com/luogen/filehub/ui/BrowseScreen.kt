@@ -158,14 +158,19 @@ fun BrowseScreen(
         AppState.setBrowseCurrent(stateKey, current.absolutePath)
     }
 
-    // 系统返回键：勾选 → 清搜索 → 上一级目录 → 退出，绝不从深层直接跳回总目录
+    // 勾选态是当前页面状态：池里有勾选不代表一进来就是复选框模式
+    var selMode by remember { mutableStateOf(false) }
+    var showPicked by remember { mutableStateOf(false) }
+    LaunchedEffect(picked.size) { if (picked.isEmpty()) selMode = false }
+
+    // 系统返回键：退出勾选 → 清搜索 → 上一级目录 → 退出，绝不从深层直接跳回总目录
     BackHandler(enabled = !LocalPageCovered.current) {
         when {
+            selMode -> selMode = false
             query.isNotBlank() -> {
                 AppState.setBrowseQuery(stateKey, current.absolutePath, "")
                 query = ""
             }
-            picked.isNotEmpty() -> AppState.pickClear()
             current.absolutePath != startPath && current.absolutePath != rootPath && current.parentFile != null ->
                 goParent()
             else -> nav.pop()
@@ -309,10 +314,11 @@ fun BrowseScreen(
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (query.isNotBlank()) {
+                            if (selMode) selMode = false
+                            else if (query.isNotBlank()) {
                                 AppState.setBrowseQuery(stateKey, current.absolutePath, "")
                                 query = ""
-                            } else if (picked.isNotEmpty()) AppState.pickClear()
+                            }
                             else if (current.absolutePath != startPath && current.absolutePath != rootPath && current.parentFile != null) {
                                 goParent()
                             } else {
@@ -321,7 +327,10 @@ fun BrowseScreen(
                         }) { Icon(Icons.Filled.ArrowBack, null, tint = TextMain) }
                     },
                     actions = {
-                        IconButton(onClick = {
+                        if (picked.isNotEmpty()) IconButton(onClick = { showPicked = true }) {
+                            Icon(Icons.Filled.FactCheck, null, tint = if (selMode) TextMain else BrandBlue)
+                        }
+                        if (selMode) IconButton(onClick = {
                             if (display.isNotEmpty() && display.all { picked.containsKey(it.key) }) AppState.pickClear()
                             else AppState.pickAdd(display)
                         }) { Icon(Icons.Filled.Checklist, null, tint = TextMain) }
@@ -411,7 +420,7 @@ fun BrowseScreen(
             }
         },
         bottomBar = {
-            if (picked.isNotEmpty()) {
+            if (selMode && picked.isNotEmpty()) {
                 // 只要选中的全是 apk，就多一个「安装」：单个/多个都行，进去再选手动还是自动
                 val allApk = selItems.isNotEmpty() && selItems.all { it.name.lowercase().endsWith(".apk") }
                 val insAction = if (allApk) listOf(
@@ -514,11 +523,12 @@ fun BrowseScreen(
                         FileRow(
                             item = item,
                             selected = picked.containsKey(item.key),
-                            selectionMode = picked.isNotEmpty(),
+                            selectionMode = selMode,
                             onClick = {
                                 when {
-                                    picked.isNotEmpty() -> AppState.pickToggle(item)
+                                    // 勾选态下点文件夹照样能进去看，不会因为“有勾选”就点不动
                                     item.isDir -> goTo(File(item.path))
+                                    selMode -> AppState.pickToggle(item)
                                     item.path.endsWith(".apk", true) -> {
                                         // 单点 = 普通安装，交给系统安装器正常流程
                                         FileOps.installApkWhy(ctx, item.path)?.let { toast = it }
@@ -526,7 +536,10 @@ fun BrowseScreen(
                                     else -> openItem(ctx, nav, item, display)
                                 }
                             },
-                            onLongClick = { if (picked.isEmpty()) AppState.pickAdd(listOf(item)) },
+                            onLongClick = {
+                                selMode = true
+                                if (picked.containsKey(item.key)) AppState.pickToggle(item) else AppState.pickAdd(listOf(item))
+                            },
                             trailing = {
                                 Box {
                                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null, tint = TextDim) }
@@ -835,6 +848,8 @@ fun BrowseScreen(
                 folderToMeasure = if (isFolder(item)) File(item.path) else null)
         }
     }
+
+    if (showPicked) PickedSheet { showPicked = false }
 
     prog?.let { ProgressDialog(it.title, it.progress, it.msg) }
     toast?.let { t ->

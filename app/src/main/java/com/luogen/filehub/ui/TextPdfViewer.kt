@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
@@ -52,6 +53,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.focus.FocusRequester
+import kotlinx.coroutines.isActive
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -278,11 +292,11 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                             color = WarnAmber, fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(12.dp)
                         )
                     }
-                    SelectableTextBody(
-                        text.ifEmpty { "（读不出可显示的内容）" },
-                        previewSel,
-                        { previewSel = it },
-                        Modifier.fillMaxSize()
+                    TextBodyView(
+                        androidx.compose.ui.text.input.TextFieldValue(text.ifEmpty { "（读不出可显示的内容）" }, previewSel),
+                        { previewSel = it.selection },
+                        editable = false,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
                 editing -> Column(Modifier.fillMaxSize()) {
@@ -294,15 +308,22 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                             )
                         }
                     }
-                    OutlinedTextField(
-                        value = androidx.compose.ui.text.input.TextFieldValue(text, editSel),
-                        onValueChange = { v ->
-                            text = v.text
-                            editSel = v.selection
-                        },
-                        modifier = Modifier.fillMaxSize().padding(8.dp).focusRequester(editFocus),
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp)
-                    )
+                    Box(
+                        Modifier.fillMaxSize().padding(8.dp)
+                            .border(1.dp, TextDim.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(8.dp))
+                    ) {
+                        TextBodyView(
+                            androidx.compose.ui.text.input.TextFieldValue(text, editSel),
+                            { v ->
+                                text = v.text
+                                editSel = v.selection
+                            },
+                            editable = true,
+                            modifier = Modifier.fillMaxSize(),
+                            focusRequester = editFocus
+                        )
+                    }
                 }
                 text.isEmpty() -> Column(
                     Modifier.fillMaxSize().padding(24.dp),
@@ -324,7 +345,12 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                             )
                         }
                     }
-                    SelectableTextBody(text, previewSel, { previewSel = it }, Modifier.fillMaxSize())
+                    TextBodyView(
+                        androidx.compose.ui.text.input.TextFieldValue(text, previewSel),
+                        { previewSel = it.selection },
+                        editable = false,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
             }
         }
@@ -427,72 +453,203 @@ private fun BigTextBody(text: String, modifier: Modifier = Modifier) {
 
 
 /**
- * 只读但可选择的正文：用 readOnly 的 BasicTextField 而不是 Text，
- * 因为只有拿得到 TextRange 才能做到两件事：
- *   1) 手指拖到屏幕上下边缘时自动滚动，可以接着往下/往上选，不用先松手再滑；
- *   2) 选区存进状态里，随后打开键盘（进编辑）也不会被清掉。
- * 点空白处取消选中。
+ * 正文（只读预览 + 编辑共用）：
+ *  - 选中区间存在状态里，键盘弹出、重组都不会丢；
+ *  - 手上有一段选中时，任意位置按住拖动就能继续扩/缩，压到屏幕上下边缘会自动滚动，
+ *    滚动的同时选中跟着长到边缘（不是先松手再滑屏幕那种）；
+ *  - 点空白处取消选中；只读状态下点文字不会把选中弄没。
+ * 用 BasicTextField 而不是 Text，是因为只有它能把选区和文字坐标交给我们控制。
  */
 @Composable
-private fun SelectableTextBody(
-    text: String,
-    selection: androidx.compose.ui.text.TextRange,
-    onSelection: (androidx.compose.ui.text.TextRange) -> Unit,
-    modifier: Modifier = Modifier
+private fun TextBodyView(
+    value: androidx.compose.ui.text.input.TextFieldValue,
+    onValue: (androidx.compose.ui.text.input.TextFieldValue) -> Unit,
+    editable: Boolean,
+    modifier: Modifier = Modifier,
+    focusRequester: FocusRequester? = null
 ) {
-    val scroll = rememberScrollState()
-    if (text.length > 60_000) {
-        BigTextBody(text, modifier)
+    if (value.text.length > 60_000) {
+        BigTextBody(value.text, modifier)
         return
     }
-    Box(modifier.fillMaxSize()) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .autoScrollWhileSelecting(scroll) { !selection.collapsed }
-                .verticalScroll(scroll)
-                .pointerInput(Unit) {
-                    // 点在没有文字的地方（左右留白/页尾）＝取消选中，不用再点回文字里
-                    detectTapGestures { onSelection(androidx.compose.ui.text.TextRange.Zero) }
+    val scroll = rememberScrollState()
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var viewportH by remember { mutableIntStateOf(0) }
+    val drag = remember { SelDrag() }
+    val cur = rememberUpdatedState(value)
+    val innerFocus = remember { FocusRequester() }
+    val density = LocalDensity.current
+
+    // 拖选时手指压住上下边缘 → 持续滚动，并把选中一起扩到边缘位置（手指不动也照样滚）
+    LaunchedEffect(drag.dragging) {
+        if (!drag.dragging) return@LaunchedEffect
+        while (isActive) {
+            val lay = layout
+            if (lay == null || viewportH <= 0) break
+            // 触点坐标是相对文字区域（已去掉 14dp 内边距）的，换算视口时要补回这一段
+            val padPx = with(density) { 14.dp.toPx() }
+            val vpTop = scroll.value.toFloat() + padPx
+            val vpBottom = vpTop + viewportH
+            val edge = viewportH * 0.10f
+            val y = drag.pos.y
+            val d = when {
+                y < vpTop + edge -> -((vpTop + edge - y) * 0.55f)
+                y > vpBottom - edge -> ((y - (vpBottom - edge)) * 0.55f)
+                else -> 0f
+            }
+            if (d != 0f) {
+                scroll.dispatchRawDelta(d)
+                val yy = drag.pos.y.coerceIn(vpTop + 1f, vpBottom - 1f)
+                val off = lay.getOffsetForPosition(Offset(drag.pos.x, yy))
+                if (drag.anchor >= 0) {
+                    val a = drag.anchor
+                    onValue(cur.value.copy(selection = TextRange(min(a, off), max(a, off))))
                 }
-        ) {
+            }
+            withFrameNanos { }
+        }
+    }
+
+    // 编辑时把光标拉回可见区，不然打字打到屏幕外自己都看不见
+    LaunchedEffect(value.selection, value.text, viewportH) {
+        if (!editable || drag.dragging) return@LaunchedEffect
+        val lay = layout ?: return@LaunchedEffect
+        if (viewportH <= 0) return@LaunchedEffect
+        val caret = lay.getCursorRect(value.selection.max.coerceIn(0, value.text.length))
+        val padPx = with(density) { 14.dp.toPx() }
+        val vpTop = scroll.value.toFloat() + padPx
+        val vpBottom = vpTop + viewportH
+        val pad = with(density) { 40.dp.toPx() }
+        if (caret.bottom + pad > vpBottom) scroll.dispatchRawDelta(caret.bottom + pad - vpBottom)
+        else if (caret.top - pad < vpTop) scroll.dispatchRawDelta(caret.top - pad - vpTop)
+    }
+
+    Box(
+        modifier.fillMaxSize()
+            .onSizeChanged { viewportH = it.height }
+            .pointerInput(Unit) {
+                // 点在没有文字的地方＝取消选中
+                detectTapGestures {
+                    if (!cur.value.selection.collapsed) onValue(cur.value.copy(selection = TextRange.Zero))
+                }
+            }
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
             BasicTextField(
-                value = androidx.compose.ui.text.input.TextFieldValue(text, selection),
-                onValueChange = { onSelection(it.selection) },
-                readOnly = true,
+                value = value,
+                onValueChange = { v ->
+                    // 只读预览：只接受选中范围的变化，文字本身不动
+                    if (editable) onValue(v) else if (v.selection != value.selection) onValue(value.copy(selection = v.selection))
+                },
+                readOnly = !editable,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                     fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = TextMain
                 ),
+                cursorBrush = SolidColor(BrandBlue),
+                onTextLayout = { layout = it },
                 modifier = Modifier.fillMaxWidth().padding(14.dp)
+                    .then(if (editable) Modifier.focusRequester(focusRequester ?: innerFocus) else Modifier)
+                    .pointerInput(editable) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            val lay = layout ?: return@awaitEachGesture
+                            if (!editable) {
+                                // 只读预览：这里的长按选词、拖动扩选、点按全由我们做，
+                                // 输入框自己的那套手势不参与（否则抬手就把选中清掉）
+                                try { (focusRequester ?: innerFocus).requestFocus() } catch (_: Throwable) {}
+                                val sel0 = cur.value.selection
+                                if (sel0.collapsed) {
+                                    // 先等长按：手指一早就滑动 → 当作滚屏，交还给滚动
+                                    val lp = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                                    val off = lay.getOffsetForPosition(lp.position)
+                                    val (a, b) = wordRangeAt(cur.value.text, off)
+                                    onValue(cur.value.copy(selection = TextRange(a, b)))
+                                    drag.anchor = a
+                                    drag.pos = lp.position
+                                    drag.dragging = true
+                                    lp.consume()
+                                } else {
+                                    val off0 = lay.getOffsetForPosition(down.position)
+                                    drag.anchor = if (abs(off0 - sel0.start) <= abs(off0 - sel0.end)) sel0.end else sel0.start
+                                    drag.pos = down.position
+                                    down.consume()
+                                }
+                                var moving = true
+                                try {
+                                    while (true) {
+                                        val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        drag.pos = ch.position
+                                        if (!moving && (ch.position - down.position).getDistance() > viewConfiguration.touchSlop) moving = true
+                                        if (moving) {
+                                            ch.consume()
+                                            val off = lay.getOffsetForPosition(ch.position)
+                                            val a = drag.anchor
+                                            if (a >= 0) onValue(cur.value.copy(selection = TextRange(min(a, off), max(a, off))))
+                                        }
+                                        if (!ch.pressed) break
+                                    }
+                                } finally {
+                                    drag.dragging = false
+                                    drag.anchor = -1
+                                }
+                                return@awaitEachGesture
+                            }
+                            // 编辑态：只有已经有一段选中时才接管拖动，没选中就交给输入框点光标
+                            val sel0 = cur.value.selection
+                            if (sel0.collapsed) return@awaitEachGesture
+                            val off0 = lay.getOffsetForPosition(down.position)
+                            drag.anchor = if (abs(off0 - sel0.start) <= abs(off0 - sel0.end)) sel0.end else sel0.start
+                            drag.pos = down.position
+                            var moving = false
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) break
+                                    drag.pos = ch.position
+                                    if (!moving && (ch.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                        moving = true
+                                        drag.dragging = true
+                                    }
+                                    if (moving) {
+                                        ch.consume()
+                                        val off = lay.getOffsetForPosition(ch.position)
+                                        val a = drag.anchor
+                                        if (a >= 0) onValue(cur.value.copy(selection = TextRange(min(a, off), max(a, off))))
+                                    }
+                                }
+                            } finally {
+                                drag.dragging = false
+                                drag.anchor = -1
+                            }
+                        }
+                    }
             )
         }
     }
 }
 
-/** 选字时手指压到上下边缘就持续滚动：不用松手、不用先滑屏幕再选 */
-private fun Modifier.autoScrollWhileSelecting(
-    scroll: androidx.compose.foundation.ScrollState,
-    selecting: () -> Boolean
-): Modifier = this.pointerInput(scroll) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        while (true) {
-            val ev = awaitPointerEvent(PointerEventPass.Initial)
-            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-            if (!ch.pressed) break
-            if (selecting() && size.height > 0) {
-                val h = size.height.toFloat()
-                val edge = h * 0.12f
-                val y = ch.position.y
-                val d = when {
-                    y < edge -> -(edge - y) * 0.45f
-                    y > h - edge -> (y - (h - edge)) * 0.45f
-                    else -> 0f
-                }
-                if (d != 0f) scroll.dispatchRawDelta(d)
-            }
-        }
-    }
+/** 长按选中一段：英文/数字按整词，中文按单个字（一个汉字就是一个词） */
+private fun wordRangeAt(text: String, offset: Int): Pair<Int, Int> {
+    if (text.isEmpty()) return 0 to 0
+    val o = offset.coerceIn(0, text.length - 1)
+    val c = text[o]
+    val cjk = c.code in 0x4E00..0x9FFF || c.code in 0x3400..0x4DBF || c.code in 0xF900..0xFAFF
+    fun word(ch: Char) = ch.isLetterOrDigit() || ch == '_' || ch == '-'
+    if (cjk || c.isWhitespace() || !word(c)) return o to (o + 1).coerceAtMost(text.length)
+    var a = o
+    var b = o + 1
+    while (a > 0 && word(text[a - 1])) a--
+    while (b < text.length && word(text[b])) b++
+    return a to b
+}
+
+/** 拖选过程中的小状态：是否正在拖、最后触点（内容坐标）、锚点 */
+private class SelDrag {
+    var dragging by mutableStateOf(false)
+    var pos by mutableStateOf(Offset.Zero)
+    var anchor: Int = -1
 }
 
 /** 按行累积到约 [max] 字符，尽量不从行中间断开 */
