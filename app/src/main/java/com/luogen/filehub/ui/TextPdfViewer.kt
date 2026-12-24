@@ -11,10 +11,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,6 +31,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +74,10 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
     var askExit by remember { mutableStateOf(false) }
     // 保存要写盘 + fsync + 回读校验，全部在后台线程做；保存中禁用按钮，避免连点排一串
     var saving by remember { mutableStateOf(false) }
+    // 预览里的选中区间、编辑框里的选中区间：都自己存着，
+    // 键盘弹出/焦点变化/重组都不会把选中范围弄丢。
+    var previewSel by remember(path) { mutableStateOf(androidx.compose.ui.text.TextRange.Zero) }
+    var editSel by remember(path) { mutableStateOf(androidx.compose.ui.text.TextRange.Zero) }
     val saveScope = rememberCoroutineScope()
     var toast by remember { mutableStateOf<String?>(null) }
     var openInfo by remember { mutableStateOf(false) }
@@ -80,6 +90,10 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
     LaunchedEffect(editing) {
         if (editing) {
             try { editFocus.requestFocus() } catch (_: Throwable) {}
+        } else {
+            // 退出编辑后清掉旧的选区，免得下次打开还带着一段莫名其妙的高亮
+            previewSel = androidx.compose.ui.text.TextRange.Zero
+            editSel = androidx.compose.ui.text.TextRange.Zero
         }
     }
 
@@ -219,7 +233,12 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                                 ) else Icon(Icons.Filled.Save, null, tint = GoodGreen)
                             }
                         } else {
-                            IconButton(onClick = { editing = true }) { Icon(Icons.Filled.Edit, null) }
+                            IconButton(onClick = {
+                                // 预览里已经选好了一段（比如要删的整段），进编辑时把选区带上，
+                                // 键盘弹出来选区还在，可以直接删，不用再重新划一遍。
+                                editSel = previewSel
+                                editing = true
+                            }) { Icon(Icons.Filled.Edit, null) }
                         }
                     }
                 },
@@ -259,7 +278,12 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                             color = WarnAmber, fontSize = 11.sp, modifier = Modifier.fillMaxWidth().padding(12.dp)
                         )
                     }
-                    BigTextBody(text.ifEmpty { "（读不出可显示的内容）" }, Modifier.fillMaxSize())
+                    SelectableTextBody(
+                        text.ifEmpty { "（读不出可显示的内容）" },
+                        previewSel,
+                        { previewSel = it },
+                        Modifier.fillMaxSize()
+                    )
                 }
                 editing -> Column(Modifier.fillMaxSize()) {
                     if (binary) {
@@ -271,8 +295,11 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                         }
                     }
                     OutlinedTextField(
-                        value = text,
-                        onValueChange = { text = it },
+                        value = androidx.compose.ui.text.input.TextFieldValue(text, editSel),
+                        onValueChange = { v ->
+                            text = v.text
+                            editSel = v.selection
+                        },
                         modifier = Modifier.fillMaxSize().padding(8.dp).focusRequester(editFocus),
                         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, fontSize = 13.sp)
                     )
@@ -297,7 +324,7 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                             )
                         }
                     }
-                    BigTextBody(text, Modifier.fillMaxSize())
+                    SelectableTextBody(text, previewSel, { previewSel = it }, Modifier.fillMaxSize())
                 }
             }
         }
@@ -394,6 +421,76 @@ private fun BigTextBody(text: String, modifier: Modifier = Modifier) {
                 fontFamily = FontFamily.Monospace,
                 color = TextMain
             )
+        }
+    }
+}
+
+
+/**
+ * 只读但可选择的正文：用 readOnly 的 BasicTextField 而不是 Text，
+ * 因为只有拿得到 TextRange 才能做到两件事：
+ *   1) 手指拖到屏幕上下边缘时自动滚动，可以接着往下/往上选，不用先松手再滑；
+ *   2) 选区存进状态里，随后打开键盘（进编辑）也不会被清掉。
+ * 点空白处取消选中。
+ */
+@Composable
+private fun SelectableTextBody(
+    text: String,
+    selection: androidx.compose.ui.text.TextRange,
+    onSelection: (androidx.compose.ui.text.TextRange) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scroll = rememberScrollState()
+    if (text.length > 60_000) {
+        BigTextBody(text, modifier)
+        return
+    }
+    Box(modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .autoScrollWhileSelecting(scroll) { !selection.collapsed }
+                .verticalScroll(scroll)
+                .pointerInput(Unit) {
+                    // 点在没有文字的地方（左右留白/页尾）＝取消选中，不用再点回文字里
+                    detectTapGestures { onSelection(androidx.compose.ui.text.TextRange.Zero) }
+                }
+        ) {
+            BasicTextField(
+                value = androidx.compose.ui.text.input.TextFieldValue(text, selection),
+                onValueChange = { onSelection(it.selection) },
+                readOnly = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(
+                    fontFamily = FontFamily.Monospace, fontSize = 13.sp, color = TextMain
+                ),
+                modifier = Modifier.fillMaxWidth().padding(14.dp)
+            )
+        }
+    }
+}
+
+/** 选字时手指压到上下边缘就持续滚动：不用松手、不用先滑屏幕再选 */
+private fun Modifier.autoScrollWhileSelecting(
+    scroll: androidx.compose.foundation.ScrollState,
+    selecting: () -> Boolean
+): Modifier = this.pointerInput(scroll) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        while (true) {
+            val ev = awaitPointerEvent(PointerEventPass.Initial)
+            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+            if (!ch.pressed) break
+            if (selecting() && size.height > 0) {
+                val h = size.height.toFloat()
+                val edge = h * 0.12f
+                val y = ch.position.y
+                val d = when {
+                    y < edge -> -(edge - y) * 0.45f
+                    y > h - edge -> (y - (h - edge)) * 0.45f
+                    else -> 0f
+                }
+                if (d != 0f) scroll.dispatchRawDelta(d)
+            }
         }
     }
 }
