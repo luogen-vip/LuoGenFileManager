@@ -159,14 +159,15 @@ fun BrowseScreen(
     }
 
     // 勾选态是当前页面状态：池里有勾选不代表一进来就是复选框模式
-    var selMode by remember { mutableStateOf(false) }
+    val selMode = AppState.selMode
     var showPicked by remember { mutableStateOf(false) }
-    LaunchedEffect(picked.size) { if (picked.isEmpty()) selMode = false }
+    // 勾选被清空时自动退出勾选态（全局状态，进文件夹/换页面都保持）
+    LaunchedEffect(picked.size) { if (picked.isEmpty()) AppState.exitSel() }
 
     // 系统返回键：退出勾选 → 清搜索 → 上一级目录 → 退出，绝不从深层直接跳回总目录
     BackHandler(enabled = !LocalPageCovered.current) {
         when {
-            selMode -> selMode = false
+            selMode -> AppState.exitSel()
             query.isNotBlank() -> {
                 AppState.setBrowseQuery(stateKey, current.absolutePath, "")
                 query = ""
@@ -314,7 +315,7 @@ fun BrowseScreen(
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (selMode) selMode = false
+                            if (selMode) AppState.exitSel()
                             else if (query.isNotBlank()) {
                                 AppState.setBrowseQuery(stateKey, current.absolutePath, "")
                                 query = ""
@@ -537,7 +538,7 @@ fun BrowseScreen(
                                 }
                             },
                             onLongClick = {
-                                selMode = true
+                                AppState.enterSel()
                                 if (picked.containsKey(item.key)) AppState.pickToggle(item) else AppState.pickAdd(listOf(item))
                             },
                             trailing = {
