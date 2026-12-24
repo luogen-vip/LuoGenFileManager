@@ -671,12 +671,16 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
         AppState.searchResults = emptyList()
     }
 
-    // 勾选态跟着选择池走：池里有东西就是勾选态（从别的页面带着勾选回来也一致）
-    LaunchedEffect(picked.size) { selMode = picked.isNotEmpty() }
+    // 勾选态是页面状态，不跟池子强绑定：带着勾选从别的页面回来，这里是正常浏览态，
+    // 池里的勾选在「已选」清单里继续处理，不会一进来就满屏复选框、点文件夹都点不动。
+    var showPicked by remember { mutableStateOf(false) }
+    LaunchedEffect(picked.size) { if (picked.isEmpty()) selMode = false }
 
-    // 返回只处理搜索词，不再顺手把勾选清掉：
-    // 勾选是“要办的事”，跨页面保留，要清自己点底部「清空选择」。
-    BackHandler(enabled = query.isNotBlank()) { clearSearch() }
+    // 返回：先退出勾选态（勾选还在池里）→ 再清搜索词 → 再退页面。
+    // 绝不在勾选状态下直接跳走，让人一脸“我什么时候选的这些”。
+    BackHandler(enabled = selMode || query.isNotBlank()) {
+        if (selMode) selMode = false else clearSearch()
+    }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     LaunchedEffect(Unit) {
@@ -887,6 +891,9 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                             Icon(Icons.Filled.Close, null, tint = TextDim, modifier = Modifier.size(17.dp).clickable { clearSearch() })
                         }
                     }
+                    if (picked.isNotEmpty()) IconButton(onClick = { showPicked = true }) {
+                        Icon(Icons.Filled.FactCheck, null, tint = if (selMode) TextMain else BrandBlue)
+                    }
                     if (selMode) {
                         IconButton(onClick = {
                             if (shown.isNotEmpty() && shown.all { picked.containsKey(it.key) }) AppState.pickClear()
@@ -908,13 +915,16 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 Text(
                     when {
                         loading -> "正在搜索…"
-                        selMode -> "已选 ${picked.size} 项 · 换个关键词继续选，已选不会丢 · 右上角可全选"
+                        selMode -> "已选 ${picked.size} 项 · 换个关键词继续选，已选不会丢 · 点这行看已选 / 清空"
                         pathItems.isNotEmpty() -> "路径下共 ${pathItems.size} 项 · 可长按勾选"
                         isPathQuery && searched -> pathNote.ifEmpty { "这个文件夹是空的" }
                         searched -> "找到 ${shown.size} 个结果"
                         else -> "输入文件名或任意关键词"
                     },
-                    color = TextDim, fontSize = 11.sp, modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
+                    color = if (picked.isNotEmpty()) BrandBlue else TextDim, fontSize = 11.sp,
+                    modifier = Modifier
+                        .padding(start = 16.dp, bottom = 8.dp)
+                        .then(if (picked.isNotEmpty()) Modifier.clickable { showPicked = true } else Modifier)
                 )
             }
         },
@@ -984,7 +994,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                             selected = picked.containsKey(item.key),
                             selectionMode = selMode,
                             onClick = {
-                                if (selMode) {
+                                if (selMode && !isFolder(item)) {
                                     AppState.pickToggle(item)
                                     // 手动把最后一个勾去掉 → 自动回到普通态（点“全选/取消全选”清空则不算）
                                     if (picked.isEmpty()) selMode = false
@@ -992,7 +1002,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                             },
                             onLongClick = {
                                 selMode = true
-                                AppState.pickAdd(listOf(item))
+                                if (picked.containsKey(item.key)) AppState.pickToggle(item) else AppState.pickAdd(listOf(item))
                             },
                             trailing = { Text(itemCat(item).title, color = TextDim, fontSize = 11.sp) }
                         )
@@ -1174,6 +1184,8 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             folderToMeasure = if (isFolder(item)) File(item.path) else null
         )
     }
+
+    if (showPicked) PickedSheet { showPicked = false }
 
     prog?.let { ProgressDialog(it.title, it.progress, it.msg) }
     toast?.let { t ->
