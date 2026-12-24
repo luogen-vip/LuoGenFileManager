@@ -133,9 +133,27 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     val sortScope = remember(cat) { "cat_" + cat.name }
     var sortMode by remember(sortScope) { mutableStateOf(Prefs.sortMode(sortScope)) }
     var asc by remember(sortScope) { mutableStateOf(Prefs.sortAsc(sortScope)) }
-    // 勾选放进全局池：换个搜索词、进别的文件夹、甚至换个分类，已经选中的都不会丢。
-    // 以前换搜索词就把勾选清空，导致“搜到 A、再搜 B”根本没法一起操作。
-    val picked = AppState.picked
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 搜索时的勾选和分类列表的勾选互不干扰：
+    // 进搜索（包括贴路径）先把原来的勾选存起来、界面上不显示；
+    // 清掉搜索词或返回退出搜索，再把之前的勾选原样恢复。
+    var lastQuery by remember { mutableStateOf(query) }
+    var stashSel by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(query) {
+        if (query != lastQuery) {
+            val leaving = lastQuery.isNotBlank() && query.isBlank()
+            val entering = lastQuery.isBlank() && query.isNotBlank()
+            if (entering) {
+                stashSel = selected
+                selected = emptySet()
+            } else if (leaving) {
+                selected = stashSel
+            } else {
+                selected = emptySet()
+            }
+            lastQuery = query
+        }
+    }
     var force by remember { mutableStateOf(0) }
     var gridMode by remember(cat) { mutableStateOf(AppState.catGrid(cat)) }
     var sortExpanded by remember { mutableStateOf(false) }
@@ -173,22 +191,12 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         AppState.put(cacheKey, nl)
     }
 
-    // 勾选态是“页面当前状态”，不等于池里有东西：
-    // 池里的勾选跨页面保留，但回到这一页默认是正常浏览态，不会一进来就是满屏复选框。
-    var selMode by remember { mutableStateOf(false) }
-    var showPicked by remember { mutableStateOf(false) }
-    // 勾选被清空时自动退出勾选态（全局状态，进文件夹/换页面都保持）
-    LaunchedEffect(picked.size) { if (picked.isEmpty()) selMode = false }
-
-    // 返回键：先退出勾选态（勾选还在池里，可以用「已选」清单继续处理/清空）→ 再清搜索 → 最后退出本页
-    BackHandler(enabled = !LocalPageCovered.current && (selMode || query.isNotBlank())) {
-        when {
-            selMode -> selMode = false
-            query.isNotBlank() -> {
-                query = ""
-                AppState.setCatQuery(cat, "")
-            }
-            else -> nav.pop()
+    // 返回键：勾选 → 清搜索词回到分类内容 → 再按才退出
+    BackHandler(enabled = !LocalPageCovered.current && (selected.isNotEmpty() || query.isNotBlank())) {
+        if (selected.isNotEmpty()) selected = emptySet()
+        else {
+            query = ""
+            AppState.setCatQuery(cat, "")
         }
     }
 
@@ -360,12 +368,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
         } else emptyList()
     }
 
-    val selItems = remember(picked.size, display) { picked.values.toList() }
-    // 已选里有多少项不在当前这份列表（在别的文件夹 / 别的搜索词下选的）
-    val offViewCount = remember(picked.size, display) {
-        val keys = display.mapTo(HashSet()) { it.key }
-        picked.keys.count { it !in keys }
-    }
+    val selItems = remember(selected, display) { display.filter { selected.contains(it.key) } }
 
     val isAppInstalled = cat == Cat.APP && appTab == 0
 
@@ -382,7 +385,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             AppState.markDataChanged()
             AppState.countsDirty = true
             force++
-            AppState.pickClear()
+            selected = emptySet()
         }
     }
 
@@ -413,7 +416,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             prog = null
             toast = msg
             AppState.markDataChanged()
-            AppState.pickClear()
+            selected = emptySet()
         }
     }
 
@@ -652,7 +655,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
 
     // 没有勾选、也没有搜索词时，系统返回就是要离开分类页：走之前先把位置记死，
     // 这样从首页再进来一定是刚离开的那一处，不依赖 onDispose 谁先谁后
-    BackHandler(enabled = !LocalPageCovered.current && !selMode && query.isBlank()) {
+    BackHandler(enabled = !LocalPageCovered.current && selected.isEmpty() && query.isBlank()) {
         saveAnchor()
         nav.pop()
     }
@@ -677,7 +680,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     Spacer(Modifier.height(8.dp))
                 }
                 // 只在文档分类里给「新建文件」：这里建出来就能直接编辑
-                if (cat == Cat.DOC && picked.isEmpty()) {
+                if (cat == Cat.DOC && selected.isEmpty()) {
                     SmallFloatingActionButton(onClick = { showNewDoc = true }) {
                         Icon(Icons.Filled.NoteAdd, null)
                     }
@@ -690,24 +693,19 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     title = {
                         Column {
                             Text(
-                                if (!selMode) catTitle(cat, appTab) else "已选 ${picked.size} 项",
+                                if (selected.isEmpty()) catTitle(cat, appTab) else "已选 ${selected.size} 项",
                                 fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain
                             )
                             Text(
-                                if (selMode) {
-                                    if (offViewCount > 0) "共选 ${picked.size} 项 · 其中 $offViewCount 项在别的文件夹/搜索结果里"
-                                    else "换个搜索词或进别的文件夹继续勾选，已选不会丢"
-                                } else if (picked.isNotEmpty()) "另有 ${picked.size} 项已选（在别的文件夹里选的）· 点这里查看 / 清空"
-                                else if (loading) "正在加载…" else if (sortMode == SortMode.TIME && !asc)
+                                if (loading) "正在加载…" else if (sortMode == SortMode.TIME && !asc)
                                     "共 ${display.size} 项 · 最新在前" else "共 ${display.size} 项",
-                                fontSize = 11.sp, color = if (!selMode && picked.isNotEmpty()) BrandBlue else TextDim,
-                                modifier = if (!selMode && picked.isNotEmpty()) Modifier.clickable { showPicked = true } else Modifier
+                                fontSize = 11.sp, color = TextDim
                             )
                         }
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (selMode) selMode = false
+                            if (selected.isNotEmpty()) selected = emptySet()
                             else if (query.isNotBlank()) {
                                 query = ""
                                 AppState.setCatQuery(cat, "")
@@ -720,12 +718,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                         }) { Icon(Icons.Filled.ArrowBack, null, tint = TextMain) }
                     },
                     actions = {
-                        if (picked.isNotEmpty()) IconButton(onClick = { showPicked = true }) {
-                            Icon(Icons.Filled.FactCheck, null, tint = if (selMode) TextMain else BrandBlue)
-                        }
-                        if (selMode) IconButton(onClick = {
-                            if (display.isNotEmpty() && display.all { picked.containsKey(it.key) }) AppState.pickClear()
-                            else AppState.pickAdd(display)
+                        IconButton(onClick = {
+                            selected = if (selected.size == display.size) emptySet() else display.map { it.key }.toSet()
                         }) { Icon(Icons.Filled.Checklist, null, tint = TextMain) }
                         IconButton(onClick = {
                             gridMode = !gridMode
@@ -812,14 +806,14 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                         FilterChip(
                             selected = appTab == 0,
-                            onClick = { appTab = 0; AppState.setCatTab(cat, 0); AppState.pickClear() },
+                            onClick = { appTab = 0; AppState.setCatTab(cat, 0); selected = emptySet() },
                             label = { Text("已安装") },
                             shape = RoundedCornerShape(20)
                         )
                         Spacer(Modifier.width(8.dp))
                         FilterChip(
                             selected = appTab == 1,
-                            onClick = { appTab = 1; AppState.setCatTab(cat, 1); AppState.pickClear() },
+                            onClick = { appTab = 1; AppState.setCatTab(cat, 1); selected = emptySet() },
                             label = { Text("安装包") },
                             shape = RoundedCornerShape(20)
                         )
@@ -847,7 +841,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             }
         },
         bottomBar = {
-            if (selMode && picked.isNotEmpty()) {
+            if (selected.isNotEmpty()) {
                 fun apkViewAction(): ActionSpec? {
                     val one = singleApk(selItems) ?: return null
                     return ActionSpec("查看包内", Icons.Filled.Inventory2) {
@@ -907,7 +901,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             else {
                                 val n = AudioHub.enqueue(audio.map { it.path }, ctx)
                                 toast = if (n > 0) "已加入 $n 首到播放列表" else "这些歌已经在列表里了"
-                                AppState.pickClear()
+                                selected = emptySet()
                             }
                         },
                         ActionSpec("分享", Icons.Filled.Share) { FileOps.share(ctx, selItems) },
@@ -923,7 +917,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                             AppState.countsDirty = true
                             toast = if (cat == Cat.FAV) "已取消收藏" else "收藏状态已更新"
                             force++
-                            AppState.pickClear()
+                            selected = emptySet()
                         },
                         ActionSpec(
                             if (selItems.size == 1 && isArchiveFile(selItems[0])) "查看 / 解压 / 压缩" else "压缩",
@@ -944,7 +938,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                         }
                     )
                 }
-                ActionPanel(actions + ActionSpec("清空选择", Icons.Filled.Clear) { AppState.pickClear() })
+                ActionPanel(actions)
             } else if (cat == Cat.AUDIO && AudioHub.playlist.isNotEmpty()) {
                 Box(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                     MiniPlayerBar(nav)
@@ -987,11 +981,11 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         item = it0,
                                         badge = if (it0.key == newestKey) newestBadge else null,
                                         audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
-                                        selected = picked.containsKey(it0.key),
-                                        selectionMode = selMode,
+                                        selected = selected.contains(it0.key),
+                                        selectionMode = selected.isNotEmpty(),
                                         onOpen = { saveAnchor(); openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
-                                        onToggle = { AppState.pickToggle(it0) },
-                                        onLongPress = { AppState.pickToggle(it0) }
+                                        onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                        onLongPress = { toggleSel(selected, it0.key) { selected = it } }
                                     )
                                 }
                             }
@@ -1002,11 +996,11 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     item = it0,
                                     badge = if (it0.key == newestKey) newestBadge else null,
                                     audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
-                                    selected = picked.containsKey(it0.key),
-                                    selectionMode = selMode,
+                                    selected = selected.contains(it0.key),
+                                    selectionMode = selected.isNotEmpty(),
                                     onOpen = { saveAnchor(); openByCat(ctx, nav, it0, display, cat, appTab, toast = { toast = it }) },
-                                    onToggle = { AppState.pickToggle(it0) },
-                                    onLongPress = { AppState.pickToggle(it0) }
+                                    onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                    onLongPress = { toggleSel(selected, it0.key) { selected = it } }
                                 )
                             }
                         }
@@ -1023,10 +1017,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         ctx = ctx, nav = nav, item = it0, siblings = display, cat = cat, appTab = appTab,
                                         badge = if (it0.key == newestKey) newestBadge else null,
                                         audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
-                                        selected = picked.containsKey(it0.key),
-                                        selectionMode = selMode,
-                                        onToggle = { AppState.pickToggle(it0) },
-                                        onLongPress = { selMode = true; AppState.pickToggle(it0) },
+                                        selected = selected.contains(it0.key),
+                                        selectionMode = selected.isNotEmpty(),
+                                        onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                        onLongPress = { toggleSel(selected, it0.key) { selected = it } },
                                         onInfo = { showInfo = it },
                                         onRename = { showRename = it },
                                         onMsg = { toast = it },
@@ -1044,10 +1038,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     ctx = ctx, nav = nav, item = it0, siblings = display, cat = cat, appTab = appTab,
                                     badge = if (it0.key == newestKey) newestBadge else null,
                                     audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
-                                    selected = picked.containsKey(it0.key),
-                                    selectionMode = selMode,
-                                    onToggle = { AppState.pickToggle(it0) },
-                                    onLongPress = { AppState.pickToggle(it0) },
+                                    selected = selected.contains(it0.key),
+                                    selectionMode = selected.isNotEmpty(),
+                                    onToggle = { toggleSel(selected, it0.key) { selected = it } },
+                                    onLongPress = { toggleSel(selected, it0.key) { selected = it } },
                                     onInfo = { showInfo = it },
                                     onRename = { showRename = it },
                                     onMsg = { toast = it },
@@ -1064,8 +1058,6 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             }
         }
     }
-
-    if (showPicked) PickedSheet { showPicked = false }
 
     showRename?.let { item ->
         RenameDialog(
@@ -1407,7 +1399,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             onDismiss = { encryptItems = null },
             onFinished = { msg, dir ->
                 encryptItems = null
-                AppState.pickClear()
+                selected = emptySet()
                 AppState.markDataChanged()
                 AppState.countsDirty = true
                 force++
@@ -1438,7 +1430,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             onDismiss = { compressItems = null },
             onFinished = { msg, path ->
                 compressItems = null
-                AppState.pickClear()
+                selected = emptySet()
                 AppState.markDataChanged()
                 AppState.countsDirty = true
                 force++
@@ -1470,7 +1462,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             onDismiss = { batchInstall = null },
             onFinished = {
                 batchInstall = null
-                AppState.pickClear()
+                selected = emptySet()
                 AppState.markDataChanged()
                 AppState.countsDirty = true
                 force++
@@ -1484,7 +1476,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             onDismiss = { batchUninstall = null },
             onFinished = {
                 batchUninstall = null
-                AppState.pickClear()
+                selected = emptySet()
                 AppState.markDataChanged()
                 AppState.countsDirty = true
                 force++
@@ -1682,15 +1674,10 @@ private fun ListCell(
                 openByCat(ctx, nav, item, siblings, cat, appTab, onMsg)
             }
         },
-        onLongClick = { onLongPress() },
+        onLongClick = { if (!selectionMode) onLongPress() },
         trailing = {
             Box {
-                // 紧凑的「更多」：IconButton 默认 48dp 触控区，图标只占 24dp，
-                // 两边各空 12dp，把副标题（尤其版本号）挤得要省略。这里收到 30dp 再把内边距让出来。
-                Box(
-                    Modifier.size(30.dp).clip(RoundedCornerShape(15.dp)).clickable { menu = true },
-                    contentAlignment = Alignment.Center
-                ) { Icon(Icons.Filled.MoreVert, null, tint = TextDim, modifier = Modifier.size(18.dp)) }
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, null, tint = TextDim) }
                 if (menu) {
                     DropdownMenu(
                     expanded = menu,
