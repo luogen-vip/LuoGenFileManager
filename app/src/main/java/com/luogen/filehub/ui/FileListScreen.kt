@@ -175,15 +175,15 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
 
     // 勾选态是“页面当前状态”，不等于池里有东西：
     // 池里的勾选跨页面保留，但回到这一页默认是正常浏览态，不会一进来就是满屏复选框。
-    val selMode = AppState.selMode
+    var selMode by remember { mutableStateOf(false) }
     var showPicked by remember { mutableStateOf(false) }
     // 勾选被清空时自动退出勾选态（全局状态，进文件夹/换页面都保持）
-    LaunchedEffect(picked.size) { if (picked.isEmpty()) AppState.exitSel() }
+    LaunchedEffect(picked.size) { if (picked.isEmpty()) selMode = false }
 
     // 返回键：先退出勾选态（勾选还在池里，可以用「已选」清单继续处理/清空）→ 再清搜索 → 最后退出本页
     BackHandler(enabled = !LocalPageCovered.current && (selMode || query.isNotBlank())) {
         when {
-            selMode -> AppState.exitSel()
+            selMode -> selMode = false
             query.isNotBlank() -> {
                 query = ""
                 AppState.setCatQuery(cat, "")
@@ -707,7 +707,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (selMode) AppState.exitSel()
+                            if (selMode) selMode = false
                             else if (query.isNotBlank()) {
                                 query = ""
                                 AppState.setCatQuery(cat, "")
@@ -1025,11 +1025,8 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         audioState = if (cat == Cat.AUDIO) audioStateFor(it0.path) else 0,
                                         selected = picked.containsKey(it0.key),
                                         selectionMode = selMode,
-                                        onToggle = {
-                                            if (isFolder(it0)) openByCat(ctx, nav, it0, display, cat, appTab) { m -> toast = m }
-                                            else AppState.pickToggle(it0)
-                                        },
-                                        onLongPress = { AppState.enterSel(); AppState.pickToggle(it0) },
+                                        onToggle = { AppState.pickToggle(it0) },
+                                        onLongPress = { selMode = true; AppState.pickToggle(it0) },
                                         onInfo = { showInfo = it },
                                         onRename = { showRename = it },
                                         onMsg = { toast = it },
@@ -1685,7 +1682,7 @@ private fun ListCell(
                 openByCat(ctx, nav, item, siblings, cat, appTab, onMsg)
             }
         },
-        onLongClick = { if (!selectionMode) onLongPress() },
+        onLongClick = { onLongPress() },
         trailing = {
             Box {
                 // 紧凑的「更多」：IconButton 默认 48dp 触控区，图标只占 24dp，

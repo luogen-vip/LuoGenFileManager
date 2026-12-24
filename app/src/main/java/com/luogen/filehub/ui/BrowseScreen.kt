@@ -159,15 +159,15 @@ fun BrowseScreen(
     }
 
     // 勾选态是当前页面状态：池里有勾选不代表一进来就是复选框模式
-    val selMode = AppState.selMode
+    var selMode by remember { mutableStateOf(false) }
     var showPicked by remember { mutableStateOf(false) }
     // 勾选被清空时自动退出勾选态（全局状态，进文件夹/换页面都保持）
-    LaunchedEffect(picked.size) { if (picked.isEmpty()) AppState.exitSel() }
+    LaunchedEffect(picked.size) { if (picked.isEmpty()) selMode = false }
 
     // 系统返回键：退出勾选 → 清搜索 → 上一级目录 → 退出，绝不从深层直接跳回总目录
     BackHandler(enabled = !LocalPageCovered.current) {
         when {
-            selMode -> AppState.exitSel()
+            selMode -> selMode = false
             query.isNotBlank() -> {
                 AppState.setBrowseQuery(stateKey, current.absolutePath, "")
                 query = ""
@@ -315,7 +315,7 @@ fun BrowseScreen(
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (selMode) AppState.exitSel()
+                            if (selMode) selMode = false
                             else if (query.isNotBlank()) {
                                 AppState.setBrowseQuery(stateKey, current.absolutePath, "")
                                 query = ""
@@ -527,9 +527,8 @@ fun BrowseScreen(
                             selectionMode = selMode,
                             onClick = {
                                 when {
-                                    // 勾选态下点文件夹照样能进去看，不会因为“有勾选”就点不动
-                                    item.isDir -> goTo(File(item.path))
                                     selMode -> AppState.pickToggle(item)
+                                    item.isDir -> goTo(File(item.path))
                                     item.path.endsWith(".apk", true) -> {
                                         // 单点 = 普通安装，交给系统安装器正常流程
                                         FileOps.installApkWhy(ctx, item.path)?.let { toast = it }
@@ -538,7 +537,7 @@ fun BrowseScreen(
                                 }
                             },
                             onLongClick = {
-                                AppState.enterSel()
+                                selMode = true
                                 if (picked.containsKey(item.key)) AppState.pickToggle(item) else AppState.pickAdd(listOf(item))
                             },
                             trailing = {

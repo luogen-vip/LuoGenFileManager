@@ -675,12 +675,12 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
     // 池里的勾选在「已选」清单里继续处理，不会一进来就满屏复选框、点文件夹都点不动。
     var showPicked by remember { mutableStateOf(false) }
     // 勾选被清空时自动退出勾选态（全局状态，进文件夹/换页面都保持）
-    LaunchedEffect(picked.size) { if (picked.isEmpty()) AppState.exitSel() }
+    LaunchedEffect(picked.size) { if (picked.isEmpty()) selMode = false }
 
     // 返回：先退出勾选态（勾选还在池里）→ 再清搜索词 → 再退页面。
     // 绝不在勾选状态下直接跳走，让人一脸“我什么时候选的这些”。
     BackHandler(enabled = selMode || query.isNotBlank()) {
-        if (selMode) AppState.exitSel() else clearSearch()
+        if (selMode) selMode = false else clearSearch()
     }
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -811,7 +811,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             prog = null
             toast = msg
             AppState.pickClear()
-            AppState.exitSel()
+            selMode = false
             refreshResults()
         }
     }
@@ -855,7 +855,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                     IconButton(onClick = {
                         when {
                             selMode -> {
-                                AppState.exitSel()
+                                selMode = false
                                 AppState.pickClear()
                             }
                             query.isNotBlank() -> clearSearch()
@@ -958,7 +958,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                             AppState.countsDirty = true
                             toast = "收藏状态已更新"
                             AppState.pickClear()
-                            AppState.exitSel()
+                            selMode = false
                         },
                         ActionSpec(
                             if (selItems.size == 1 && isArchiveFile(selItems[0])) "查看 / 解压 / 压缩" else "压缩",
@@ -995,14 +995,14 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                             selected = picked.containsKey(item.key),
                             selectionMode = selMode,
                             onClick = {
-                                if (selMode && !isFolder(item)) {
+                                if (selMode) {
                                     AppState.pickToggle(item)
                                     // 手动把最后一个勾去掉 → 自动回到普通态（点“全选/取消全选”清空则不算）
-                                    if (picked.isEmpty()) AppState.exitSel()
+                                    if (picked.isEmpty()) selMode = false
                                 } else openItem(ctx, nav, item, shown)
                             },
                             onLongClick = {
-                                AppState.enterSel()
+                                selMode = true
                                 if (picked.containsKey(item.key)) AppState.pickToggle(item) else AppState.pickAdd(listOf(item))
                             },
                             trailing = { Text(itemCat(item).title, color = TextDim, fontSize = 11.sp) }
@@ -1020,7 +1020,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             val err = FileOps.rename(item, nn)
             toast = err ?: "已重命名"
             AppState.pickClear()
-            AppState.exitSel()
+            selMode = false
             refreshResults()
         })
     }
@@ -1035,7 +1035,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
                 pairs.forEach { (item, newName) -> if (FileOps.rename(item, newName) == null) ok++ }
                 toast = "批量重命名完成：$ok/${pairs.size}"
                 AppState.pickClear()
-                AppState.exitSel()
+                selMode = false
                 refreshResults()
             }
         )
@@ -1104,7 +1104,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             onFinished = { msg, path ->
                 compressItems = null
                 AppState.pickClear()
-                AppState.exitSel()
+                selMode = false
                 refreshResults()
                 archiveDone = msg to path
             }
@@ -1142,7 +1142,7 @@ fun GlobalSearchScreen(ctx: Context, nav: NavStack, repo: com.luogen.filehub.dat
             onFinished = { msg, dir ->
                 encryptItems = null
                 AppState.pickClear()
-                AppState.exitSel()
+                selMode = false
                 refreshResults()
                 encryptDone = msg to dir
             }
