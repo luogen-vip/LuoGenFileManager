@@ -469,83 +469,113 @@ private fun PreviewTextBody(
     val density = LocalDensity.current
     val padPx = with(density) { 14.dp.toPx() }
 
-    // 拖选时手指压住上下边缘：每帧滚一点，并把选中一起长到边缘（手指静止也继续滚）
+    // 拖选期间每帧都做两件事：手指压边就滚一点；选中末端始终跟着手指（页面被另一根手指滚动了也一样跟）
     LaunchedEffect(drag.dragging) {
         if (!drag.dragging) return@LaunchedEffect
         while (isActive) {
             val lay = layout
             if (lay == null || viewportH <= 0) break
-            val vpTop = scroll.value.toFloat()
-            val vpBottom = vpTop + viewportH
             val edge = viewportH * 0.08f
             val y = drag.pos.y
             val d = when {
-                y < vpTop + edge -> -((vpTop + edge - y) * 0.6f)
-                y > vpBottom - edge -> ((y - (vpBottom - edge)) * 0.6f)
+                y < edge -> -((edge - y) * 0.6f)
+                y > viewportH - edge -> (y - (viewportH - edge)) * 0.6f
                 else -> 0f
             }
-            if (d != 0f) {
-                scroll.dispatchRawDelta(d)
-                val yy = y.coerceIn(scroll.value + 1f, scroll.value + viewportH - 1f)
-                val off = offAt(lay, drag.pos.x, yy, padPx)
-                val a = drag.anchor
-                if (a >= 0) onSelection(TextRange(min(a, off), max(a, off)))
+            if (d != 0f) scroll.dispatchRawDelta(d)
+            val a = drag.anchor
+            if (a >= 0) {
+                val off = offViewport(lay, drag.pos.x, drag.pos.y, scroll.value, padPx)
+                onSelection(TextRange(min(a, off), max(a, off)))
             }
             withFrameNanos { }
         }
     }
 
-    Box(modifier.fillMaxSize().onSizeChanged { viewportH = it.height }) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .verticalScroll(scroll)
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        val lay = layout ?: return@awaitEachGesture
-                        // 只有长按才接管：短按/滑动都不消费 -> 页面照常滚动、照常点
+    Box(
+        modifier.fillMaxSize()
+            .onSizeChanged { viewportH = it.height }
+            .pointerInput(text) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val lay = layout ?: return@awaitEachGesture
+                    val hadSel = !curSel.value.collapsed
+                    var anchor = -1
+                    var active = false
+                    var moved = false
+                    val startPos = down.position
+                    var lastPos = startPos
+
+                    if (hadSel) {
+                        // 已经有选中：这一下归我们，手指挪动就扩/缩，不动就当点按
+                        down.consume()
+                        val off = offViewport(lay, down.position.x, down.position.y, scroll.value, padPx)
+                        val s0 = curSel.value
+                        anchor = if (abs(off - s0.start) <= abs(off - s0.end)) s0.end else s0.start
+                    } else {
+                        // 没有选中：必须长按才选词；一上来就滑动就当作滚屏
                         val lp = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-                        val off = offAt(lay, lp.position.x, lp.position.y, padPx)
-                        if (curSel.value.collapsed) {
-                            val (a, b) = wordRangeAt(text, off)
-                            onSelection(TextRange(a, b))
-                            drag.anchor = a
-                        } else {
-                            val s0 = curSel.value
-                            drag.anchor = if (abs(off - s0.start) <= abs(off - s0.end)) s0.end else s0.start
-                        }
+                        val off = offViewport(lay, lp.position.x, lp.position.y, scroll.value, padPx)
+                        val (a, b) = wordRangeAt(text, off)
+                        onSelection(TextRange(a, b))
+                        anchor = a
+                        lastPos = lp.position
+                        lp.consume()
+                        active = true
+                        drag.anchor = a
                         drag.pos = lp.position
                         drag.dragging = true
-                        lp.consume()
-                        try {
-                            while (true) {
-                                val ev = awaitPointerEvent()
-                                val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                drag.pos = ch.position
-                                ch.consume()
-                                if (!ch.pressed) break
-                                val o2 = offAt(lay, ch.position.x, ch.position.y, padPx)
-                                val a = drag.anchor
-                                if (a >= 0) onSelection(TextRange(min(a, o2), max(a, o2)))
+                    }
+
+                    val second = HashMap<Long, Float>()
+                    try {
+                        while (true) {
+                            val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            // 第二根手指＝纯粹的滚屏：它滑多少页滚多少，第一根手指的选中继续跟
+                            var delta = 0f
+                            for (c in ev.changes) {
+                                if (c.id == down.id) continue
+                                if (!c.pressed) { second.remove(c.id.value); continue }
+                                val prev = second[c.id.value]
+                                if (prev != null) delta += prev - c.position.y
+                                second[c.id.value] = c.position.y
+                                c.consume()
                             }
-                        } finally {
-                            drag.dragging = false
-                            drag.anchor = -1
+                            if (delta != 0f) scroll.dispatchRawDelta(delta)
+
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            lastPos = ch.position
+                            if (!moved && (lastPos - startPos).getDistance() > viewConfiguration.touchSlop) moved = true
+                            if (hadSel && !active && moved) {
+                                active = true
+                                drag.anchor = anchor
+                                drag.dragging = true
+                            }
+                            if (active) {
+                                ch.consume()
+                                drag.pos = lastPos
+                                val off = offViewport(lay, lastPos.x, lastPos.y, scroll.value, padPx)
+                                val a = drag.anchor
+                                if (a >= 0) onSelection(TextRange(min(a, off), max(a, off)))
+                            }
+                            if (!ch.pressed) break
                         }
+                    } finally {
+                        drag.dragging = false
+                        drag.anchor = -1
+                    }
+
+                    // 点按（没拖动）：点在文字外就取消选中
+                    if (hadSel && !active) {
+                        val cy = lastPos.y + scroll.value
+                        val inside = lastPos.x >= padPx && lastPos.x <= padPx + lay.size.width &&
+                            cy >= padPx && cy <= padPx + lay.size.height
+                        if (!inside) onSelection(TextRange.Zero)
                     }
                 }
-                .pointerInput(Unit) {
-                    // 点空白处取消选中（点在文字上不动选中）
-                    detectTapGestures { pos ->
-                        val lay = layout ?: return@detectTapGestures
-                        // pointerInput 挂在滚动内容里面，坐标本身就是内容坐标，不用再加 scroli 偏移
-                        val inside = pos.x >= padPx && pos.x <= padPx + lay.size.width &&
-                            pos.y >= padPx && pos.y <= padPx + lay.size.height
-                        if (!inside && !curSel.value.collapsed) onSelection(TextRange.Zero)
-                    }
-                }
-        ) {
+            }
+    ) {
+        Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodyMedium.copy(
@@ -555,13 +585,10 @@ private fun PreviewTextBody(
                 modifier = Modifier.fillMaxWidth().padding(14.dp).drawBehind {
                     val lay = layout ?: return@drawBehind
                     val s0 = curSel.value
-                    if (!s0.collapsed) {
-                        drawPath(lay.getPathForRange(s0.min, s0.max), BrandBlue.copy(alpha = 0.28f))
-                    }
+                    if (!s0.collapsed) drawPath(lay.getPathForRange(s0.min, s0.max), BrandBlue.copy(alpha = 0.28f))
                 }
             )
         }
-        // 选中后浮出的小工具条：复制 / 全选 / 取消（不用进编辑也能复制）
         if (!selection.collapsed) {
             val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
             Surface(
@@ -582,6 +609,14 @@ private fun PreviewTextBody(
             }
         }
     }
+}
+
+/** 视口坐标 → 文字内的字符偏移（除以滚动偏移后，再减掉 14dp 内边距） */
+private fun offViewport(lay: TextLayoutResult, x: Float, y: Float, scrollValue: Int, pad: Float): Int {
+    val lx = (x - pad).coerceIn(0f, lay.size.width.toFloat())
+    val contentY = y + scrollValue
+    val ly = (contentY - pad).coerceIn(0f, (lay.size.height - 1).coerceAtLeast(0).toFloat())
+    return lay.getOffsetForPosition(Offset(lx, ly))
 }
 
 private fun offAt(lay: TextLayoutResult, x: Float, y: Float, pad: Float): Int {
