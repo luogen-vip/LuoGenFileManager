@@ -484,7 +484,7 @@ private fun PreviewTextBody(
             }
             if (d != 0f) scroll.dispatchRawDelta(d)
             val a = drag.anchor
-            if (a >= 0) {
+            if (a >= 0 && drag.extend) {
                 val off = offViewport(lay, drag.pos.x, drag.pos.y, scroll.value, padPx)
                 onSelection(TextRange(min(a, off), max(a, off)))
             }
@@ -551,18 +551,22 @@ private fun PreviewTextBody(
                                 drag.anchor = anchor
                                 drag.dragging = true
                             }
+                            if (active && moved) drag.extend = true
                             if (active) {
                                 ch.consume()
                                 drag.pos = lastPos
-                                val off = offViewport(lay, lastPos.x, lastPos.y, scroll.value, padPx)
-                                val a = drag.anchor
-                                if (a >= 0) onSelection(TextRange(min(a, off), max(a, off)))
+                                if (drag.extend) {
+                                    val off = offViewport(lay, lastPos.x, lastPos.y, scroll.value, padPx)
+                                    val a = drag.anchor
+                                    if (a >= 0) onSelection(TextRange(min(a, off), max(a, off)))
+                                }
                             }
                             if (!ch.pressed) break
                         }
                     } finally {
                         drag.dragging = false
                         drag.anchor = -1
+                        drag.extend = false
                     }
 
                     // 点按（没拖动）：点在文字外就取消选中
@@ -645,6 +649,9 @@ private class SelDrag {
     var dragging by mutableStateOf(false)
     var pos by mutableStateOf(Offset.Zero)
     var anchor: Int = -1
+    // 只有手指真的挪过才根据触点改选区：否则长按选好的那段会被“同一位置”的触点算成空选区，
+    // 表现就是闪一下就没了
+    var extend by mutableStateOf(false)
 }
 
 /** 按行累积到约 [max] 字符，尽量不从行中间断开 */
