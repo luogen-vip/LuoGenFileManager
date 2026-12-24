@@ -498,8 +498,10 @@ private fun PreviewTextBody(
         }
     }
 
+    // 正文和工具条分成上下两块：工具条不再盖在正文上，点它的按钮也就不会被动到正文的手势吃掉
+    Column(modifier.fillMaxSize()) {
     Box(
-        modifier.fillMaxSize()
+        Modifier.fillMaxWidth().weight(1f)
             .onSizeChanged { viewportH = it.height }
             .pointerInput(text) {
                 awaitEachGesture {
@@ -517,9 +519,12 @@ private fun PreviewTextBody(
                         // 其它地方一律不抢：页面照常上下滚，点一下就取消选中
                         val s0 = curShown.value
                         val handle = hitHandle(lay, s0, down.position.x, down.position.y, scroll.value, padPx)
-                        if (handle == 0) return@awaitEachGesture
-                        down.consume()
-                        anchor = if (handle == 1) s0.end else s0.start
+                        if (handle != 0) {
+                            // 按住把手：接管，拖动就扩/缩
+                            down.consume()
+                            anchor = if (handle == 1) s0.end else s0.start
+                        }
+                        // handle == 0：不接管，页面照常滚；抬手时如果没拖动就当作点按取消
                     } else {
                         val lp = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
                         val off = offViewport(lay, lp.position.x, lp.position.y, scroll.value, padPx)
@@ -539,17 +544,19 @@ private fun PreviewTextBody(
                     try {
                         while (true) {
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
-                            // 第二根手指＝纯粹的滚屏
-                            var delta = 0f
-                            for (c in ev.changes) {
-                                if (c.id == down.id) continue
-                                if (!c.pressed) { second.remove(c.id.value); continue }
-                                val prev = second[c.id.value]
-                                if (prev != null) delta += prev - c.position.y
-                                second[c.id.value] = c.position.y
-                                c.consume()
+                            // 按住把手拖选时，第二根手指可以用来滚屏（那时滚动条被我们接住了）
+                            if (active) {
+                                var delta = 0f
+                                for (c in ev.changes) {
+                                    if (c.id == down.id) continue
+                                    if (!c.pressed) { second.remove(c.id.value); continue }
+                                    val prev = second[c.id.value]
+                                    if (prev != null) delta += prev - c.position.y
+                                    second[c.id.value] = c.position.y
+                                    c.consume()
+                                }
+                                if (delta != 0f) scroll.dispatchRawDelta(delta)
                             }
-                            if (delta != 0f) scroll.dispatchRawDelta(delta)
 
                             val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                             lastPos = ch.position
@@ -579,21 +586,15 @@ private fun PreviewTextBody(
 
                     // 抬手：把最终选区同步给外层（工具条、进入编辑时要用）
                     if (active) onSelection(curShown.value)
+                    else if (had && !moved) {
+                        // 点了一下（没拖）= 取消选中
+                        shown = TextRange.Zero
+                        onSelection(TextRange.Zero)
+                    }
                 }
             }
     ) {
-        Column(
-            Modifier.fillMaxSize().verticalScroll(scroll)
-                .pointerInput(Unit) {
-                    // 点空白（或点工具条以外的地方）＝取消选中
-                    detectTapGestures {
-                        if (!curShown.value.collapsed) {
-                            shown = TextRange.Zero
-                            onSelection(TextRange.Zero)
-                        }
-                    }
-                }
-        ) {
+        Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
             Text(
                 text = text,
                 style = MaterialTheme.typography.bodyMedium.copy(
@@ -626,28 +627,31 @@ private fun PreviewTextBody(
                 }
             )
         }
-        if (!selection.collapsed) {
-            val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-            Surface(
-                color = SurfaceDark, shadowElevation = 6.dp, shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)
+    }
+
+    if (!selection.collapsed) {
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        Surface(color = SurfaceDark, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = {
-                        val s0 = curShown.value
-                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(text.substring(s0.min, s0.max)))
-                    }) { Text("复制", fontSize = 12.sp, color = BrandBlue) }
-                    TextButton(onClick = {
-                        shown = TextRange(0, text.length)
-                        onSelection(TextRange(0, text.length))
-                    }) { Text("全选", fontSize = 12.sp, color = BrandBlue) }
-                    TextButton(onClick = {
-                        shown = TextRange.Zero
-                        onSelection(TextRange.Zero)
-                    }) { Text("取消", fontSize = 12.sp, color = TextDim) }
-                }
+                TextButton(onClick = {
+                    val s0 = curShown.value
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(text.substring(s0.min, s0.max)))
+                }) { Text("复制", fontSize = 13.sp, color = BrandBlue) }
+                TextButton(onClick = {
+                    shown = TextRange(0, text.length)
+                    onSelection(TextRange(0, text.length))
+                }) { Text("全选", fontSize = 13.sp, color = BrandBlue) }
+                TextButton(onClick = {
+                    shown = TextRange.Zero
+                    onSelection(TextRange.Zero)
+                }) { Text("取消", fontSize = 13.sp, color = TextDim) }
             }
         }
+    }
     }
 }
 
