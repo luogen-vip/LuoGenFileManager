@@ -29,7 +29,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -681,7 +685,7 @@ fun FileRow(
         Modifier
             .fillMaxWidth()
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
+            .padding(start = 14.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (selectionMode) {
@@ -705,7 +709,7 @@ fun FileRow(
                 }
             }
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -738,9 +742,9 @@ fun FileRow(
 /**
  * 列表副标题：大小 / 版本 / 类型 / 时间。
  *
- * 版本号单独成段，占用和后半段同等的权重：
- * 短版本号（1.0.7 这种）永远是整段显示，只有真的长到一行放不下才会省略，
- * 不会再出现“版本 1.0…”这种明明还有空白却只露一位的截断。
+ * 不再交给 Text 的 ellipsis 去猜——那样会在“版本 2.…”就断掉，明明后面还空着一截。
+ * 这里先用 TextMeasurer 按真实字号量宽度：一段一段往里塞，塞不下时再把这一段
+ * 一个字一个字地退，退到刚好放下再补“…”；版本号只有在真的一个数字都放不下时才截。
  */
 @Composable
 fun SubtitleLine(item: FileItem) {
@@ -780,34 +784,48 @@ fun SubtitleLine(item: FileItem) {
     }
 
     val showVer = ver.isNotEmpty() && (pkgEntry || isPkg)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        if (!showVer) {
-            Text(
-                (listOf(lead) + tailParts).filter { it.isNotEmpty() }.joinToString(" · "),
-                color = TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
-            )
-        } else {
-            // 版本号不参与“平分剩余空间”：先按它自己的宽度完整排，
-            // 只有它自己真的长到放不下才省略；后面的类型/时间吃剩下的空间。
-            if (lead.isNotEmpty()) {
-                Text(lead, color = TextDim, fontSize = 12.sp, maxLines = 1, softWrap = false)
-            }
-            Text(
-                (if (lead.isEmpty()) "版本 " else " · 版本 ") + ver,
-                color = TextDim, fontSize = 12.sp, maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (tailParts.isNotEmpty()) {
-                Text(
-                    " · " + tailParts.joinToString(" · "),
-                    color = TextDim, fontSize = 12.sp, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-            }
-        }
+    val segs = ArrayList<String>(4)
+    if (lead.isNotEmpty()) segs.add(lead)
+    if (showVer) segs.add("版本 $ver")
+    segs.addAll(tailParts)
+
+    val style = TextStyle(fontSize = 12.sp, color = TextDim)
+    BoxWithConstraints {
+        val measurer = rememberTextMeasurer(cacheSize = 128)
+        val maxPx = constraints.maxWidth
+        val shown = remember(segs, maxPx) { fitSubtitle(measurer, style, segs, maxPx) }
+        Text(shown, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip)
     }
+}
+
+/** 量一段文字排成一行要占多少像素。 */
+private fun textWidthPx(m: TextMeasurer, st: TextStyle, s: String): Int =
+    m.measure(AnnotatedString(s), st, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip).size.width
+
+/**
+ * 把几段文字按优先级塞进一行：
+ * 整段放得下就整段放；某段放不下时，把这一段从尾部一个字一个字地退，
+ * 退到刚好放下再补“…”；这样省略号永远出现在真正放不下的那个字上，不会提前。
+ */
+private fun fitSubtitle(m: TextMeasurer, st: TextStyle, segs: List<String>, maxPx: Int): String {
+    if (maxPx <= 0) return ""
+    val parts = segs.filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return ""
+    var head = ""
+    for (seg in parts) {
+        val cand = if (head.isEmpty()) seg else "$head · $seg"
+        if (textWidthPx(m, st, cand) <= maxPx) {
+            head = cand
+            continue
+        }
+        val sep = if (head.isEmpty()) "" else " · "
+        for (n in seg.length - 1 downTo 1) {
+            val t = head + sep + seg.substring(0, n) + "…"
+            if (textWidthPx(m, st, t) <= maxPx) return t
+        }
+        return if (head.isEmpty()) "…" else head + sep + "…"
+    }
+    return head
 }
 
 @Composable
