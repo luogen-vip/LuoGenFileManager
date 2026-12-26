@@ -101,17 +101,43 @@ class FileHubProvider : DocumentsProvider() {
     // ---------------- 根目录 ----------------
 
     override fun queryRoots(projection: Array<out String>?): Cursor {
-        val cols = projection ?: arrayOf(
+        val base = projection ?: arrayOf(
             Root.COLUMN_ROOT_ID, Root.COLUMN_DOCUMENT_ID, Root.COLUMN_TITLE,
             Root.COLUMN_FLAGS, Root.COLUMN_ICON, Root.COLUMN_SUMMARY, Root.COLUMN_AVAILABLE_BYTES
         )
+        // 一定要带上 mime_types 列：告诉系统“这个来源什么类型都能给”。
+        // 少了它，带类型过滤的“打开文档”里这个来源会被系统判成不支持该类型而不列出来。
+        val cols = if (base.contains(Root.COLUMN_MIME_TYPES)) base
+        else (base.toList() + Root.COLUMN_MIME_TYPES).toTypedArray()
         val c = MatrixCursor(cols)
         val primary = Environment.getExternalStorageDirectory()
-        // 主存储不再注册成系统 DocumentsUI 的来源：否则「打开文档」里会出现
-        // 「罗根文件管家 手机存储」，点它进的是系统自带文件网格，不是罗根界面，
-        // 只有点右边箭头才会拉起 PickActivity。去掉这个 root 后，系统列表里
-        // 只保留罗根自己的选择入口，点一下就直接进罗根。
-        // provider 仍保留，用于 PickActivity 给外部应用返回 content:// 地址。
+        // 主存储必须注册成系统 DocumentsUI 的一个来源：
+        // 别的 App 用 ACTION_OPEN_DOCUMENT + 类型过滤（选图片、选 PDF）时，系统是拿
+        // 提供方的 root 列表当侧边栏的；之前只注册了 SD 卡那一卷，没有 SD 卡的手机上
+        // 侧栏里就完全没有“罗根文件管家”，于是“一有过滤就看不到我们”。
+        // 点这个来源进的是系统渲染的文件网格（所有 DocumentsProvider 都这样），
+        // 但文件是罗根这边给的，选中后同样直接交出 content:// 地址。
+        try {
+            val pid = encode(primary)
+            val names = c.columnNames
+            val row = c.newRow()
+            // 调用方要的列不一定齐全，缺的列直接跳过——不能让某一列不存在把整个来源搞没
+            fun put(k: String, v: Any?) {
+                if (names.contains(k)) row.add(k, v)
+            }
+            put(Root.COLUMN_ROOT_ID, ROOT_ID + ":primary")
+            put(Root.COLUMN_DOCUMENT_ID, pid)
+            put(Root.COLUMN_TITLE, "罗根文件管家")
+            put(Root.COLUMN_SUMMARY, "手机存储 · 全部文件")
+            put(Root.COLUMN_ICON, com.luogen.filehub.R.mipmap.ic_launcher)
+            put(
+                Root.COLUMN_FLAGS,
+                Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD
+            )
+            put(Root.COLUMN_MIME_TYPES, "*/*")
+            put(Root.COLUMN_AVAILABLE_BYTES, primary.usableSpace)
+        } catch (_: Throwable) {
+        }
         // SD 卡等第二存储卷也单独列一个来源，方便直接选
         try {
             val sm = context?.getSystemService(StorageManager::class.java)
@@ -133,12 +159,76 @@ class FileHubProvider : DocumentsProvider() {
                         .add(Root.COLUMN_SUMMARY, v.getDescription(context))
                         .add(Root.COLUMN_ICON, com.luogen.filehub.R.mipmap.ic_launcher)
                         .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_CREATE or Root.FLAG_SUPPORTS_IS_CHILD or Root.FLAG_LOCAL_ONLY)
+                        .add(Root.COLUMN_MIME_TYPES, "*/*")
                         .add(Root.COLUMN_AVAILABLE_BYTES, dir.usableSpace)
                 }
             }
         } catch (_: Throwable) {
         }
         return c
+    }
+
+    /**
+     * 系统选择器带类型过滤时会走这个重载（queryArgs 里塞 MIME 类型）。
+     * 以前只实现老的重载＝把整目录都丢出去，选图片时 PDF、压缩包也照样列出来；
+     * 这里按调用方要的类型过滤，但文件夹永远保留（不然没法往下翻）。
+     */
+    override fun queryChildDocuments(
+        parentDocumentId: String,
+        projection: Array<out String>?,
+        queryArgs: android.os.Bundle?
+    ): Cursor {
+        val wanted = mimeFilterOf(queryArgs)
+        if (wanted.isEmpty()) return queryChildDocuments(parentDocumentId, projection, null as String?)
+        val parent = fileOf(parentDocumentId)
+        val c = MatrixCursor(withSummary(projection))
+        val list = try { parent.listFiles()?.toList() ?: emptyList() } catch (_: Throwable) { emptyList() }
+        list.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })).forEach {
+            try {
+                if (!it.isDirectory) {
+                    val m = mimeOf(it)
+                    if (!mimeMatches(m, wanted)) return@forEach
+                }
+                includeFile(c, it)
+            } catch (_: Throwable) {}
+        }
+        return c
+    }
+
+    /** 从 queryArgs 里把调用方要的 MIME 类型捞出来（不同系统版本用的键不一样，都试一遍）。 */
+    private fun mimeFilterOf(args: android.os.Bundle?): List<String> {
+        if (args == null) return emptyList()
+        val keys = arrayOf(
+            "android:query-arg-mime-types",                 // ContentResolver.QUERY_ARG_MIME_TYPES
+            "android.content.extra.MIME_TYPES",             // DocumentsContract.EXTRA_MIME_TYPES
+            android.content.Intent.EXTRA_MIME_TYPES         // "android.intent.extra.MIME_TYPES"
+        )
+        val out = ArrayList<String>(4)
+        for (k in keys) {
+            val arr = try { args.getStringArray(k) } catch (_: Throwable) { null } ?: continue
+            for (t in arr) {
+                val v = t.trim()
+                if (v.isNotEmpty() && v != "*/*" && !out.contains(v)) out.add(v)
+            }
+        }
+        return out
+    }
+
+    /** 支持“大类通配”、具体类型（image/png）、application/pdf 这三种写法。 */
+    private fun mimeMatches(docMime: String, wanted: List<String>): Boolean {
+        if (wanted.isEmpty()) return true
+        val m = docMime.lowercase()
+        for (p in wanted) {
+            val q = p.lowercase()
+            when {
+                q == "*/*" -> return true
+                q.endsWith("/*") -> if (m.startsWith(q.removeSuffix("*"))) return true
+                q == m -> return true
+                // 系统给的 application/octet-stream 通常意思是“未知类型，别按类型卡我”
+                q == "application/octet-stream" -> return true
+            }
+        }
+        return false
     }
 
     // ---------------- 单个文档 ----------------
