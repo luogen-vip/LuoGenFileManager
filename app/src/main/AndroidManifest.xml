@@ -77,17 +77,41 @@
             android:exported="true"
             android:theme="@style/Theme.LuoGenFileManager"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|uiMode|density|fontScale|locale|layoutDirection|touchscreen|colorMode">
+            <!-- 带类型：*/* 之外再把各大类显式列一遍。少数 ROM 的选择器做匹配时不认 */* 的通配，
+                 只认具体类型段，漏了这几条，一有过滤（选图片/PDF/视频）我们就被过滤掉。 -->
             <intent-filter android:priority="1000">
                 <action android:name="android.intent.action.GET_CONTENT" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.OPENABLE" />
                 <data android:mimeType="*/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="application/*" />
+            </intent-filter>
+            <!-- 不带类型：有些 App 只往 EXTRA_MIME_TYPES 里塞类型、intent.getType() 是空的。
+                 类型为空的请求只匹配“不带 data 的过滤器”，少这一条我们整个不出现。 -->
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.GET_CONTENT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
             </intent-filter>
             <intent-filter android:priority="1000">
                 <action android:name="android.intent.action.OPEN_DOCUMENT" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.OPENABLE" />
                 <data android:mimeType="*/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="audio/*" />
+                <data android:mimeType="text/*" />
+                <data android:mimeType="application/*" />
+            </intent-filter>
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.OPEN_DOCUMENT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
             </intent-filter>
         </activity>
 
