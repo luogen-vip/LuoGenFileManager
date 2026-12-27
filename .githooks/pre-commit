@@ -1,0 +1,16 @@
+#!/bin/sh
+# 本仓库只允许一个身份提交：luogen-vip <luogen-vip@users.noreply.github.com>
+# 以前有 18 个提交用了 luogen@users.noreply.github.com，被 GitHub 记到另一个同名账号上；
+# 这个钩子从源头挡住，邮箱不对就直接拒绝提交。
+ident=$(git var GIT_AUTHOR_IDENT 2>/dev/null)
+case "$ident" in
+  *"<luogen-vip@users.noreply.github.com>"*) exit 0 ;;
+esac
+echo "" >&2
+echo "  ✗ 提交被拒绝：当前提交身份是" >&2
+echo "    $ident" >&2
+echo "  本仓库只允许 luogen-vip <luogen-vip@users.noreply.github.com>" >&2
+echo "  先执行： git config user.name luogen-vip" >&2
+echo "          git config user.email luogen-vip@users.noreply.github.com" >&2
+echo "" >&2
+exit 1
