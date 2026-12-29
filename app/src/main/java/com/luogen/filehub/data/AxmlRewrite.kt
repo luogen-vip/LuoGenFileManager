@@ -39,8 +39,12 @@ object AxmlRewrite {
         val warnings: List<String>
     )
 
-    fun rewrite(manifest: ByteArray, req: Request): Result? {
-        if (manifest.size < 32 || u16(manifest, 0) != CHUNK_XML) return null
+    fun rewrite(manifest: ByteArray, req: Request, debug: Boolean = false): Result? {
+        fun bail(why: String): Result? {
+            if (debug) println("AXML_RETURN=$why")
+            return null
+        }
+        if (manifest.size < 32 || u16(manifest, 0) != CHUNK_XML) return bail("不是二进制 XML")
 
         // ---- 1. 定位字符串池 ----
         var poolAt = -1
@@ -50,18 +54,18 @@ object AxmlRewrite {
             val t = u16(manifest, p)
             val hs = u16(manifest, p + 2)
             val cs = u32(manifest, p + 4).toInt()
-            if (hs < 8 || cs < hs || p + cs > manifest.size) return null
+            if (hs < 8 || cs < hs || p + cs > manifest.size) return bail("池定位时 chunk 非法@$p")
             if (t == CHUNK_STRING_POOL) { poolAt = p; poolSize = cs; break }
             p += cs
         }
-        if (poolAt < 0) return null
+        if (poolAt < 0) return bail("没有字符串池")
 
         val strCount = u32(manifest, poolAt + 8).toInt()
         val styleCount = u32(manifest, poolAt + 12).toInt()
         val flags = u32(manifest, poolAt + 16)
         val stringsStart = u32(manifest, poolAt + 20).toInt()
         val stylesStart = u32(manifest, poolAt + 24).toInt()
-        if (strCount <= 0 || strCount > 300000 || stringsStart <= 0 || stringsStart >= poolSize) return null
+        if (strCount <= 0 || strCount > 300000 || stringsStart <= 0 || stringsStart >= poolSize) return bail("池头字段异常 sc=" + strCount + " ss=" + stringsStart + " ps=" + poolSize)
         val utf8 = (flags and 0x100L) != 0L
 
         val oldStrings = ArrayList<String>(strCount)
@@ -75,7 +79,7 @@ object AxmlRewrite {
             )
         }
 
-        val oldPkg = readPackage(manifest, poolAt, poolSize, oldStrings) ?: return null
+        val oldPkg = readPackage(manifest, poolAt, poolSize, oldStrings) ?: return bail("读不到 package 属性")
         val newPkg = req.newPackage
 
         // ---- 2. 第一遍扫描：只统计「要不要改」「要新增哪些字符串」 ----
@@ -89,15 +93,21 @@ object AxmlRewrite {
         refRenames.keys.forEach { need.add(refRenames[it]!!) }
 
         // ---- 3. 重建字符串池（新串追加在尾部，旧下标不动）----
+        // 结构是 [头部][偏移表][字符串数据][样式数据]，所有偏移都是「相对字符串池起点」的。
+        // 必须统一用绝对位置来切文件：之前把相对偏移(stylesStart/poolSize)和绝对位置(poolAt+poolSize)
+        // 混着比，结果在池子后面多抄了 8 个字节（那是下一个 chunk 的开头），
+        // 池长度字段却没把这 8 字节算进去 —— 系统解析器一到这就崩，我们自己的解析器太宽松看不出来。
+        val strStartAbs = poolAt + stringsStart
+        val strEndAbs = if (styleCount > 0 && stylesStart in 1..poolSize) poolAt + stylesStart else poolAt + poolSize
         val additions = ArrayList<Pair<String, Int>>()
         val addedBytes = ArrayList<ByteArray>()
         val addedRel = ArrayList<Int>()
         var addLen = 0
-        val baseRel = (poolSize - stringsStart).toLong()
-        for (s in need) {
+        val baseRel = (strEndAbs - strStartAbs).toLong()
+        for (x in need) {
             val idx = strCount + additions.size
-            val enc = if (utf8) encUtf8(s) else encUtf16(s)
-            additions.add(s to idx)
+            val enc = if (utf8) encUtf8(x) else encUtf16(x)
+            additions.add(x to idx)
             addedBytes.add(enc)
             addedRel.add((baseRel + addLen).toInt())
             addLen += enc.size
@@ -106,7 +116,10 @@ object AxmlRewrite {
         additions.forEach { indexOf[it.first] = it.second }
 
         val poolExtra = additions.size * 4
-        val newPoolSize = poolSize + poolExtra + addLen
+        var newPoolSize = poolSize + poolExtra + addLen
+        while (newPoolSize % 4 != 0) newPoolSize++          // 池子长度补到 4 字节，后面 chunk 才不会从奇数偏移开始
+        val pad = newPoolSize - (poolSize + poolExtra + addLen)
+
         val pool = ByteArrayOutputStream(newPoolSize)
         w16(pool, CHUNK_STRING_POOL)
         w16(pool, u16(manifest, poolAt + 2))
@@ -115,14 +128,19 @@ object AxmlRewrite {
         w32(pool, styleCount.toLong())
         w32(pool, flags)
         w32(pool, (stringsStart + poolExtra).toLong())
-        w32(pool, if (stylesStart == 0) 0L else (stylesStart + poolExtra).toLong())
+        w32(pool, if (stylesStart == 0) 0L else (stylesStart + poolExtra + addLen).toLong())
         pool.write(manifest, poolAt + 28, strCount * 4)      // 旧偏移，原样
         addedRel.forEach { w32(pool, it.toLong()) }          // 新偏移
         val midStart = poolAt + 28 + strCount * 4
-        val midLen = (poolAt + poolSize) - midStart
-        if (midLen > 0) pool.write(manifest, midStart, midLen) // 字符串数据 + 样式数据
-        addedBytes.forEach { pool.write(it) }
+        if (strStartAbs > midStart) pool.write(manifest, midStart, strStartAbs - midStart)  // 表与数据间的空隙
+        pool.write(manifest, strStartAbs, strEndAbs - strStartAbs)                          // 旧字符串数据
+        addedBytes.forEach { pool.write(it) }                                               // 新字符串
+        if (strEndAbs < poolAt + poolSize) pool.write(manifest, strEndAbs, poolAt + poolSize - strEndAbs)  // 样式数据
+        repeat(pad) { pool.write(0) }
         val poolBytes = pool.toByteArray()
+        if (poolBytes.size != newPoolSize) throw IllegalStateException("字符串池拼装长度对不上：${poolBytes.size} != $newPoolSize")
+
+        if (debug) println("POOL sc=$strCount add=${additions.size} addLen=$addLen newPool=$newPoolSize bytes=${poolBytes.size}")
 
         // ---- 4. 拼回整份清单 ----
         val out = ByteArrayOutputStream(manifest.size + poolBytes.size)
@@ -131,6 +149,7 @@ object AxmlRewrite {
         out.write(manifest, poolAt + poolSize, manifest.size - (poolAt + poolSize))
         val nm = out.toByteArray()
         put32(nm, 4, nm.size.toLong())                        // XML chunk 的总长度
+        if (debug) println("NM size=${nm.size} u16@8=${u16(nm,8)} cs@12=${u32(nm,12)}")
 
         // ---- 5. 第二遍：定点改属性 ----
         val strings = oldStrings                            // 属性名/标签名都是旧串，下标没变
@@ -144,6 +163,7 @@ object AxmlRewrite {
             if (hs < 8 || cs < hs || q + cs > nm.size) break
             if (t == CHUNK_START_ELEMENT) {
                 val tag = strings.getOrNull(u32(nm, q + 20).toInt()).orEmpty()
+                if (debug) println("P2 q=$q tag=$tag hs=$hs cs=$cs")
                 val attrStart = u16(nm, q + 24)
                 val attrSize = u16(nm, q + 26)
                 val attrCount = u16(nm, q + 28)
@@ -185,12 +205,69 @@ object AxmlRewrite {
             q += cs
         }
 
-        if (newPkg != null && !hit[0]) return null
+        if (newPkg != null && !hit[0]) return bail("没找到 manifest 的 package 属性")
         if (req.newVersionName != null && !hit[1]) warnings.add("原包没写版本名，这一项没改")
         if (req.newVersionCode != null && !hit[2]) warnings.add("原包没写版本号，这一项没改")
         if (req.newLabel != null && !hit[3]) warnings.add("应用名不在 application 上，这一项没改")
 
         return Result(nm, oldPkg, warnings)
+    }
+
+    /**
+     * 结构自检：把改完的清单当「别人写的文件」重新读一遍。
+     * 系统解析器和 aapt 都是这么读的，这里先自己把关，出问题能说出具体哪一步不对，
+     * 而不是只给一句「系统解析不了」。
+     */
+    fun selfCheck(b: ByteArray): String? {
+        if (b.size < 32) return "清单太小"
+        if (u16(b, 0) != CHUNK_XML) return "不是二进制 XML"
+        if (u32(b, 4).toInt() != b.size) return "XML 总长度字段 ${u32(b, 4)} 与实际 ${b.size} 不一致"
+
+        val poolAt = 8
+        if (u16(b, poolAt) != CHUNK_STRING_POOL) return "第一个 chunk 不是字符串池"
+        val poolSize = u32(b, poolAt + 4).toInt()
+        if (poolSize <= 28 || poolAt + poolSize > b.size) return "字符串池长度不合法 ($poolSize)"
+        if (poolSize % 4 != 0) return "字符串池长度 $poolSize 不是 4 的倍数"
+        val strCount = u32(b, poolAt + 8).toInt()
+        if (strCount <= 0 || strCount > 300000) return "字符串数量异常 ($strCount)"
+        val flags = u32(b, poolAt + 16)
+        val utf8 = (flags and 0x100L) != 0L
+        val stringsStart = u32(b, poolAt + 20).toInt()
+        val stylesStart = u32(b, poolAt + 24).toInt()
+        if (stringsStart <= 0 || stringsStart >= poolSize) return "字符串数据起点不合法 ($stringsStart)"
+        if (28 + strCount * 4 > stringsStart) return "偏移表压到了字符串数据上"
+        if (stylesStart != 0 && (stylesStart <= stringsStart || stylesStart >= poolSize)) {
+            return "样式数据起点不合法 ($stylesStart)"
+        }
+
+        var prev = -1
+        for (i in 0 until strCount) {
+            val off = u32(b, poolAt + 28 + i * 4).toInt()
+            if (off < 0 || stringsStart + off >= poolSize) return "第 $i 个字符串偏移越界 ($off)"
+            if (off < prev) return "第 $i 个字符串偏移没有递增"
+            prev = off
+            val at = poolAt + stringsStart + off
+            val str = try {
+                if (utf8) utf8String(b, at) else utf16String(b, at)
+            } catch (t: Throwable) {
+                return "第 $i 个字符串读不出来"
+            }
+            if (str.indexOf('\u0000') >= 0) return "第 $i 个字符串含 NUL"
+        }
+
+        var p = 8
+        var chunks = 0
+        while (p + 8 <= b.size) {
+            val hs = u16(b, p + 2)
+            val cs = u32(b, p + 4).toInt()
+            if (hs < 8 || cs < hs || p + cs > b.size) return "chunk@$p 长度不合法 (size=$cs)"
+            if (cs % 4 != 0) return "chunk@$p 长度 $cs 不是 4 的倍数"
+            p += cs
+            chunks++
+        }
+        if (p != b.size) return "chunk 链没铺满整个文件（停在 $p / ${b.size}）"
+        if (chunks < 3) return "chunk 数量太少 ($chunks)"
+        return null
     }
 
     private fun requestStrings(req: Request): List<String> =
@@ -235,6 +312,15 @@ object AxmlRewrite {
 
     private fun attrKey(tag: String, attr: String, value: String) = "$tag|$attr|$value"
 
+    /** 类名得是 com.a.B$C 这种，逐段合法才敢写进清单 */
+    private fun isClassName(s: String): Boolean {
+        if (s.length > 300) return false
+        return s.split('.').all { p ->
+            p.isNotEmpty() && (p[0].isLetter() || p[0] == '_' || p[0] == '$') &&
+                p.all { it.isLetterOrDigit() || it == '_' || it == '$' }
+        }
+    }
+
     /** 这些属性值是「类名」，相对写法要按旧包名补全 */
     private fun isClassAttr(tag: String, attr: String): Boolean = when (tag) {
         "application" -> attr == "name" || attr == "backupAgent" ||
@@ -267,11 +353,16 @@ object AxmlRewrite {
         // 类根本不存在，装是能装上，一点开就 ClassNotFoundException。
         // 所以改包名时必须先把相对类名补成完整类名（旧包名.原类名），类名本身不动。
         if (isClassAttr(tag, attr)) {
-            return when {
+            // 资源引用（@string/xxx）、URI、带分隔符的都不是类名，别动，动了就是「组件名非法」
+            if (value.startsWith("@") || value.contains('/') || value.contains(':') ||
+                value.contains(';') || value.contains(' ')
+            ) return null
+            val v = when {
                 value.startsWith(".") -> oldPkg + value
                 !value.contains('.') -> "$oldPkg.$value"
-                else -> null      // 已经是绝对类名，类还在包里，保持原样
+                else -> return null      // 已经是绝对类名，类还在包里，保持原样
             }
+            return if (isClassName(v)) v else null
         }
         if (attr == "name" && (tag == "permission" || tag == "permission-tree" ||
                 tag == "uses-permission" || tag == "uses-permission-sdk-23")) {

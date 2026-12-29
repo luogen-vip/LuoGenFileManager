@@ -39,9 +39,13 @@ class RepackJvmTest {
                 newVersionCode = 999L,
                 newLabel = "罗根克隆版",
                 renamePackageRefs = true
-            )
+            ),
+            debug = true
         )
         assertTrue("清单改写失败", r != null)
+        val bad = AxmlRewrite.selfCheck(r!!.bytes)
+        println("SELFCHECK=${bad ?: "OK"}")
+        assertTrue("清单结构自检失败: $bad", bad == null)
         println("WARN=${r!!.warnings} OLDPKG=${r.oldPackage} NEWLEN=${r.bytes.size}")
 
         val g = KeyPairGenerator.getInstance("RSA")

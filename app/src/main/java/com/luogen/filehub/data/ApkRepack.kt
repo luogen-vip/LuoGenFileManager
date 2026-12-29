@@ -143,6 +143,11 @@ object ApkRepack {
             ApkSignV1.sign(src, mapOf("AndroidManifest.xml" to res.bytes), key, cert)
         } else emptyMap()
 
+        // 清单结构自检：把改完的清单当外来文件重读一遍，有问题立刻说出原因
+        AxmlRewrite.selfCheck(res.bytes)?.let {
+            throw IllegalStateException("改完的清单结构不对（$it），已放弃这次输出")
+        }
+
         onStep("重铺 zip（保留原压缩数据与对齐）…")
         ApkZip.rebuild(
             src = src,
@@ -197,8 +202,19 @@ object ApkRepack {
         } catch (t: Throwable) {
             null
         }
-        if (pmInfo == null) throw IllegalStateException("改完的包系统都解析不了（清单被改坏），已丢弃")
-        if (opts.newPackage != null && pmInfo.packageName != opts.newPackage) {
+        if (pmInfo == null) {
+            // 对照实验：系统解析不了「我们改的包」时，先看它能不能解析「原包」。
+            // 原包也解析不了，说明是这个包本身的特殊形态，不该算我们的错，照常出包并提示。
+            val pmOld = try { ctx.packageManager.getPackageArchiveInfo(src.absolutePath, 0) } catch (t: Throwable) { null }
+            if (pmOld == null) {
+                warnings.add("系统解析器读不出这个包（原包同样读不出），已按原样生成，装不上的话把这个 APK 发我")
+            } else {
+                throw IllegalStateException(
+                    "改完的包系统解析不了，但原包能解析——是我们改清单改坏了。" +
+                        "清单结构自检已通过，说明这个包的清单形态特殊，请把这一个 APK 发我，我针对它修"
+                )
+            }
+        } else if (opts.newPackage != null && pmInfo.packageName != opts.newPackage) {
             throw IllegalStateException("改完的包名是 ${pmInfo.packageName}，不是 ${opts.newPackage}")
         }
 
