@@ -1,5 +1,6 @@
 package com.luogen.filehub
 
+import com.luogen.filehub.data.ApkSignV1
 import com.luogen.filehub.data.ApkSignV2
 import com.luogen.filehub.data.ApkZip
 import com.luogen.filehub.data.AxmlRewrite
@@ -42,15 +43,25 @@ class RepackJvmTest {
         assertTrue("清单改写失败", r != null)
         println("WARN=${r!!.warnings} OLDPKG=${r.oldPackage} NEWLEN=${r.bytes.size}")
 
-        val work = File(outDir, "jvm-out.apk")
-        if (work.exists()) work.delete()
-        ApkZip.rebuild(src, work, mapOf("AndroidManifest.xml" to r.bytes), { ApkZip.isSignatureFile(it) })
-
         val g = KeyPairGenerator.getInstance("RSA")
         g.initialize(2048)
         val kp = g.generateKeyPair()
         val cert = SelfCert.make(kp, "LuoGen Clone Test")
         println("CERT=${cert.subjectX500Principal} FP=${SelfCert.fingerprint(cert)}")
+
+        // v1 签名文件要先于重铺算出来（真实流程里也是这么排的）
+        val v1 = ApkSignV1.sign(src, mapOf("AndroidManifest.xml" to r.bytes), kp.private, cert)
+        println("V1FILES=${v1.keys} MANIFEST=${v1["META-INF/MANIFEST.MF"]?.size} SF=${v1["META-INF/CERT.SF"]?.size} RSA=${v1["META-INF/CERT.RSA"]?.size}")
+
+        val work = File(outDir, "jvm-out.apk")
+        if (work.exists()) work.delete()
+        ApkZip.rebuild(
+            src,
+            work,
+            mapOf("AndroidManifest.xml" to r.bytes),
+            { ApkZip.isSignatureFile(it) },
+            v1
+        )
         ApkSignV2.sign(work, kp.private, cert)
 
         val info = ManifestPeek.read(work)

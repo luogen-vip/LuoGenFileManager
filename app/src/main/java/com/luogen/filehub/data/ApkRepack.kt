@@ -20,7 +20,9 @@ object ApkRepack {
         /** 把挂在旧包名下的 provider authorities / 自定义权限一起改名（共存必须，默认开） */
         val renameRefs: Boolean = true,
         /** true=每次随机新签名；false=用内置的固定密钥 */
-        val randomKey: Boolean = false
+        val randomKey: Boolean = false,
+        /** 同时写 v1（JAR）签名。老安卓和部分国产 ROM 只认 v1，缺了会「解析包时出现问题」 */
+        val v1: Boolean = true
     )
 
     data class Outcome(
@@ -42,14 +44,26 @@ object ApkRepack {
         }
     }
 
-    /** 给一个建议的新包名：旧包名后面挂一小段随机后缀 */
-    fun suggestPackage(oldPkg: String): String {
-        val alphabet = "abcdefghijklmnopqrstuvwxyz"
-        var tail = ""
-        val r = java.util.Random()
-        repeat(6) { tail += alphabet[r.nextInt(alphabet.length)] }
+    /**
+     * 给一个建议的新包名：旧包名后面挂一段随机后缀。
+     *
+     * 后缀用 8 位 a-z0-9（36^8 空间），并且避开已经装在机器上的包名、避开 current 本身，
+     * 免得"随机"两个字点下去看着没反应（同毫秒算出来是同一个串）。
+     */
+    fun suggestPackage(
+        oldPkg: String,
+        current: String? = null,
+        installed: (String) -> Boolean = { false }
+    ): String {
         val base = oldPkg.ifBlank { "com.luogen.clone" }
-        return "$base.x$tail"
+        val alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+        val r = java.security.SecureRandom()
+        while (true) {
+            val sb = StringBuilder(10)
+            repeat(8) { sb.append(alphabet[r.nextInt(alphabet.length)]) }
+            val mine = "$base.x$sb"
+            if (mine != current && !installed(mine)) return mine
+        }
     }
 
     /** XAPK / APKS / APKM 这类容器：挑出里面的 base 主包 */
@@ -97,20 +111,30 @@ object ApkRepack {
         val warnings = ArrayList<String>(res.warnings)
 
         val work = File(outDir, ".repack-${System.currentTimeMillis()}.apk")
-        onStep("重铺 zip（保留原压缩数据与对齐）…")
-        ApkZip.rebuild(
-            src = src,
-            dst = work,
-            replace = mapOf("AndroidManifest.xml" to res.bytes),
-            drop = { ApkZip.isSignatureFile(it) }
-        )
 
-        onStep(if (opts.randomKey) "生成随机签名并签名…" else "用内置签名签名…")
+        onStep(if (opts.randomKey) "生成随机签名密钥…" else "读取签名密钥…")
         val (key, cert) = if (opts.randomKey) {
             ApkSignKey.fresh(opts.newLabel ?: res.oldPackage)
         } else {
             ApkSignKey.builtIn(ctx)
         }
+
+        // v1 必须在重铺之前算：它要对每个条目的内容做摘要（清单换成新的）
+        val v1Files = if (opts.v1) {
+            onStep("算 v1 签名（逐条目摘要）…")
+            ApkSignV1.sign(src, mapOf("AndroidManifest.xml" to res.bytes), key, cert)
+        } else emptyMap()
+
+        onStep("重铺 zip（保留原压缩数据与对齐）…")
+        ApkZip.rebuild(
+            src = src,
+            dst = work,
+            replace = mapOf("AndroidManifest.xml" to res.bytes),
+            drop = { ApkZip.isSignatureFile(it) },
+            add = v1Files
+        )
+
+        onStep("写 v2 签名…")
         ApkSignV2.sign(work, key, cert)
 
         onStep("回读校验…")

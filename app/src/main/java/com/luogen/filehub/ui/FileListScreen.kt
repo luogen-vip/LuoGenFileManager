@@ -886,7 +886,10 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                 batchInstall = selItems
                             }
                         },
-                    ) + listOfNotNull(apkViewAction()) + listOf(
+                    ) + listOfNotNull(apkViewAction()) + listOfNotNull(
+                        // 只对单个安装包给「改包共存」：一次改多个没意义，也容易改乱
+                        if (selItems.size == 1) ActionSpec("改包共存", Icons.Filled.Tune) { repackTarget = selItems[0] } else null
+                    ) + listOf(
                         ActionSpec("分享", Icons.Filled.Share) { FileOps.share(ctx, selItems) },
                         ActionSpec("复制", Icons.Filled.ContentCopy) { showCopy = true },
                         ActionSpec("移动", Icons.Filled.DriveFileMove) { showMove = true },

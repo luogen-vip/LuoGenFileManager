@@ -99,9 +99,16 @@ object ApkZip {
     /**
      * 重新铺一遍 zip。
      * @param replace 条目名 → 新内容（未压缩）。写进去时按 DEFLATED 存
+     * @param add     额外要追加的条目（比如 v1 签名需要的 META-INF/MANIFEST.MF 等）
      * @param drop    是否丢掉这个条目
      */
-    fun rebuild(src: File, dst: File, replace: Map<String, ByteArray>, drop: (String) -> Boolean) {
+    fun rebuild(
+        src: File,
+        dst: File,
+        replace: Map<String, ByteArray>,
+        drop: (String) -> Boolean,
+        add: Map<String, ByteArray> = emptyMap()
+    ) {
         RandomAccessFile(src, "r").use { raf ->
             val e = eocd(raf) ?: throw IllegalStateException("这个包不是标准 zip，读不到目录区")
             val list = entries(raf, e)
@@ -132,70 +139,25 @@ object ApkZip {
                     }
                     val csize = if (repl != null) data.size.toLong() else en.csize
 
-                    // 名字
-                    val nameBytes = en.name.toByteArray(Charsets.UTF_8)
-                    val align = if (en.name.endsWith(".so", true)) 4096 else 4
-                    val baseLen = 30 + nameBytes.size
-                    // 用一个自定义 extra 字段把数据顶到对齐位置；extra 至少 4 字节（id 2 + 长度 2）
-                    val need = ((align - ((written + baseLen) % align)) % align).toInt()
-                    val extraLen = when {
-                        need == 0 -> 0
-                        need >= 4 -> need
-                        else -> need + align
-                    }
+                    written = writeOne(
+                        out = out, cd = cd, name = en.name, flags = en.flags and 0x08.inv(),
+                        method = method, time = en.time, date = en.date,
+                        crc = crc, csize = csize, usize = usize, written = written,
+                        data = if (repl != null) data else null, src = if (repl != null) null else en,
+                        raf = raf, buf = buf
+                    )
+                    count++
+                }
 
-                    val lho = written
-                    val hdr = ByteArray(baseLen + extraLen)
-                    put32(hdr, 0, SIG_LOCAL)
-                    put16(hdr, 4, 20)
-                    put16(hdr, 6, en.flags and 0x08.inv())     // 不用数据描述符，尺寸直接写死
-                    put16(hdr, 8, method)
-                    put16(hdr, 10, en.time)
-                    put16(hdr, 12, en.date)
-                    put32(hdr, 14, crc)
-                    put32(hdr, 18, csize)
-                    put32(hdr, 22, usize)
-                    put16(hdr, 26, nameBytes.size)
-                    put16(hdr, 28, extraLen)
-                    System.arraycopy(nameBytes, 0, hdr, 30, nameBytes.size)
-                    if (extraLen > 0) {
-                        put16(hdr, 30 + nameBytes.size, PAD_ID)
-                        put16(hdr, 32 + nameBytes.size, extraLen - 4)
-                    }
-                    out.write(hdr)
-                    written += hdr.size
-
-                    if (repl != null) {
-                        out.write(data)
-                        written += data.size
-                    } else {
-                        raf.seek(en.dataAt)
-                        var left = en.csize
-                        while (left > 0) {
-                            val n = minOf(left, buf.size.toLong()).toInt()
-                            raf.readFully(buf, 0, n)
-                            out.write(buf, 0, n)
-                            left -= n
-                            written += n
-                        }
-                    }
-
-                    // 中央目录项
-                    val cdHdr = ByteArray(46 + nameBytes.size)
-                    put32(cdHdr, 0, SIG_CD)
-                    put16(cdHdr, 4, 20)
-                    put16(cdHdr, 6, 20)
-                    put16(cdHdr, 8, en.flags and 0x08.inv())
-                    put16(cdHdr, 10, method)
-                    put16(cdHdr, 12, en.time)
-                    put16(cdHdr, 14, en.date)
-                    put32(cdHdr, 16, crc)
-                    put32(cdHdr, 20, csize)
-                    put32(cdHdr, 24, usize)
-                    put16(cdHdr, 28, nameBytes.size)
-                    put32(cdHdr, 42, lho)
-                    System.arraycopy(nameBytes, 0, cdHdr, 46, nameBytes.size)
-                    cd.write(cdHdr)
+                // 追加条目（v1 签名文件）：时间用 1980-01-01，够用且稳定
+                for ((name, body) in add) {
+                    val data = deflate(body)
+                    written = writeOne(
+                        out = out, cd = cd, name = name, flags = 0,
+                        method = 8, time = 0, date = 0x21,
+                        crc = crcOf(body), csize = data.size.toLong(), usize = body.size.toLong(),
+                        written = written, data = data, src = null, raf = raf, buf = buf
+                    )
                     count++
                 }
 
@@ -212,6 +174,89 @@ object ApkZip {
                 out.write(end)
             }
         }
+    }
+
+    /** 写一条本地头 + 数据 + 中央目录项，返回写完后的偏移 */
+    private fun writeOne(
+        out: RandomAccessFile,
+        cd: java.io.ByteArrayOutputStream,
+        name: String,
+        flags: Int,
+        method: Int,
+        time: Int,
+        date: Int,
+        crc: Long,
+        csize: Long,
+        usize: Long,
+        written: Long,
+        data: ByteArray?,
+        src: Entry?,
+        raf: RandomAccessFile,
+        buf: ByteArray
+    ): Long {
+        var w = written
+        val nameBytes = name.toByteArray(Charsets.UTF_8)
+        val align = if (name.endsWith(".so", true)) 4096 else 4
+        val baseLen = 30 + nameBytes.size
+        val need = ((align - ((w + baseLen) % align)) % align).toInt()
+        val extraLen = when {
+            need == 0 -> 0
+            need >= 4 -> need
+            else -> need + align
+        }
+
+        val lho = w
+        val hdr = ByteArray(baseLen + extraLen)
+        put32(hdr, 0, SIG_LOCAL)
+        put16(hdr, 4, 20)
+        put16(hdr, 6, flags)
+        put16(hdr, 8, method)
+        put16(hdr, 10, time)
+        put16(hdr, 12, date)
+        put32(hdr, 14, crc)
+        put32(hdr, 18, csize)
+        put32(hdr, 22, usize)
+        put16(hdr, 26, nameBytes.size)
+        put16(hdr, 28, extraLen)
+        System.arraycopy(nameBytes, 0, hdr, 30, nameBytes.size)
+        if (extraLen > 0) {
+            put16(hdr, 30 + nameBytes.size, PAD_ID)
+            put16(hdr, 32 + nameBytes.size, extraLen - 4)
+        }
+        out.write(hdr)
+        w += hdr.size
+
+        if (data != null) {
+            out.write(data)
+            w += data.size
+        } else if (src != null) {
+            raf.seek(src.dataAt)
+            var left = src.csize
+            while (left > 0) {
+                val n = minOf(left, buf.size.toLong()).toInt()
+                raf.readFully(buf, 0, n)
+                out.write(buf, 0, n)
+                left -= n
+                w += n
+            }
+        }
+
+        val cdHdr = ByteArray(46 + nameBytes.size)
+        put32(cdHdr, 0, SIG_CD)
+        put16(cdHdr, 4, 20)
+        put16(cdHdr, 6, 20)
+        put16(cdHdr, 8, flags)
+        put16(cdHdr, 10, method)
+        put16(cdHdr, 12, time)
+        put16(cdHdr, 14, date)
+        put32(cdHdr, 16, crc)
+        put32(cdHdr, 20, csize)
+        put32(cdHdr, 24, usize)
+        put16(cdHdr, 28, nameBytes.size)
+        put32(cdHdr, 42, lho)
+        System.arraycopy(nameBytes, 0, cdHdr, 46, nameBytes.size)
+        cd.write(cdHdr)
+        return w
     }
 
     private fun deflate(raw: ByteArray): ByteArray {

@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,8 +37,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.shape.RoundedCornerShape
 import com.luogen.filehub.data.ApkRepack
 import com.luogen.filehub.data.FileOps
 import com.luogen.filehub.model.FileItem
@@ -46,7 +47,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * 改包共存对话框：换包名 / 版本名 / 版本号 / 应用名 → 重新签名 → 另存一个新安装包。
+ * 改包共存对话框：换包名 / 版本名 / 版本号 / 应用名 → 重签名（v1+v2）→ 另存一个新安装包。
  * 原包不动，新包可以直接和旧版并存安装。
  */
 @Composable
@@ -58,12 +59,14 @@ fun RepackDialog(
     onRefresh: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val scroll = rememberScrollState()
 
     var loading by remember { mutableStateOf(true) }
     var loadErr by remember { mutableStateOf<String?>(null) }
     var apk by remember { mutableStateOf<File?>(null) }
     var innerEntry by remember { mutableStateOf<String?>(null) }
     var oldPkg by remember { mutableStateOf("") }
+    var oldSize by remember { mutableStateOf(0L) }
 
     var pkg by remember { mutableStateOf("") }
     var label by remember { mutableStateOf("") }
@@ -78,10 +81,15 @@ fun RepackDialog(
     var result by remember { mutableStateOf<ApkRepack.Outcome?>(null) }
     var err by remember { mutableStateOf<String?>(null) }
 
+    // 「随机」要避开已经装在机器上的包名，否则改出来会跟别的 App 撞名
+    val installed: (String) -> Boolean = remember {
+        { p -> runCatching { ctx.packageManager.getPackageInfo(p, 0) }.isSuccess }
+    }
+
     LaunchedEffect(item.path) {
         val prepared = withContext(Dispatchers.IO) {
             runCatching {
-                var src = File(item.path)
+                val src = File(item.path)
                 if (isApkContainer(item.path)) {
                     val entry = ApkRepack.baseApkEntry(src)
                         ?: throw IllegalStateException("这个容器里找不到 base 主包，改不了")
@@ -93,10 +101,10 @@ fun RepackDialog(
                 }
             }
         }
-        prepared.onSuccess { (f, entry, _) ->
-            innerEntry = entry
-            apk = f
-            val info = withContext(Dispatchers.IO) { readArchiveInfo(ctx, f) }
+        prepared.onSuccess { triple ->
+            innerEntry = triple.second
+            apk = triple.first
+            val info = withContext(Dispatchers.IO) { readArchiveInfo(ctx, triple.first) }
             if (info == null) {
                 loadErr = "读不出这个安装包的信息（可能已损坏或被加固）"
             } else {
@@ -105,11 +113,19 @@ fun RepackDialog(
                 label = info.second
                 verName = info.third
                 verCode = info.fourth
+                oldSize = triple.first.length()
             }
         }.onFailure {
             loadErr = it.message ?: "准备失败"
         }
         loading = false
+    }
+
+    // 生成过程中把内容自动滚到底，别让人以为没反应
+    LaunchedEffect(busy, result) {
+        if (busy || result != null) {
+            scroll.animateScrollTo(scroll.maxValue.coerceAtLeast(0))
+        }
     }
 
     fun start() {
@@ -126,6 +142,7 @@ fun RepackDialog(
         }
         err = null
         busy = true
+        stepFlow.value = "准备中…"
         scope.launch {
             val outDir = withContext(Dispatchers.IO) { outDirFor(src) }
             val r = withContext(Dispatchers.IO) {
@@ -140,7 +157,8 @@ fun RepackDialog(
                             newVersionCode = code,
                             newLabel = label.trim().ifBlank { null },
                             renameRefs = renameRefs,
-                            randomKey = randomKey
+                            randomKey = randomKey,
+                            v1 = true
                         ),
                         onStep = { stepFlow.value = it }
                     )
@@ -149,6 +167,7 @@ fun RepackDialog(
             busy = false
             r.onSuccess {
                 result = it
+                onMsg("已生成 ${it.file.name}")
                 onRefresh()
             }.onFailure {
                 err = it.message ?: "生成失败"
@@ -159,9 +178,73 @@ fun RepackDialog(
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         shape = RoundedCornerShape(22.dp),
-        title = { Text("改包共存") },
+        title = { Text(if (result != null) "生成成功" else "改包共存") },
         text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().verticalScroll(scroll)) {
+
+                // ---------- 生成完：只显示结果，不再显示表单 ----------
+                val r0 = result
+                if (r0 != null) {
+                    Text(
+                        "新包已经写好，点下面「安装」就能装。",
+                        fontSize = 13.sp,
+                        color = TextMain,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Surface(color = SurfaceDark2, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(
+                                r0.file.name,
+                                fontSize = 12.sp,
+                                color = TextMain,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text("包名：${r0.packageName}", fontSize = 11.sp, color = TextDim)
+                            Text("版本：${r0.versionName}（${r0.versionCode}）", fontSize = 11.sp, color = TextDim)
+                            Text("应用名：${r0.label}", fontSize = 11.sp, color = TextDim)
+                            Text(
+                                "大小：${android.text.format.Formatter.formatFileSize(ctx, r0.file.length())}",
+                                fontSize = 11.sp, color = TextDim
+                            )
+                            Text("签名：${r0.certFingerprint}（v1+v2 双签）", fontSize = 11.sp, color = TextDim)
+                            Text("位置：${r0.file.absolutePath}", fontSize = 11.sp, color = TextDim)
+                            if (r0.warnings.isNotEmpty()) {
+                                Spacer(Modifier.height(4.dp))
+                                Text(r0.warnings.joinToString("；"), fontSize = 11.sp, color = WarnAmber)
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = {
+                                    val ok = FileOps.installApk(ctx, r0.file.absolutePath)
+                                    if (!ok) onMsg("没直接唤起安装器，文件已保存：${r0.file.name}")
+                                }) { Text("安装") }
+                                TextButton(onClick = {
+                                    FileOps.share(
+                                        ctx,
+                                        listOf(
+                                            FileItem(
+                                                path = r0.file.absolutePath,
+                                                name = r0.file.name,
+                                                mime = "application/vnd.android.package-archive"
+                                            )
+                                        )
+                                    )
+                                }) { Text("分享") }
+                                TextButton(onClick = {
+                                    result = null
+                                    pkg = ApkRepack.suggestPackage(oldPkg, pkg, installed)
+                                }) { Text("再改一个") }
+                            }
+                        }
+                    }
+                    return@Column
+                }
+
+                // ---------- 表单 ----------
                 if (loading) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.width(18.dp), strokeWidth = 2.dp)
@@ -185,8 +268,8 @@ fun RepackDialog(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    if (innerEntry != null) "来自容器内 $innerEntry · 原包 $oldPkg"
-                    else "原包 $oldPkg",
+                    (if (innerEntry != null) "来自容器内 $innerEntry · " else "") +
+                        "原包 $oldPkg · ${android.text.format.Formatter.formatFileSize(ctx, oldSize)}",
                     fontSize = 11.sp,
                     color = TextDim
                 )
@@ -202,9 +285,10 @@ fun RepackDialog(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = { pkg = ApkRepack.suggestPackage(oldPkg.ifBlank { "com.luogen.clone" }) }) {
-                        Text("随机")
-                    }
+                    TextButton(
+                        enabled = !busy,
+                        onClick = { pkg = ApkRepack.suggestPackage(oldPkg, pkg, installed) }
+                    ) { Text("随机") }
                 }
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
@@ -239,11 +323,11 @@ fun RepackDialog(
 
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = renameRefs, onCheckedChange = { renameRefs = it })
+                    Checkbox(checked = renameRefs, enabled = !busy, onCheckedChange = { renameRefs = it })
                     Text("同步改 provider/权限前缀（共存时需要）", fontSize = 12.sp, color = TextDim)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = randomKey, onCheckedChange = { randomKey = it })
+                    Checkbox(checked = randomKey, enabled = !busy, onCheckedChange = { randomKey = it })
                     Text("用随机新签名（默认用内置签名）", fontSize = 12.sp, color = TextDim)
                 }
 
@@ -256,52 +340,23 @@ fun RepackDialog(
 
                 if (busy) {
                     Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.width(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Text(step.ifBlank { "处理中…" }, fontSize = 12.sp, color = TextDim)
-                    }
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    Text(step.ifBlank { "处理中…" }, fontSize = 12.sp, color = TextDim)
                 }
 
                 err?.let {
                     Spacer(Modifier.height(10.dp))
                     Text("失败：$it", fontSize = 12.sp, color = WarnAmber)
                 }
-
-                result?.let { r ->
-                    Spacer(Modifier.height(12.dp))
-                    Surface(color = SurfaceDark2, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text("生成成功", fontSize = 13.sp, color = TextMain, fontWeight = FontWeight.Medium)
-                            Spacer(Modifier.height(4.dp))
-                            Text("包名：${r.packageName}", fontSize = 11.sp, color = TextDim)
-                            Text("版本：${r.versionName}（${r.versionCode}）", fontSize = 11.sp, color = TextDim)
-                            Text("应用名：${r.label}", fontSize = 11.sp, color = TextDim)
-                            Text("签名：${r.certFingerprint}", fontSize = 11.sp, color = TextDim)
-                            Text("位置：${r.file.absolutePath}", fontSize = 11.sp, color = TextDim)
-                            if (r.warnings.isNotEmpty()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(r.warnings.joinToString("；"), fontSize = 11.sp, color = WarnAmber)
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = {
-                                    if (!FileOps.installApk(ctx, r.file.absolutePath)) {
-                                        onMsg("已保存，直接去文件管理里点它安装")
-                                    }
-                                }) { Text("安装") }
-                                TextButton(onClick = { FileOps.share(ctx, listOf(FileItem(path = r.file.absolutePath, name = r.file.name, mime = "application/vnd.android.package-archive"))) }) { Text("分享") }
-                            }
-                        }
-                    }
-                }
             }
         },
         confirmButton = {
             if (result == null) {
-                TextButton(onClick = { start() }, enabled = !loading && !busy && loadErr == null) {
-                    Text(if (busy) "生成中…" else "开始生成")
-                }
+                TextButton(
+                    onClick = { start() },
+                    enabled = !loading && !busy && loadErr == null
+                ) { Text(if (busy) "生成中…" else "开始生成") }
             } else {
                 TextButton(onClick = onDismiss) { Text("完成") }
             }
