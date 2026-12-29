@@ -128,15 +128,17 @@ object AxmlRewrite {
         w32(pool, styleCount.toLong())
         w32(pool, flags)
         w32(pool, (stringsStart + poolExtra).toLong())
-        w32(pool, if (stylesStart == 0) 0L else (stylesStart + poolExtra + addLen).toLong())
+        // 样式数据排在新增字符串之后，中间的空隙补零也必须算进 stylesStart，
+        // 否则解析器会按 stylesStart 读到「新增字符串」而不是真正的样式表
+        w32(pool, if (stylesStart == 0) 0L else (stylesStart + poolExtra + addLen + pad).toLong())
         pool.write(manifest, poolAt + 28, strCount * 4)      // 旧偏移，原样
         addedRel.forEach { w32(pool, it.toLong()) }          // 新偏移
         val midStart = poolAt + 28 + strCount * 4
         if (strStartAbs > midStart) pool.write(manifest, midStart, strStartAbs - midStart)  // 表与数据间的空隙
         pool.write(manifest, strStartAbs, strEndAbs - strStartAbs)                          // 旧字符串数据
         addedBytes.forEach { pool.write(it) }                                               // 新字符串
+        repeat(pad) { pool.write(0) }                                                       // 补零（在样式数据之前，和上面的 stylesStart 对齐）
         if (strEndAbs < poolAt + poolSize) pool.write(manifest, strEndAbs, poolAt + poolSize - strEndAbs)  // 样式数据
-        repeat(pad) { pool.write(0) }
         val poolBytes = pool.toByteArray()
         if (poolBytes.size != newPoolSize) throw IllegalStateException("字符串池拼装长度对不上：${poolBytes.size} != $newPoolSize")
 

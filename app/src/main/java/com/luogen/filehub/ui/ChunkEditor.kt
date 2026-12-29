@@ -26,6 +26,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -41,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -49,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -125,6 +128,11 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
     // 清空全文后自动把光标放到第一行并弹出键盘，不用手动点
     val focusTop = remember { FocusRequester() }
     var focusTick by remember { mutableStateOf(0) }
+    // 当前光标所在的块：顶栏「回到光标」直接滚到它
+    var activeBlock by remember { mutableIntStateOf(0) }
+    // 原文件不是 UTF-8 时，保存前问一句「转 UTF-8 / 保持原编码」
+    var askEnc by remember { mutableStateOf(false) }
+    var pendingStay by remember { mutableStateOf(false) }
 
     val maxBytes = 32L * 1024 * 1024
 
@@ -166,9 +174,17 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
     }
 
     /** stay = true：保存后继续留在编辑页；false：保存完回到预览页 */
-    fun doSave(stay: Boolean = false) {
+    fun doSave(stay: Boolean = false, force: java.nio.charset.Charset? = null) {
         if (saving) return
         if (truncated) { toast = "超过 32 MB 的文件只读预览，不能保存"; return }
+        // 原编码不是 UTF-8：先问清楚，否则发给别人 / 别的 App 打开就是乱码
+        if (force == null && sn.charset != Charsets.UTF_8) {
+            pendingStay = stay
+            askEnc = true
+            return
+        }
+        val writeCharset = force ?: sn.charset
+        val writeBom = if (writeCharset == sn.charset) sn.bom else ByteArray(0)
         saving = true
         scope.launch {
             val r = withContext(Dispatchers.IO) {
@@ -177,8 +193,8 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                     val dir = file.absoluteFile.parentFile ?: throw IllegalStateException("找不到上级目录")
                     tmp = File(dir, "." + file.name + ".lgsave" + Random().nextInt(9999))
                     tmp.outputStream().use { os ->
-                        if (sn.bom.isNotEmpty()) os.write(sn.bom)
-                        BufferedWriter(OutputStreamWriter(os, sn.charset), 256 * 1024).use { w ->
+                        if (writeBom.isNotEmpty()) os.write(writeBom)
+                        BufferedWriter(OutputStreamWriter(os, writeCharset), 256 * 1024).use { w ->
                             for (i in blocks.indices) w.write(blocks[i])
                         }
                     }
@@ -256,6 +272,11 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                         }
                     } else if (!truncated) {
                         if (editMode) {
+                            IconButton(onClick = {
+                                scope.launch {
+                                    try { listState.animateScrollToItem(activeBlock.coerceIn(0, (blocks.size - 1).coerceAtLeast(0))) } catch (_: Throwable) {}
+                                }
+                            }) { Icon(Icons.Filled.VerticalAlignBottom, "回到光标", tint = TextDim) }
                             IconButton(onClick = { doSave(stay = true) }, enabled = dirty && !saving) {
                                 Icon(Icons.Filled.Save, null, tint = if (dirty) GoodGreen else TextDim)
                             }
@@ -371,6 +392,7 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                             editable = editMode && !truncated,
                             focusRequester = if (idx == 0) focusTop else null,
                             focusTick = focusTick,
+                            onFocusBlock = { activeBlock = idx },
                             onEdited = { newText ->
                                 if (idx in blocks.indices) {
                                     if (!origin.containsKey(idx)) origin[idx] = blocks[idx]
@@ -385,6 +407,37 @@ fun ChunkEditorScreen(nav: NavStack, path: String) {
                 }
             }
         }
+    }
+
+    if (askEnc) {
+        AlertDialog(
+            onDismissRequest = { askEnc = false },
+            title = { Text("保存编码") },
+            text = {
+                Text(
+                    "这个文件原本是 ${sn.charset.name()} 编码。发给别人或用别的 App 打开时，多数会按 UTF-8 读，" +
+                        "就变成一片乱码。\n\n建议转成 UTF-8；要拿回老软件继续用，再选「保持 ${sn.charset.name()}」。",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val stay = pendingStay
+                    askEnc = false
+                    doSave(stay = stay, force = Charsets.UTF_8)
+                }) { Text("转成 UTF-8 保存") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val stay = pendingStay
+                        askEnc = false
+                        doSave(stay = stay, force = sn.charset)
+                    }) { Text("保持 ${sn.charset.name()}") }
+                    TextButton(onClick = { askEnc = false }) { Text("取消") }
+                }
+            }
+        )
     }
 
     if (askClear) {
@@ -473,6 +526,7 @@ private fun TextBlock(
     editable: Boolean,
     focusRequester: FocusRequester? = null,
     focusTick: Int = 0,
+    onFocusBlock: (Int) -> Unit = {},
     onEdited: (String) -> Unit
 ) {
     if (!editable) {
@@ -506,6 +560,7 @@ private fun TextBlock(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .onFocusChanged { if (it.isFocused) onFocusBlock(index) }
                 .padding(horizontal = 10.dp, vertical = 1.dp),
             textStyle = TextStyle(
                 color = TextMain, fontSize = 13.sp,

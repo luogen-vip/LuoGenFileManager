@@ -84,7 +84,92 @@ object ApkRepack {
         }
     }
 
+    /**
+     * 对外入口：先按用户选择的完整方案出包；如果系统解析器不认这个版本（而原包它能认），
+     * 就自动降级重试——去掉改应用名 / 去掉引用改名 / 去掉版本号改动——尽量保证「能装」。
+     * 全部失败时把诊断信息写成一个 txt 放在产物目录，用户直接发过来就能定位。
+     */
     fun run(
+        ctx: Context,
+        src: File,
+        outDir: File,
+        opts: Options,
+        onStep: (String) -> Unit
+    ): Outcome {
+        val ladder = ArrayList<Pair<Options, String>>()
+        ladder.add(opts to "")
+        val simpleRefs = opts.copy(newLabel = null, renameRefs = false)
+        if (simpleRefs != opts) ladder.add(simpleRefs to "系统不认带新应用名/权限改名的版本，已退回「只改包名和版本」")
+        val pkgOnly = opts.copy(newLabel = null, renameRefs = false, newVersionName = null, newVersionCode = null)
+        if (pkgOnly != simpleRefs) ladder.add(pkgOnly to "系统不认改版本号的版本，已退回「只改包名」")
+
+        var lastError: Throwable? = null
+        for ((i, step) in ladder.withIndex()) {
+            val (o, note) = step
+            try {
+                if (i > 0) onStep("系统解析不了，换一种改法重试（${i + 1}/${ladder.size}）…")
+                val out = runOnce(ctx, src, outDir, o, onStep)
+                return if (note.isEmpty()) out else out.copy(warnings = out.warnings + note)
+            } catch (t: Throwable) {
+                lastError = t
+                val msg = t.message ?: ""
+                // 只有「我们改坏了清单」这一类才值得降级重试；源包本身有问题就直接抛
+                if (!msg.contains("系统解析不了") && !msg.contains("清单结构")) break
+            }
+        }
+        val t = lastError ?: IllegalStateException("改包失败")
+        val diag = try { writeDiag(ctx, src, outDir, opts, t) } catch (_: Throwable) { null }
+        throw IllegalStateException(
+            (t.message ?: t.javaClass.simpleName) +
+                if (diag != null) "\n诊断信息已保存：${diag.name}（在产物所在文件夹里），把这个文件和这个 APK 一起发我，就能定位" else ""
+        )
+    }
+
+    /** 失败诊断：源码包信息 + 我们改写后的清单，方便对方离线复现 */
+    private fun writeDiag(
+        ctx: Context,
+        src: File,
+        outDir: File,
+        opts: Options,
+        err: Throwable
+    ): File? {
+        outDir.mkdirs()
+        val base = src.name.substringBeforeLast('.').ifEmpty { "apk" }
+        val f = File(outDir, "改包诊断-$base.txt")
+        val sb = StringBuilder()
+        sb.appendLine("罗根文件管家 改包诊断")
+        sb.appendLine("时间: " + java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US).format(java.util.Date()))
+        sb.appendLine("源包: " + src.absolutePath + " (" + src.length() + " 字节)")
+        sb.appendLine("选项: " + opts)
+        sb.appendLine("错误: " + (err.message ?: err.javaClass.name))
+        try {
+            val old = readEntry(src, "AndroidManifest.xml")
+            if (old != null) {
+                sb.appendLine("原清单: " + old.size + " 字节")
+                val res = AxmlRewrite.rewrite(
+                    old,
+                    AxmlRewrite.Request(opts.newPackage, opts.newVersionName, opts.newVersionCode, opts.newLabel, opts.renameRefs),
+                    debug = true
+                )
+                if (res != null) {
+                    val xml = File(outDir, "改包诊断-$base-新清单.xml")
+                    xml.writeBytes(res.bytes)
+                    sb.appendLine("新清单: " + res.bytes.size + " 字节，已存为 " + xml.name)
+                    sb.appendLine("自检: " + (AxmlRewrite.selfCheck(res.bytes) ?: "OK"))
+                    sb.appendLine("警告: " + res.warnings)
+                } else {
+                    sb.appendLine("改清单直接失败（清单格式不常见或已被加固）")
+                }
+            }
+        } catch (t: Throwable) {
+            sb.appendLine("诊断时又出错: " + t)
+        }
+        sb.appendLine("设备: Android " + android.os.Build.VERSION.SDK_INT + " / " + android.os.Build.MODEL)
+        f.writeText(sb.toString())
+        return f
+    }
+
+    private fun runOnce(
         ctx: Context,
         src: File,
         outDir: File,
