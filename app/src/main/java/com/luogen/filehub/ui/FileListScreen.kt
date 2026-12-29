@@ -103,6 +103,9 @@ internal fun isArchiveFile(item: FileItem): Boolean {
 }
 
 internal val APK_EXT = setOf("apk", "apks", "xapk", "apkm")
+internal fun isApkFile(path: String): Boolean =
+    path.endsWith(".apk", ignoreCase = true)
+
 internal fun isApkContainer(path: String): Boolean =
     path.substringAfterLast('.', "").lowercase() in setOf("xapk", "apks", "apkm")
 
@@ -162,6 +165,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
     var favFilter by remember(cat) { mutableStateOf(AppState.catFav(cat)) }
 
     var showRename by remember { mutableStateOf<FileItem?>(null) }
+    var repackTarget by remember { mutableStateOf<FileItem?>(null) }
     var showBatch by remember { mutableStateOf<List<FileItem>?>(null) }
     var showCopy by remember { mutableStateOf(false) }
     var showMove by remember { mutableStateOf(false) }
@@ -1027,6 +1031,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                         onExtract = { extractApks(listOf(it0)) },
                                         onRefresh = { AppState.markDataChanged(); AppState.countsDirty = true; force++ },
                                         onPickInstall = { batchInstall = listOf(it) },
+                                        onRepack = { repackTarget = it },
                                         onBeforeOpen = { saveAnchor() }
                                     )
                                 }
@@ -1048,6 +1053,7 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                                     onExtract = { extractApks(listOf(it0)) },
                                     onRefresh = { AppState.markDataChanged(); force++ },
                                     onPickInstall = { batchInstall = listOf(it) },
+                                    onRepack = { repackTarget = it },
                                     onBeforeOpen = { saveAnchor() }
                                 )
                             }
@@ -1090,6 +1096,16 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
                     }
                 }
             }
+        )
+    }
+
+    repackTarget?.let { t ->
+        RepackDialog(
+            ctx = ctx,
+            item = t,
+            onDismiss = { repackTarget = null },
+            onMsg = { toast = it },
+            onRefresh = { AppState.markDataChanged(); AppState.countsDirty = true; force++ }
         )
     }
 
@@ -1653,6 +1669,7 @@ private fun ListCell(
     onExtract: () -> Unit,
     onRefresh: () -> Unit,
     onPickInstall: ((FileItem) -> Unit)? = null,
+    onRepack: ((FileItem) -> Unit)? = null,
     onBeforeOpen: () -> Unit = {}
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -1772,6 +1789,12 @@ private fun ListCell(
                                 menu = false
                                 val n = AudioHub.enqueue(listOf(item.path), ctx)
                                 onMsg(if (n > 0) "已加入播放列表" else "这首歌已经在列表里了")
+                            })
+                        }
+                        if (isApkFile(item.path) || isApkContainer(item.path)) {
+                            DropdownMenuItem(text = { Text("改包共存 / 自定义") }, onClick = {
+                                menu = false
+                                onRepack?.invoke(item)
                             })
                         }
                         DropdownMenuItem(text = { Text("重命名") }, onClick = { menu = false; onRename(item) })
