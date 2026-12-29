@@ -97,6 +97,10 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
     // 键盘弹出/焦点变化/重组都不会把选中范围弄丢。
     var previewSel by remember(path) { mutableStateOf(androidx.compose.ui.text.TextRange.Zero) }
     var editSel by remember(path) { mutableStateOf(androidx.compose.ui.text.TextRange.Zero) }
+    // 编辑框的唯一状态：必须整份 TextFieldValue 存下来。
+    // 之前只存 text + selection，每次重组都把 composition（输入法正在拼的那段）重置成 null，
+    // 语音输入法连续上屏时就会出现「一句话重复两三遍」——它以为还在拼，又提交了一次。
+    var editValue by remember(path) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue("")) }
     val saveScope = rememberCoroutineScope()
     var toast by remember { mutableStateOf<String?>(null) }
     var openInfo by remember { mutableStateOf(false) }
@@ -279,6 +283,7 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                                 // 预览里已经选好了一段（比如要删的整段），进编辑时把选区带上，
                                 // 键盘弹出来选区还在，可以直接删，不用再重新划一遍。
                                 editSel = previewSel
+                                editValue = androidx.compose.ui.text.input.TextFieldValue(text, previewSel)
                                 editing = true
                             }) { Icon(Icons.Filled.Edit, null) }
                         }
@@ -337,9 +342,10 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                         }
                     }
                     EditTextBody(
-                        value = androidx.compose.ui.text.input.TextFieldValue(text, editSel),
+                        value = editValue,
                         onValue = { v ->
-                            text = v.text
+                            editValue = v
+                            if (text != v.text) text = v.text
                             editSel = v.selection
                         },
                         focusRequester = editFocus,
@@ -554,6 +560,8 @@ private fun EditTextBody(
     LaunchedEffect(value.selection, value.text, viewport) {
         val lay = layout ?: return@LaunchedEffect
         if (!value.selection.collapsed) return@LaunchedEffect
+        // 输入法正在拼字时不要动滚动，免得拼字过程被打断重复上屏
+        if (value.composition != null) return@LaunchedEffect
         if (viewport <= 0) return@LaunchedEffect
         val r = try { lay.getCursorRect(value.selection.start) } catch (_: Throwable) { return@LaunchedEffect }
         val top = r.top + pad - scroll.value
