@@ -32,7 +32,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,7 +58,8 @@ fun RepackDialog(
     item: FileItem,
     onDismiss: () -> Unit,
     onMsg: (String) -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    onReveal: (File) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
@@ -68,7 +71,10 @@ fun RepackDialog(
     var oldPkg by remember { mutableStateOf("") }
     var oldSize by remember { mutableStateOf(0L) }
 
-    var pkg by remember { mutableStateOf("") }
+    // 用 TextFieldValue 存包名：点「随机」后把光标挪到末尾，输入框会自动滚到右边，
+    // 一眼就能看到改掉的后缀（之前只改尾部、框里显示的还是开头，看着像没变）
+    var pkgField by remember { mutableStateOf(TextFieldValue("")) }
+    var made by remember { mutableStateOf(emptyList<ApkRepack.Outcome>()) }
     var label by remember { mutableStateOf("") }
     var verName by remember { mutableStateOf("") }
     var verCode by remember { mutableStateOf("") }
@@ -109,7 +115,7 @@ fun RepackDialog(
                 loadErr = "读不出这个安装包的信息（可能已损坏或被加固）"
             } else {
                 oldPkg = info.first
-                pkg = info.first
+                pkgField = TextFieldValue(info.first, TextRange(info.first.length))
                 label = info.second
                 verName = info.third
                 verCode = info.fourth
@@ -130,7 +136,7 @@ fun RepackDialog(
 
     fun start() {
         val src = apk ?: return
-        val np = pkg.trim()
+        val np = pkgField.text.trim()
         if (!ApkRepack.isValidPackage(np)) {
             err = "包名要像 com.example.app 这样，每段字母开头"
             return
@@ -166,6 +172,7 @@ fun RepackDialog(
             }
             busy = false
             r.onSuccess {
+                made = made + it
                 result = it
                 onMsg("已生成 ${it.file.name}")
                 onRefresh()
@@ -210,7 +217,10 @@ fun RepackDialog(
                                 "大小：${android.text.format.Formatter.formatFileSize(ctx, r0.file.length())}",
                                 fontSize = 11.sp, color = TextDim
                             )
-                            Text("签名：${r0.certFingerprint}（v1+v2 双签）", fontSize = 11.sp, color = TextDim)
+                            Text(
+                                "签名：${r0.certFingerprint}（${if (r0.signSchemes.isEmpty()) "?" else r0.signSchemes.joinToString("+")} 签名）",
+                                fontSize = 11.sp, color = TextDim
+                            )
                             Text("位置：${r0.file.absolutePath}", fontSize = 11.sp, color = TextDim)
                             if (r0.warnings.isNotEmpty()) {
                                 Spacer(Modifier.height(4.dp))
@@ -234,10 +244,29 @@ fun RepackDialog(
                                         )
                                     )
                                 }) { Text("分享") }
+                                TextButton(onClick = { onReveal(r0.file) }) { Text("在文件夹中查看") }
                                 TextButton(onClick = {
                                     result = null
-                                    pkg = ApkRepack.suggestPackage(oldPkg, pkg, installed)
+                                    val np = ApkRepack.suggestPackage(oldPkg, pkgField.text, installed)
+                                    pkgField = TextFieldValue(np, TextRange(np.length))
                                 }) { Text("再改一个") }
+                            }
+                        }
+                    }
+                    if (made.size > 1) {
+                        Spacer(Modifier.height(10.dp))
+                        Text("本次已生成 ${made.size} 个", fontSize = 12.sp, color = TextDim, fontWeight = FontWeight.Medium)
+                        made.forEach { m ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    m.file.name,
+                                    fontSize = 11.sp,
+                                    color = TextMain,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { onReveal(m.file) }) { Text("定位", fontSize = 11.sp) }
                             }
                         }
                     }
@@ -277,8 +306,8 @@ fun RepackDialog(
 
                 Row(verticalAlignment = Alignment.Bottom) {
                     OutlinedTextField(
-                        value = pkg,
-                        onValueChange = { pkg = it },
+                        value = pkgField,
+                        onValueChange = { pkgField = it },
                         singleLine = true,
                         label = { Text("包名") },
                         shape = RoundedCornerShape(14.dp),
@@ -287,7 +316,11 @@ fun RepackDialog(
                     Spacer(Modifier.width(8.dp))
                     TextButton(
                         enabled = !busy,
-                        onClick = { pkg = ApkRepack.suggestPackage(oldPkg, pkg, installed) }
+                        onClick = {
+                            val np = ApkRepack.suggestPackage(oldPkg, pkgField.text, installed)
+                            // 光标放末尾：输入框自己滚到右侧，落后缀立刻可见
+                            pkgField = TextFieldValue(np, TextRange(np.length))
+                        }
                     ) { Text("随机") }
                 }
                 Spacer(Modifier.height(8.dp))
@@ -328,7 +361,7 @@ fun RepackDialog(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = randomKey, enabled = !busy, onCheckedChange = { randomKey = it })
-                    Text("用随机新签名（默认用内置签名）", fontSize = 12.sp, color = TextDim)
+                    Text("用随机新签名（每次都不一样；不勾则用内置签名，同一把能覆盖升级）", fontSize = 12.sp, color = TextDim)
                 }
 
                 Text(
@@ -337,6 +370,22 @@ fun RepackDialog(
                     fontSize = 11.sp,
                     color = TextDim
                 )
+
+                if (made.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("本次已生成", fontSize = 12.sp, color = TextDim, fontWeight = FontWeight.Medium)
+                    made.forEach { m ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                m.file.name,
+                                fontSize = 11.sp, color = TextMain,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { onReveal(m.file) }) { Text("定位", fontSize = 11.sp) }
+                        }
+                    }
+                }
 
                 if (busy) {
                     Spacer(Modifier.height(12.dp))

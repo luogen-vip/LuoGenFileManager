@@ -2,6 +2,7 @@ package com.luogen.filehub.data
 
 import android.content.Context
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.zip.ZipFile
 
 /**
@@ -32,6 +33,7 @@ object ApkRepack {
         val versionCode: Long,
         val label: String,
         val certFingerprint: String,
+        val signSchemes: List<String>,
         val warnings: List<String>
     )
 
@@ -114,9 +116,17 @@ object ApkRepack {
 
         onStep(if (opts.randomKey) "生成随机签名密钥…" else "读取签名密钥…")
         val (key, cert) = if (opts.randomKey) {
-            ApkSignKey.fresh(opts.newLabel ?: res.oldPackage)
+            try {
+                ApkSignKey.fresh(opts.newLabel ?: res.oldPackage)
+            } catch (t: Throwable) {
+                throw IllegalStateException("随机签名密钥生成失败：${t.message ?: t.javaClass.simpleName}")
+            }
         } else {
-            ApkSignKey.builtIn(ctx)
+            try {
+                ApkSignKey.builtIn(ctx)
+            } catch (t: Throwable) {
+                throw IllegalStateException("内置签名密钥读取失败：${t.message ?: t.javaClass.simpleName}")
+            }
         }
 
         // v1 必须在重铺之前算：它要对每个条目的内容做摘要（清单换成新的）
@@ -150,6 +160,14 @@ object ApkRepack {
         }
         if (entryCount < 3) throw IllegalStateException("生成出来的包条目太少，判定失败")
 
+        // 签名自检：v1 三件套是否真的写进包里、v2 签名块是否真的插在中央目录前。
+        // 之前只有 v2 时这里查不出来，装到国产 ROM 上直接「解析包时出现问题」。
+        val schemes = ArrayList<String>()
+        if (opts.v1 && hasV1Files(work)) schemes.add("v1")
+        if (hasV2Block(work)) schemes.add("v2")
+        if (opts.v1 && !schemes.contains("v1")) throw IllegalStateException("v1 签名没写进包里，放弃这次输出")
+        if (!schemes.contains("v2")) throw IllegalStateException("v2 签名块没写进包里，放弃这次输出")
+
         val base = src.name.substringBeforeLast('.').ifEmpty { "clone" }
         val tail = opts.newPackage?.substringAfterLast('.') ?: ""
         var name = if (tail.isNotEmpty()) "$base-共存-$tail.apk" else "$base-共存.apk"
@@ -172,8 +190,50 @@ object ApkRepack {
             versionCode = info.versionCode,
             label = opts.newLabel ?: info.label,
             certFingerprint = SelfCert.fingerprint(cert),
+            signSchemes = schemes,
             warnings = warnings
         )
+    }
+
+    /** zip 里有没有 META-INF 的 v1 三件套 */
+    private fun hasV1Files(apk: File): Boolean = try {
+        ZipFile(apk).use { z ->
+            z.getEntry("META-INF/MANIFEST.MF") != null &&
+                z.getEntry("META-INF/CERT.SF") != null &&
+                z.getEntry("META-INF/CERT.RSA") != null
+        }
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** 中央目录前面那 16 字节魔术串在，就说明 v2 签名块写进去了 */
+    private fun hasV2Block(apk: File): Boolean = try {
+        RandomAccessFile(apk, "r").use { raf ->
+            val len = raf.length()
+            val tailLen = minOf(len, 65557L).toInt()
+            raf.seek(len - tailLen)
+            val buf = ByteArray(tailLen)
+            raf.readFully(buf)
+            var i = tailLen - 22
+            while (i >= 0) {
+                if (buf[i] == 0x50.toByte() && buf[i + 1] == 0x4b.toByte() &&
+                    buf[i + 2] == 0x05.toByte() && buf[i + 3] == 0x06.toByte()
+                ) break
+                i--
+            }
+            if (i < 0) return false
+            val cdOff = (buf[i + 16].toLong() and 0xff) or
+                ((buf[i + 17].toLong() and 0xff) shl 8) or
+                ((buf[i + 18].toLong() and 0xff) shl 16) or
+                ((buf[i + 19].toLong() and 0xff) shl 24)
+            if (cdOff < 32) return false
+            raf.seek(cdOff - 32)
+            val b = ByteArray(32)
+            raf.readFully(b)
+            String(b, 8, 16, Charsets.US_ASCII) == "APK Sig Block 42"
+        }
+    } catch (_: Throwable) {
+        false
     }
 
     private fun readEntry(apk: File, name: String): ByteArray? = try {

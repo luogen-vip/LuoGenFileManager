@@ -1108,7 +1108,14 @@ fun FileListScreen(ctx: Context, nav: NavStack, repo: FileRepo, cat: Cat) {
             item = t,
             onDismiss = { repackTarget = null },
             onMsg = { toast = it },
-            onRefresh = { AppState.markDataChanged(); AppState.countsDirty = true; force++ }
+            onRefresh = { AppState.markDataChanged(); AppState.countsDirty = true; force++ },
+            // 「在文件夹中查看」：直接把这层盖掉，跳到他改出来的那个包所在目录
+            onReveal = { f ->
+                repackTarget = null
+                val dir = f.parentFile?.absolutePath
+                if (!dir.isNullOrBlank() && dir != root) nav.push(Screen.Browse(dir))
+                else toast = "这个包就在当前目录：${f.name}"
+            }
         )
     }
 

@@ -27,9 +27,14 @@ object SelfCert {
         val algId = seq(oid("1.2.840.113549.1.1.11"), tlv(0x05, ByteArray(0)))
         val name = seq(setOf(seq(oid("2.5.4.3"), utf8(cn))))
 
-        val serial = ByteArray(9)
-        SecureRandom().nextBytes(serial)
-        serial[0] = 0 // 保证正数
+        // 序列号必须是「正数 + 最短编码」的 DER INTEGER：
+        // 以前是 9 字节随机数、首位强制 0x00，只要第二个字节最高位是 0 就变成非最小编码，
+        // Android（conscrypt）解析时报 OPENSSL_internal:INVALID_INTEGER，随机签名这条路就废了。
+        // 交给 BigInteger 生成，它给出的两补码天然是最小且非负的。
+        val serial = java.math.BigInteger(1, ByteArray(16).also { SecureRandom().nextBytes(it) }).toByteArray()
+        require(!(serial.size > 1 && serial[0].toInt() == 0 && (serial[1].toInt() and 0x80) == 0)) {
+            "序列号编码非最小，拒绝出包"
+        }
 
         val tbs = seq(
             tlv(0xA0, integer(byteArrayOf(2))),          // version v3
@@ -47,8 +52,12 @@ object SelfCert {
         val signed = sig.sign()
 
         val der = seq(tbs, algId, tlv(0x03, byteArrayOf(0) + signed))
-        return CertificateFactory.getInstance("X.509")
-            .generateCertificate(ByteArrayInputStream(der)) as X509Certificate
+        return try {
+            CertificateFactory.getInstance("X.509")
+                .generateCertificate(ByteArrayInputStream(der)) as X509Certificate
+        } catch (e: Throwable) {
+            throw IllegalStateException("自签证书生成失败（${e.javaClass.simpleName}）：${e.message}", e)
+        }
     }
 
     /** 证书指纹（SHA-256，给人看的短串） */
@@ -89,6 +98,8 @@ object SelfCert {
 
     private fun integer(body: ByteArray): ByteArray {
         var b = body
+        // 去掉多余的 0x00 前缀（非最小编码，OpenSSL 会直接判 INVALID_INTEGER）
+        while (b.size > 1 && b[0].toInt() == 0 && (b[1].toInt() and 0x80) == 0) b = b.copyOfRange(1, b.size)
         // 最高位是 1 时要补 0x00，否则会被当成负数
         if (b.isNotEmpty() && (b[0].toInt() and 0x80) != 0) b = byteArrayOf(0) + b
         return tlv(0x02, b)
