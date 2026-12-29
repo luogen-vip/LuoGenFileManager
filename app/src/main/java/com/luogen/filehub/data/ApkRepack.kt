@@ -111,6 +111,14 @@ object ApkRepack {
             "清单解析失败：这个包用了不常见的清单格式（或者已被加固/加密），改不了"
         )
         val warnings = ArrayList<String>(res.warnings)
+        // AXML 的字符串池是 UTF-16LE，直接在里面找这些关键字，比解全表便宜也够用
+        val manifestUtf16 = String(res.bytes, Charsets.UTF_16LE)
+        if (manifestUtf16.contains("sharedUserId")) {
+            warnings.add("原包声明了 sharedUserId，改包后可能和原版冲突装不上")
+        }
+        if (manifestUtf16.contains("isSplitRequired") || manifestUtf16.contains("splits.required")) {
+            warnings.add("原包是分包应用且强制要分包，只改主包可能装不上")
+        }
 
         val work = File(outDir, ".repack-${System.currentTimeMillis()}.apk")
 
@@ -183,6 +191,17 @@ object ApkRepack {
             work.delete()
         }
 
+        // 最后一道闸：让系统解析器去读这个新包，它读不了就是改坏了，宁可报错也不交出去
+        val pmInfo = try {
+            ctx.packageManager.getPackageArchiveInfo(out.absolutePath, 0)
+        } catch (t: Throwable) {
+            null
+        }
+        if (pmInfo == null) throw IllegalStateException("改完的包系统都解析不了（清单被改坏），已丢弃")
+        if (opts.newPackage != null && pmInfo.packageName != opts.newPackage) {
+            throw IllegalStateException("改完的包名是 ${pmInfo.packageName}，不是 ${opts.newPackage}")
+        }
+
         return Outcome(
             file = out,
             packageName = info.packageName,
@@ -206,34 +225,46 @@ object ApkRepack {
         false
     }
 
-    /** 中央目录前面那 16 字节魔术串在，就说明 v2 签名块写进去了 */
-    private fun hasV2Block(apk: File): Boolean = try {
+    /**
+     * 中央目录前面那段是不是 v2 签名块：块尾固定是 [u64 size][magic "APK Sig Block 42"]，
+     * 也就是 cdOff-24..cdOff-16 是 size、cdOff-16..cdOff 是 magic。
+     * 上一版这里取错了偏移（读了 cdOff-24 处的 size 而不是 cdOff-16 处的 magic），
+     * 于是「v2 没写进包里」这个提示在签名完全正常时也会弹出来。
+     */
+    internal fun hasV2Block(apk: File): Boolean = try {
         RandomAccessFile(apk, "r").use { raf ->
-            val len = raf.length()
-            val tailLen = minOf(len, 65557L).toInt()
-            raf.seek(len - tailLen)
-            val buf = ByteArray(tailLen)
-            raf.readFully(buf)
-            var i = tailLen - 22
-            while (i >= 0) {
-                if (buf[i] == 0x50.toByte() && buf[i + 1] == 0x4b.toByte() &&
-                    buf[i + 2] == 0x05.toByte() && buf[i + 3] == 0x06.toByte()
-                ) break
-                i--
-            }
-            if (i < 0) return false
-            val cdOff = (buf[i + 16].toLong() and 0xff) or
-                ((buf[i + 17].toLong() and 0xff) shl 8) or
-                ((buf[i + 18].toLong() and 0xff) shl 16) or
-                ((buf[i + 19].toLong() and 0xff) shl 24)
-            if (cdOff < 32) return false
-            raf.seek(cdOff - 32)
-            val b = ByteArray(32)
+            val cdOff = eocdOf(raf) ?: return false
+            if (cdOff < 24) return false
+            raf.seek(cdOff - 24)
+            val b = ByteArray(24)
             raf.readFully(b)
             String(b, 8, 16, Charsets.US_ASCII) == "APK Sig Block 42"
         }
     } catch (_: Throwable) {
         false
+    }
+
+    /** 找 EOCD，返回中央目录偏移；找不到返回 null */
+    private fun eocdOf(raf: RandomAccessFile): Long? {
+        val len = raf.length()
+        val tailLen = minOf(len, 65557L).toInt()
+        if (tailLen < 22) return null
+        raf.seek(len - tailLen)
+        val buf = ByteArray(tailLen)
+        raf.readFully(buf)
+        var i = tailLen - 22
+        while (i >= 0) {
+            if (buf[i] == 0x50.toByte() && buf[i + 1] == 0x4b.toByte() &&
+                buf[i + 2] == 0x05.toByte() && buf[i + 3] == 0x06.toByte()
+            ) {
+                return (buf[i + 16].toLong() and 0xff) or
+                    ((buf[i + 17].toLong() and 0xff) shl 8) or
+                    ((buf[i + 18].toLong() and 0xff) shl 16) or
+                    ((buf[i + 19].toLong() and 0xff) shl 24)
+            }
+            i--
+        }
+        return null
     }
 
     private fun readEntry(apk: File, name: String): ByteArray? = try {

@@ -150,7 +150,8 @@ fun RepackDialog(
         busy = true
         stepFlow.value = "准备中…"
         scope.launch {
-            val outDir = withContext(Dispatchers.IO) { outDirFor(src) }
+            // 用原文件（容器）所在目录，别用从容器里抽出来的临时包所在目录（那是应用缓存，用户找不到）
+            val outDir = withContext(Dispatchers.IO) { outDirFor(File(item.path)) }
             val r = withContext(Dispatchers.IO) {
                 runCatching {
                     ApkRepack.run(

@@ -1,5 +1,6 @@
 package com.luogen.filehub
 
+import com.luogen.filehub.data.ApkRepack
 import com.luogen.filehub.data.ApkSignV1
 import com.luogen.filehub.data.ApkSignV2
 import com.luogen.filehub.data.ApkZip
@@ -63,6 +64,9 @@ class RepackJvmTest {
             v1
         )
         ApkSignV2.sign(work, kp.private, cert)
+
+        // 签名自检函数本身也要验：上一版这里偏移取错，导致正常签名也被判「v2 没写进包里」
+        assertTrue("v2 签名块检测失效（会误报失败）", ApkRepack.hasV2Block(work))
 
         val info = ManifestPeek.read(work)
         println("NEW=$info")

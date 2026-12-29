@@ -235,6 +235,14 @@ object AxmlRewrite {
 
     private fun attrKey(tag: String, attr: String, value: String) = "$tag|$attr|$value"
 
+    /** 这些属性值是「类名」，相对写法要按旧包名补全 */
+    private fun isClassAttr(tag: String, attr: String): Boolean = when (tag) {
+        "application" -> attr == "name" || attr == "backupAgent" ||
+            attr == "manageSpaceActivity" || attr == "appComponentFactory"
+        "activity", "activity-alias", "service", "receiver", "provider", "instrumentation" -> attr == "name"
+        else -> false
+    } || (tag == "activity-alias" && attr == "targetActivity")
+
     /**
      * 只有这几类才跟着包名改：
      *  · provider 的 authorities（不改会和原版冲突，装不上）
@@ -252,6 +260,17 @@ object AxmlRewrite {
                     t.startsWith("$oldPkg.") -> newPkg + t.substring(oldPkg.length)
                     else -> one
                 }
+            }
+        }
+        // 组件/应用类名：清单里写 ".MainActivity"、"MainActivity" 这种相对名时，
+        // 系统是按「清单 package」去补全的。包名一改，它就变成 新包名.MainActivity ——
+        // 类根本不存在，装是能装上，一点开就 ClassNotFoundException。
+        // 所以改包名时必须先把相对类名补成完整类名（旧包名.原类名），类名本身不动。
+        if (isClassAttr(tag, attr)) {
+            return when {
+                value.startsWith(".") -> oldPkg + value
+                !value.contains('.') -> "$oldPkg.$value"
+                else -> null      // 已经是绝对类名，类还在包里，保持原样
             }
         }
         if (attr == "name" && (tag == "permission" || tag == "permission-tree" ||
