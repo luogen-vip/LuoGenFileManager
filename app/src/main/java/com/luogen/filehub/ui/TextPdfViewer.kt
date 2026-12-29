@@ -350,7 +350,8 @@ fun TextViewerScreen(nav: NavStack, path: String, readOnly: Boolean = false) {
                         },
                         focusRequester = editFocus,
                         jumpTick = jumpTick,
-                        modifier = Modifier.fillMaxSize()
+                        // 放在 Column 里必须用 weight：fillMaxSize 会按整屏高度算，把下面的警告条顶出去
+                        modifier = Modifier.weight(1f).fillMaxWidth()
                     )
                 }
                 text.isEmpty() -> Column(
@@ -509,10 +510,12 @@ private fun BigTextBody(text: String, modifier: Modifier = Modifier) {
 
 
 /**
- * 编辑正文：自己管滚动，输入框不自己滚。
- *  - 抓选区把手往下拖：手指压到上下边缘就持续滚，并且把选区末端跟到手指（另一根手指也能滚）
- *  - 打字时自动把光标带进可视区
- *  - 顶栏「回到光标」按钮：一下跳到光标所在位置
+ * 编辑正文：交给输入框自己滚（它内部就是一个带惯性甩动的 scrollable），
+ * 外层不再套 verticalScroll、也不再自己接管手势——之前那套「手动滚动」既不跟手也没有惯性，
+ * 于是滑动变成「动一下停一下」。
+ *
+ * 「回到末尾」：输入框在选区变化时会把光标滚进视野，所以这里改一次选区，
+ * 而不是只把滚动位置设过去（它没有对外的滚动 API）。
  */
 @Composable
 private fun EditTextBody(
@@ -522,173 +525,31 @@ private fun EditTextBody(
     jumpTick: Int,
     modifier: Modifier = Modifier
 ) {
-    val scroll = rememberScrollState()
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var viewport by remember { mutableIntStateOf(0) }
-    val pad = with(LocalDensity.current) { 10.dp.toPx() }
-    var dragging by remember { mutableStateOf(false) }
-    var anchor by remember { mutableIntStateOf(-1) }
-    var pos by remember { mutableStateOf(Offset.Zero) }
-    val cur = rememberUpdatedState(value)
-
-    // 拖把手期间：压边就滚，选中末端始终跟着手指
-    LaunchedEffect(dragging) {
-        if (!dragging) return@LaunchedEffect
-        while (isActive) {
-            val lay = layout
-            val vh = viewport
-            if (lay == null || vh <= 0) break
-            val edge = vh * 0.10f
-            val dy = when {
-                pos.y < edge -> -((edge - pos.y) * 0.7f)
-                pos.y > vh - edge -> (pos.y - (vh - edge)) * 0.7f
-                else -> 0f
-            }
-            if (dy != 0f) scroll.scrollBy(dy)
-            val a = anchor
-            if (a >= 0) {
-                val t = cur.value.text
-                val off = clampOff(lay, pos.x, pos.y, scroll.value, pad, t.length)
-                val r = TextRange(min(a, off), max(a, off))
-                if (r != cur.value.selection) onValue(cur.value.copy(selection = r, composition = null))
-            }
-            withFrameNanos { }
-        }
-    }
-
-    // 打字 / 光标移动：把光标带进可视区
-    LaunchedEffect(value.selection, value.text, viewport) {
-        val lay = layout ?: return@LaunchedEffect
-        if (!value.selection.collapsed) return@LaunchedEffect
-        // 输入法正在拼字时不要动滚动，免得拼字过程被打断重复上屏
-        if (value.composition != null) return@LaunchedEffect
-        if (viewport <= 0) return@LaunchedEffect
-        val r = try { lay.getCursorRect(value.selection.start) } catch (_: Throwable) { return@LaunchedEffect }
-        val top = r.top + pad - scroll.value
-        val bottom = r.bottom + pad - scroll.value
-        when {
-            top < 0f -> scroll.animateScrollTo((scroll.value + top).toInt().coerceAtLeast(0))
-            bottom > viewport -> scroll.animateScrollTo((scroll.value + (bottom - viewport)).toInt().coerceAtLeast(0))
-        }
-    }
-
-    // 「回到光标」
     LaunchedEffect(jumpTick) {
         if (jumpTick <= 0) return@LaunchedEffect
-        val lay = layout ?: return@LaunchedEffect
-        val r = try { lay.getCursorRect(value.selection.max) } catch (_: Throwable) { return@LaunchedEffect }
-        scroll.animateScrollTo((r.top.toInt() - viewport / 3).coerceAtLeast(0))
-    }
-
-    Box(modifier.onSizeChanged { viewport = it.height }) {
-        Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
-            BasicTextField(
-                value = value,
-                onValueChange = onValue,
-                onTextLayout = { layout = it },
-                textStyle = androidx.compose.ui.text.TextStyle(
-                    color = TextMain, fontSize = 13.sp, lineHeight = 20.sp,
-                    fontFamily = FontFamily.Monospace
-                ),
-                cursorBrush = SolidColor(BrandBlue),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                    .padding(10.dp)
-                    .pointerInput(Unit) {
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            val lay0 = layout ?: return@awaitEachGesture
-                            // 1) 抓在选区把手上 → 直接进入「拖动扩选」模式（压边自动滚 + 末端跟手）
-                            val hit = handleHit(lay0, cur.value.selection, down.position, scroll.value, pad)
-                            var anchorLocal = when (hit) {
-                                1 -> cur.value.selection.max
-                                2 -> cur.value.selection.min
-                                else -> -1
-                            }
-                            var engaged = anchorLocal >= 0
-                            if (engaged) {
-                                anchor = anchorLocal
-                                pos = down.position
-                                dragging = true
-                            } else {
-                                // 2) 没抓把手：先当普通滚动处理；
-                                //    但如果这期间已经出现了选区（长按选中后继续拖），就改成扩选
-                                var lastY = down.position.y
-                                var moved = 0f
-                                loop@ while (true) {
-                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    val dy = ch.position.y - lastY
-                                    lastY = ch.position.y
-                                    if (!ch.pressed) break
-                                    moved += abs(dy)
-                                    if (moved <= viewConfiguration.touchSlop) continue
-                                    val sel = cur.value.selection
-                                    if (!sel.collapsed) {
-                                        // 长按已经选中一段：接着拖就是要扩选，锚点取离手指远的那一端
-                                        val t = cur.value.text
-                                        val dOff = clampOff(lay0, down.position.x, down.position.y, scroll.value, pad, t.length)
-                                        anchorLocal = if (abs(dOff - sel.min) <= abs(dOff - sel.max)) sel.max else sel.min
-                                        anchor = anchorLocal
-                                        pos = ch.position
-                                        dragging = true
-                                        ch.consume()
-                                        break@loop
-                                    }
-                                    ch.consume()
-                                    if (dy != 0f) scroll.dispatchRawDelta(-dy)
-                                }
-                            }
-                            if (!dragging) return@awaitEachGesture
-                            try {
-                                while (true) {
-                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    pos = ch.position
-                                    if (!ch.pressed) break
-                                    ch.consume()
-                                }
-                            } finally {
-                                dragging = false
-                                anchor = -1
-                            }
-                        }
-                    }
-            )
+        val t = value.text
+        val end = t.length
+        try { focusRequester?.requestFocus() } catch (_: Throwable) {}
+        // 已经在末尾时，同样值不会触发「把光标带进视野」：先退一格，下一帧再回末尾
+        if (value.selection.max >= end && end > 0) {
+            onValue(value.copy(selection = TextRange(end - 1), composition = null))
+            withFrameNanos { }
         }
+        onValue(value.copy(selection = TextRange(end), composition = null))
     }
-}
 
-/** 手指是不是压在选区两端的把手上（1=起点 2=终点 0=都不是） */
-private fun handleHit(
-    lay: TextLayoutResult,
-    sel: TextRange,
-    p: Offset,
-    scrollValue: Int,
-    pad: Float
-): Int {
-    if (sel.collapsed) return 0
-    return try {
-        val rs = lay.getCursorRect(sel.min)
-        val re = lay.getCursorRect(sel.max)
-        val cy = p.y + scrollValue
-        fun near(l: Float, r: Float, t: Float, b: Float) =
-            p.x >= l - 26f && p.x <= r + 26f && cy >= t - 40f && cy <= b + 40f
-        when {
-            near(rs.left, rs.right, rs.top, rs.bottom) -> 1
-            near(re.left, re.right, re.top, re.bottom) -> 2
-            else -> 0
-        }
-    } catch (_: Throwable) {
-        0
-    }
-}
-
-private fun clampOff(lay: TextLayoutResult, x: Float, y: Float, scrollValue: Int, pad: Float, len: Int): Int {
-    val lx = (x - pad).coerceIn(0f, lay.size.width.toFloat())
-    val ly = (y + scrollValue - pad).coerceIn(0f, (lay.size.height - 1).coerceAtLeast(0).toFloat())
-    return try { lay.getOffsetForPosition(Offset(lx, ly)).coerceIn(0, len) } catch (_: Throwable) { 0 }
+    BasicTextField(
+        value = value,
+        onValueChange = onValue,
+        textStyle = androidx.compose.ui.text.TextStyle(
+            color = TextMain, fontSize = 13.sp, lineHeight = 20.sp,
+            fontFamily = FontFamily.Monospace
+        ),
+        cursorBrush = SolidColor(BrandBlue),
+        modifier = modifier
+            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+            .padding(10.dp)
+    )
 }
 
 /**
