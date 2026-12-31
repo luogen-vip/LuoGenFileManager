@@ -25,9 +25,18 @@ object MediaConv {
 
     // ---------------- 音频 ----------------
 
-    /** 解成 PCM（16bit 小端），返回 [采样率, 声道数]，失败返回 null */
+    /**
+     * 解成 PCM（16bit 小端），返回 [采样率, 声道数]，失败返回 null。
+     *
+     * 关键：采样率/声道必须取**解码器实际输出格式**，不能拿容器里音轨声明的值。
+     * 之前读的是音轨格式，遇到解码器输出和容器不一致的文件（HE-AAC、屏幕录音常见），
+     * 写出来的 WAV/FLAC 头就会标错采样率 —— 播放器按 44.1k 去放 48k 的数据，
+     * 声音就变慢变调，时长也跟着错。
+     * 另外解码器可能输出 FLOAT / 8bit / 24bit，必须统一转成 16bit 再写文件。
+     */
     private fun decodeToPcm(src: File, out: File): Pair<Int, Int>? {
         val ex = MediaExtractor()
+        var codec: MediaCodec? = null
         try {
             ex.setDataSource(src.absolutePath)
             var track = -1
@@ -38,52 +47,115 @@ object MediaConv {
             }
             if (track < 0 || fmt == null) return null
             val mime = fmt.getString(MediaFormat.KEY_MIME)!!
-            val rate = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
-            val ch = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+            var rate = if (fmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 44100
+            var ch = if (fmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 2
+            var enc = 2 // ENCODING_PCM_16BIT
             ex.selectTrack(track)
-            val codec = MediaCodec.createDecoderByType(mime)
-            codec.configure(fmt, null, null, 0)
-            codec.start()
+            val c = MediaCodec.createDecoderByType(mime)
+            codec = c
+            c.configure(fmt, null, null, 0)
+            c.start()
             FileOutputStream(out).use { os ->
                 val info = MediaCodec.BufferInfo()
                 var inputDone = false
                 var outputDone = false
                 while (!outputDone) {
                     if (!inputDone) {
-                        val inIdx = codec.dequeueInputBuffer(10_000)
+                        val inIdx = c.dequeueInputBuffer(10_000)
                         if (inIdx >= 0) {
-                            val buf = codec.getInputBuffer(inIdx)!!
+                            val buf = c.getInputBuffer(inIdx)!!
                             val n = ex.readSampleData(buf, 0)
                             if (n < 0) {
-                                codec.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                c.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                                 inputDone = true
                             } else {
-                                codec.queueInputBuffer(inIdx, 0, n, ex.sampleTime, 0)
+                                c.queueInputBuffer(inIdx, 0, n, ex.sampleTime, 0)
                                 ex.advance()
                             }
                         }
                     }
-                    val outIdx = codec.dequeueOutputBuffer(info, 10_000)
-                    if (outIdx >= 0) {
-                        val buf = codec.getOutputBuffer(outIdx)!!
+                    val outIdx = c.dequeueOutputBuffer(info, 10_000)
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        // 解码器真正吐出来的格式：以这个为准
+                        val of = c.outputFormat
+                        if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) rate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) ch = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        if (of.containsKey("pcm-encoding")) enc = of.getInteger("pcm-encoding")
+                    } else if (outIdx >= 0) {
+                        val buf = c.getOutputBuffer(outIdx)!!
                         if (info.size > 0) {
                             val data = ByteArray(info.size)
                             buf.position(info.offset); buf.limit(info.offset + info.size)
                             buf.get(data)
-                            os.write(data)
+                            os.write(toPcm16(data, enc, ch))
                         }
-                        codec.releaseOutputBuffer(outIdx, false)
+                        c.releaseOutputBuffer(outIdx, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
                     }
                 }
             }
-            codec.stop(); codec.release()
             return rate to ch
         } catch (_: Throwable) {
             return null
         } finally {
+            try { codec?.stop(); codec?.release() } catch (_: Throwable) {}
             try { ex.release() } catch (_: Throwable) {}
         }
+    }
+
+    /** 把解码器输出的各种 PCM（float / 8bit / 24bit / 32bit）统一成 16bit 小端 */
+    private fun toPcm16(data: ByteArray, encoding: Int, channels: Int): ByteArray {
+        if (encoding == 2) return data            // 已经是 16bit
+        try {
+            when (encoding) {
+                4 -> {                                 // ENCODING_PCM_FLOAT
+                    val n = data.size / 4
+                    val o = ByteArray(n * 2)
+                    val bb = java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until n) {
+                        val v = (bb.getFloat(i * 4) * 32767f).toInt().coerceIn(-32768, 32767)
+                        o[i * 2] = (v and 0xff).toByte()
+                        o[i * 2 + 1] = ((v shr 8) and 0xff).toByte()
+                    }
+                    return o
+                }
+                3 -> {                                 // ENCODING_PCM_8BIT（无符号）
+                    val o = ByteArray(data.size * 2)
+                    for (i in data.indices) {
+                        val v = ((data[i].toInt() and 0xff) - 128) shl 8
+                        o[i * 2] = (v and 0xff).toByte()
+                        o[i * 2 + 1] = ((v shr 8) and 0xff).toByte()
+                    }
+                    return o
+                }
+                21 -> {                                // 24bit packed
+                    val n = data.size / 3
+                    val o = ByteArray(n * 2)
+                    for (i in 0 until n) {
+                        val b0 = data[i * 3].toInt() and 0xff
+                        val b1 = data[i * 3 + 1].toInt() and 0xff
+                        val b2 = data[i * 3 + 2].toInt()
+                        val v = (b0 or (b1 shl 8) or (b2 shl 16))
+                        o[i * 2] = ((v shr 8) and 0xff).toByte()
+                        o[i * 2 + 1] = ((v shr 16) and 0xff).toByte()
+                    }
+                    return o
+                }
+                22 -> {                                // 32bit int
+                    val n = data.size / 4
+                    val o = ByteArray(n * 2)
+                    val bb = java.nio.ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until n) {
+                        val v = bb.getInt(i * 4) shr 16
+                        o[i * 2] = (v and 0xff).toByte()
+                        o[i * 2 + 1] = ((v shr 8) and 0xff).toByte()
+                    }
+                    return o
+                }
+            }
+        } catch (_: Throwable) {}
+        @Suppress("UNUSED_EXPRESSION") channels
+        return data
     }
 
     /** 检查有没有音轨：true=有，false=纯视频无音轨，null=读不出来 */
@@ -295,6 +367,10 @@ object MediaConv {
                     }
                 }
             }
+            // 系统 FLAC 编码器写出来的 STREAMINFO 里「总样本数」是 0，
+            // 播放器 therefore 认为时长未知（界面就显示 0 分 0 秒、进度条拖不动）。
+            // 这里把真实帧数补回去，并重算那一个字节的 CRC-8。
+            patchFlacTotalSamples(dest, pcm.size.toLong() / (2L * chNow.coerceAtLeast(1)))
             return null
         } catch (_: Throwable) {
             try { dest.delete() } catch (_: Throwable) {}
@@ -303,6 +379,53 @@ object MediaConv {
             try { codec?.stop(); codec?.release() } catch (_: Throwable) {}
             try { tmp.delete(); tmp2.delete() } catch (_: Throwable) {}
         }
+    }
+
+    /**
+     * 把 FLAC 的 STREAMINFO 里「总样本数」补上（36 bit），并重算 CRC-8。
+     * 只处理标准结构：fLaC + 第一个元数据块就是 STREAMINFO(34 字节)。
+     * 结构不对就原样放过，不冒险写坏文件。
+     */
+    private fun patchFlacTotalSamples(f: File, total: Long) {
+        if (total <= 0 || !f.isFile || f.length() < 43) return
+        try {
+            java.io.RandomAccessFile(f, "rw").use { raf ->
+                val head = ByteArray(43)
+                raf.seek(0)
+                raf.readFully(head)
+                if (String(head, 0, 4, Charsets.ISO_8859_1) != "fLaC") return
+                val b0 = head[4].toInt() and 0xff
+                val type = b0 and 0x7f
+                val len = ((head[5].toInt() and 0xff) shl 16) or
+                    ((head[6].toInt() and 0xff) shl 8) or (head[7].toInt() and 0xff)
+                if (type != 0 || len != 34) return
+                // 格式信息 8 字节在 body(8..41) 内的 10..17 → 文件偏移 18..25
+                val o = 18
+                val bytes = head.copyOfRange(o, o + 8)
+                val existing = (((bytes[3].toLong() and 0x0f) shl 32) or
+                    ((bytes[4].toLong() and 0xff) shl 24) or
+                    ((bytes[5].toLong() and 0xff) shl 16) or
+                    ((bytes[6].toLong() and 0xff) shl 8) or
+                    (bytes[7].toLong() and 0xff))
+                if (existing == total) return
+                val t = total and 0xFFFFFFFFFL
+                bytes[3] = ((bytes[3].toInt() and 0xF0) or ((t shr 32) and 0x0F).toInt()).toByte()
+                bytes[4] = ((t shr 24) and 0xff).toByte()
+                bytes[5] = ((t shr 16) and 0xff).toByte()
+                bytes[6] = ((t shr 8) and 0xff).toByte()
+                bytes[7] = (t and 0xff).toByte()
+                System.arraycopy(bytes, 0, head, o, 8)
+                // CRC-8 覆盖 STREAMINFO 的 34 字节 body（文件偏移 8..41），存在偏移 42
+                var crc = 0
+                for (i in 8..41) {
+                    crc = crc xor (head[i].toInt() and 0xff)
+                    repeat(8) { crc = if (crc and 0x80 != 0) ((crc shl 1) xor 0x07) and 0xff else (crc shl 1) and 0xff }
+                }
+                head[42] = crc.toByte()
+                raf.seek(0)
+                raf.write(head)
+            }
+        } catch (_: Throwable) {}
     }
 
     /** PCM 重采样 + 声道转换（16bit 小端）；返回 false 表示参数不支持 */
