@@ -242,6 +242,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         try { Prefs.flush() } catch (_: Throwable) {}
+        // 切后台就把网页 cookie 落盘：进程随时可能被系统杀掉，没落盘就等于“登录没了”
+        try { com.luogen.filehub.data.CookieStore.flush() } catch (_: Throwable) {}
         try { com.luogen.filehub.data.InstallCenter.setAppFg(false) } catch (_: Throwable) {}
         try { com.luogen.filehub.data.MediaWatcher.stop() } catch (_: Throwable) {}
         super.onStop()

@@ -84,7 +84,7 @@ object AppStorage {
                             "databases" -> "数据库（账号/聊天）"
                             "shared_prefs" -> "设置/登录信息"
                             "no_backup" -> "备份数据"
-                            "app_webview" -> "网页数据"
+                            "app_webview" -> "网页数据（含网站登录）"
                             "lib" -> "运行库"
                             else -> "应用数据"
                         }, false

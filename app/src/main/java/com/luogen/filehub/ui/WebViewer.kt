@@ -619,6 +619,9 @@ fun WebViewerScreen(
     var webPermAsk by remember { mutableStateOf<WebPermAsk?>(null) }
     var pendingRuntime by remember { mutableStateOf<PendingRuntime?>(null) }
     var showWebPerms by remember { mutableStateOf(false) }
+    // 「管理网站 Cookie」对话框：默认永久保留登录，这里只是给用户一个手动清理的入口
+    var cookieDlg by remember { mutableStateOf(false) }
+    var cookieTick by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var permUiTick by remember { mutableIntStateOf(0) }
     // 安全拦截状态：证书错误、外部应用跳转、被拦下的危险请求
     var sslBlock by remember { mutableStateOf<SslBlock?>(null) }
@@ -1490,6 +1493,51 @@ fun WebViewerScreen(
             AndroidView(factory = { v }, modifier = Modifier.fillMaxSize())
         }
     }
+    if (cookieDlg) {
+        // 每次打开/清理后重算一次列表：系统没有“列出全部 cookie”的接口，只能按记过的域名逐个问
+        val siteList = remember(cookieTick, cookieDlg) { com.luogen.filehub.data.CookieStore.withCookies() }
+        AlertDialog(
+            onDismissRequest = { cookieDlg = false },
+            title = { Text("网站登录状态") },
+            text = {
+                Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "下面这些网站现在带着登录状态。默认永久保留：关掉 App、后台划掉、过多久都不会自动掉，" +
+                            "只有在这里点「清除」才会退出登录。",
+                        fontSize = 12.sp, color = TextDim
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    if (siteList.isEmpty()) {
+                        Text("还没有记录到带登录状态的网站。登录网页后回到这里就会看到。", fontSize = 13.sp, color = TextDim)
+                    } else {
+                        siteList.forEach { host ->
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(host, fontSize = 13.sp, color = TextMain, modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    com.luogen.filehub.data.CookieStore.clearSite(host)
+                                    com.luogen.filehub.data.CookieStore.forget(host)
+                                    cookieTick++
+                                    toast = "已清除 $host 的登录状态"
+                                }) { Text("清除", fontSize = 12.sp, color = DangerRed) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { cookieDlg = false }) { Text("关闭") } },
+            dismissButton = {
+                TextButton(onClick = {
+                    com.luogen.filehub.data.CookieStore.clearAll()
+                    cookieTick++
+                    toast = "已清除全部网站的登录状态"
+                }) { Text("清除全部", color = DangerRed) }
+            }
+        )
+    }
+
     if (engineDlg) EngineSettingsDialog { engineDlg = false }
     if (showDownloads) DownloadPanelDialog { showDownloads = false }
     if (showUa) UaSettingsDialog(
@@ -1966,6 +2014,9 @@ fun WebViewerScreen(
                             DropdownMenuItem(text = { Text("网页权限") }, onClick = {
                                 showMore = false; showWebPerms = true
                             })
+                            DropdownMenuItem(text = { Text("管理网站 Cookie") }, onClick = {
+                                showMore = false; cookieDlg = true
+                            })
                             DropdownMenuItem(
                                 text = { Text(if (BrowserRole.isDefault(ctx)) "已是默认浏览器" else "设为默认浏览器") },
                                 onClick = {
@@ -2196,6 +2247,8 @@ fun WebViewerScreen(
                             // OAuth/单点登录经常要在第三方站点之间传递登录态；
                             // 关闭第三方 Cookie 会让 GitHub、Google 等授权页一直回到未登录状态。
                             try { CookieManager.getInstance().setAcceptThirdPartyCookies(this, true) } catch (_: Throwable) {}
+                            // cookie 默认永久保留：不接受“自动过期/自动清理”，只有用户在「管理网站 Cookie」里删才会掉登录
+                            com.luogen.filehub.data.CookieStore.ensurePersistent()
                             webViewClient = object : WebViewClient() {
                                 // 渲染进程崩了：默认行为是连 APP 一起杀掉（用户看到的就是“直接回到桌面”）。
                                 // 这里接管，销毁这一个 WebView 再重建，APP 活着，页面自动重来。
@@ -2216,6 +2269,10 @@ fun WebViewerScreen(
                                     // 本地 HTML / 本地文件要能读；远程页面必须关掉文件访问。
                                     // 这解决“本地文件 → 搜索 → 返回”时本地页被当成无法打开的问题。
                                     applyFileAccessFor(url, v)
+                                    // cookie 默认永久保留：页面一旦带上登录态就记下这个站，并落盘，
+                                    // 免得进程被系统杀掉后内存里的 cookie 一起没了
+                                    runCatching { com.luogen.filehub.data.CookieStore.remember(Uri.parse(url.orEmpty()).host) }
+                                    com.luogen.filehub.data.CookieStore.flush()
                                     // 上一次返回真的到达目标页了：清掉连续返回计数。
                                     // 正常网页下一次返回重新计数；被弹回的页面不会命中这个地址。
                                     if (!url.isNullOrBlank() && url == backGuardUrl) resetBackGuard()
@@ -2401,6 +2458,9 @@ fun WebViewerScreen(
 
                                 override fun onPageFinished(v: WebView?, url: String?) {
                                     super.onPageFinished(v, url)
+                                    // 登录回调通常在这一步才把 cookie 写好：立刻记站 + flush 落盘
+                                    runCatching { com.luogen.filehub.data.CookieStore.remember(Uri.parse(url.orEmpty()).host) }
+                                    com.luogen.filehub.data.CookieStore.flush()
                                     mainFrameLoading.set(false)
                                     // 有些登录页（GitHub / Google 的授权中转页）不会回调 onPageCommitVisible，
                                     // 只靠 onPageStarted 里藏起来就会一直白屏。页面已经加载完成且没有错误时，
